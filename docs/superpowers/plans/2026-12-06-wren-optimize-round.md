@@ -108,7 +108,7 @@
 <!-- 技术负责人写。不超过 12 张卡，每张 20 行以内 -->
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
-| OP-01 | 用例书清理：竖线转义、T77 与 T78 的重复定义 | .test_task/wren-test.md | AC6 | 待派 | perf/wren-optimize-round | 0 |
+| OP-01 | 用例书清理：竖线转义、T77 与 T78 的重复定义 | .test_task/wren-test.md | AC6 | 完成 | perf/wren-optimize-round | 0 |
 | OP-02 | cc 累计账本按 message.id 去重，并递增缓存版本 | wren-cc.py、wren-test.sh | AC1 | 待派 | perf/wren-optimize-round | 0 |
 | OP-03 | cc 与 qc 的 git 子进程整树回收与到期兜底 | wren-cc.py、wren-qc.py、wren-test.sh | AC3 | 待派 | perf/wren-optimize-round | 0 |
 | OP-04 | cc 与 qc 的负时长守卫与缓存字段净化 | wren-cc.py、wren-qc.py、wren-test.sh | AC4 | 待派 | perf/wren-optimize-round | 0 |
@@ -191,4 +191,6 @@
 | 时间 | 门 | 结论 | 原因 |
 |---|---|---|---|
 | 2026-12-06 | G1 | 通过（第 2 次） | 架构师 north：三处缺口（AC10 宿主歧义与 agy 扫描预算、OP-02 的 SCHEMA_VER 递增会让 T201 变死测试、OP-03 断管用例编号笔误）已修，复审通过。非阻塞提示：OP-09 的 RSS 口径用 /usr/bin/time -l 逐次单测；OP-04 的 _sanitize_state 读时净化通常无需递增 SCHEMA_VER；风险 #3 的 T119 字样顺手清 |
-| 2026-12-06 | 派活 | 进行中 | OP-01 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-01 派给工作者 anvil |
+| 2026-12-06 | OP-01 交付门 | 通过 | 提交 11df4e2 只改 .test_task/wren-test.md（+5/−7）。AC6 命令 exit 0（201 行、0 个未转义竖线、0 个重复编号）。T77/T78 的短重复定义已删，条件用例表的 ID 改为代码跨度（AC6 只统计主表）。anvil 换了模型（DeepSeek V4.1），额度无限 |
+| 2026-12-06 | 派活 | 进行中 | OP-02 派给工作者 anvil |
