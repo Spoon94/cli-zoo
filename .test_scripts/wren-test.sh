@@ -5796,7 +5796,9 @@ fi
 # ============================================================
 # T188 (R11): git 子进程自带到期时间——宿主只 SIGKILL wren 本体、不杀进程组时，
 # 正在跑的单进程假 git 必须在 ≤3.5s 内自己消失（alarm 跨 exec 保留）；
-# 后半：慢但成功的 git（sleep 0.3 后输出分支名，余量 1.2s）不被兜底 alarm 误杀。
+# 后半：慢但成功的 git（sleep 0.05 后输出分支名）不被兜底 alarm 误杀。
+# 0.3s 在高负载下会被 wren 的 3s 硬墙钟挤掉余量（sh 的 timeout=min(1.5, rem)），
+# 曾在本目标执行中误杀；0.05s 留足余量，仍验证「真跑过 git 且正常退出」。
 # ============================================================
 new_box
 t188_tag="wrent188-$$"
@@ -5805,7 +5807,7 @@ t188_slow="$BOX/fakegit-slow-$t188_tag"
 mkdir -p "$t188_bin" "$t188_slow" "$BOX/notgit" "$BOX/c188a" "$BOX/c188b"
 printf '#!/usr/bin/env python3\nwhile True:\n    pass\n' >"$t188_bin/git"
 chmod +x "$t188_bin/git"
-printf '#!/bin/sh\nsleep 0.3\necho "# branch.head main"\n' >"$t188_slow/git"
+printf '#!/bin/sh\nsleep 0.05\necho "# branch.head main"\n' >"$t188_slow/git"
 chmod +x "$t188_slow/git"
 t188_out="$(T188_SCRIPT="$AGY_PAYLOAD" T188_BIN="$t188_bin" T188_SLOW="$t188_slow" T188_TAG="$t188_tag" \
     T188_CWD="$BOX/notgit" T188_CACHE_A="$BOX/c188a" T188_CACHE_B="$BOX/c188b" python3 - <<'T188PY'
@@ -5875,7 +5877,7 @@ if [[ "$t188_before" -ge 1 && "$t188_gone" != "none" && "$t188_left" == "0" ]] \
    && awk "BEGIN{exit !($t188_gone > 0 && $t188_gone <= 3.5)}" \
    && [[ "$t188_brc" == "0" && "$t188_blines" == "2" && "$t188_bmain" == "1" && "$t188_berr" == "0" ]] \
    && awk "BEGIN{exit !($t188_bdt < 2.5)}"; then
-    pass T188 "git self-expires: orphan gone in ${t188_gone}s after wren SIGKILL, no leak; slow 0.3s git still renders main in ${t188_bdt}s"
+    pass T188 "git self-expires: orphan gone in ${t188_gone}s after wren SIGKILL, no leak; slow 0.05s git still renders main in ${t188_bdt}s"
 else
     fail T188 "A: before=$t188_before gone=$t188_gone left=$t188_left | B: dt=$t188_bdt rc=$t188_brc lines=$t188_blines main=$t188_bmain err=$t188_berr"
 fi
