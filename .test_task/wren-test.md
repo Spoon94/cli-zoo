@@ -237,6 +237,7 @@
 | T203 | cc/qc | 假 git fork 带标记孙进程；超时与 SIGTERM/SIGHUP/SIGINT 打断 | 整树清零、无孤儿；超时后仍出两行 rc0；子进程 exec 前 alarm 剩余 >0（**opt-git-reap**） |
 | T204 | cc/qc | 未来 `first_ts`；毒缓存（NaN/Infinity/负值/float/bool/非数）；`context_window_size=true` + `used_percentage=150` | 不出负时长；毒缓存净化为整数账本（`↑5 ↓1 \| R3 CH28.57%`）且 rc0 两行；bool 不当作窗口；qc 兜底钳到 `100%/200K`（**opt-cc-qc-defense**） |
 | T205 | cc/pi/agy/qc | 窄档阈值 ≤65：60/65/66 列各跑 cc、pi、agy 与开 `WREN_QC_NARROW=1` 的 qc | 60/65 窄档且 CH 可见（`◈47.37%`，qc `◈90.00%`）；66 宽档 CH 原样、无 ◈（**opt-narrow-65**） |
+| T206 | 安装 | 假 shim 下 `install cc/qc`；`WREN_PYTHON=off`；`WREN_AGY_PYTHON=auto` 覆盖 `WREN_PYTHON=off`；坏路径；片段卸载与第三方命令 | cc/qc 写指向好解释器的片段且命令跑通两行、shim 未进；off 退裸路径；agy 专用变量优先；坏路径告警回落 exit 0；卸载摘净、第三方 `/third/party` 保留（**opt-shim-bypass**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 

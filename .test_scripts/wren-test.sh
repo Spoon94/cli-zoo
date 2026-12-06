@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 205 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 206 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -288,7 +288,7 @@ fi
 # ============================================================
 new_box
 printf '{"model":"opus"}\n' >"$SETTINGS"
-run_wren install
+WREN_PYTHON=off run_wren install
 target="$CLAUDE/wren-cc"
 if [[ "$WREN_EXIT" == "0" && -f "$target" && ! -L "$target" ]] \
    && cmp -s "$target" "$CC_PAYLOAD" && [[ -x "$target" ]]; then
@@ -323,7 +323,7 @@ fi
 # ============================================================
 new_box
 printf '{\n  "model": "opus",\n  "statusLine": { "type": "command", "command": "old-thing", "padding": 0 },\n  "env": {"A": "1"}\n}\n' >"$SETTINGS"
-run_wren install
+WREN_PYTHON=off run_wren install
 keys="$(json_field "$SETTINGS" '"|".join(d.keys())')"
 pad="$(json_field "$SETTINGS" 'd["statusLine"]["padding"]')"
 env_a="$(json_field "$SETTINGS" 'd["env"]["A"]')"
@@ -346,7 +346,7 @@ fi
 # ============================================================
 # T09: 再次 install → 不覆盖已有备份（保住最原始状态）
 # ============================================================
-run_wren install
+WREN_PYTHON=off run_wren install
 if diff -q <(printf '{\n  "model": "opus",\n  "statusLine": { "type": "command", "command": "old-thing", "padding": 0 },\n  "env": {"A": "1"}\n}\n') "$bak" >/dev/null; then
     pass T09 "repeat install keeps the original backup"
 else
@@ -357,7 +357,7 @@ fi
 # T10: settings.json 不存在 → 创建之
 # ============================================================
 new_box
-run_wren install
+WREN_PYTHON=off run_wren install
 if [[ "$WREN_EXIT" == "0" && -f "$SETTINGS" ]] \
    && [[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "$CLAUDE/wren-cc" ]]; then
     pass T10 "missing settings.json is created"
@@ -1003,7 +1003,7 @@ fi
 # ============================================================
 new_box
 printf '{"model":"opus"}\n' >"$SETTINGS"
-run_wren install cc
+WREN_PYTHON=off run_wren install cc
 if [[ "$WREN_EXIT" == "0" ]] \
    && [[ -f "$CLAUDE/wren-cc" && ! -e "$PIEXT/wren-pi.ts" ]] \
    && [[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "$CLAUDE/wren-cc" ]]; then
@@ -1045,7 +1045,7 @@ fi
 new_box
 CCFG="$BOX/cfg"
 mkdir -p "$CCFG"
-env PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_CONFIG_DIR="$CCFG" \
+env WREN_PYTHON=off PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_CONFIG_DIR="$CCFG" \
     "$WREN" install cc >"$BOX/out.txt" 2>&1
 rc=$?
 if [[ $rc -eq 0 && -f "$CCFG/settings.json" ]] \
@@ -1543,7 +1543,7 @@ fi
 # ============================================================
 new_box
 printf '{"model":"m"}\n' >"$QODER_SETTINGS"
-run_wren install qc
+WREN_PYTHON=off run_wren install qc
 q60="$QODER/wren-qc.py"
 q60_cmd="$(json_field "$QODER_SETTINGS" 'd["statusLine"]["command"]')"
 q60_type="$(json_field "$QODER_SETTINGS" 'd["statusLine"]["type"]')"
@@ -1632,7 +1632,7 @@ fi
 # ============================================================
 new_box
 QCFG="$BOX/qcfg"; mkdir -p "$QCFG"
-env NO_COLOR=1 PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_SETTINGS="$SETTINGS" \
+env WREN_PYTHON=off NO_COLOR=1 PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_SETTINGS="$SETTINGS" \
     QODER_CONFIG_DIR="$QCFG" "$WREN" install qc >"$BOX/out.txt" 2>&1
 q65_rc=$?
 if [[ $q65_rc -eq 0 && -f "$QCFG/wren-qc.py" ]] \
@@ -1647,7 +1647,7 @@ fi
 # T66: install qoder 别名 = qc
 # ============================================================
 new_box
-run_wren install qoder
+WREN_PYTHON=off run_wren install qoder
 if [[ "$WREN_EXIT" == "0" && -f "$QODER/wren-qc.py" ]] \
    && [[ "$(json_field "$QODER_SETTINGS" 'd["statusLine"]["command"]')" == "$QODER/wren-qc.py" ]] \
    && [[ -z "$(ls -A "$BIN")" && -z "$(ls -A "$PIEXT")" ]]; then
@@ -2030,7 +2030,7 @@ fi
 new_box
 mkdir -p "$BIN"
 cp "$CC_PAYLOAD" "$BIN/wren-cc"     # 模拟旧版部署（wren 系副本，旧落点）
-run_wren install cc
+WREN_PYTHON=off run_wren install cc
 if [[ "$WREN_EXIT" == "0" && ! -e "$BIN/wren-cc" && -f "$CLAUDE/wren-cc" ]] \
    && cmp -s "$CLAUDE/wren-cc" "$CC_PAYLOAD" \
    && [[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "$CLAUDE/wren-cc" ]] \
@@ -2424,7 +2424,7 @@ fi
 # T95: install all / uninstall all 把五个宿主都接上、都摘干净
 # ============================================================
 new_box
-WREN_AGY_PYTHON=off run_wren install all
+WREN_AGY_PYTHON=off WREN_PYTHON=off run_wren install all
 inst_all=1
 [[ -f "$CLAUDE/wren-cc" ]] || inst_all=0
 [[ -f "$PIEXT/wren-pi.ts" ]] || inst_all=0
@@ -3060,11 +3060,11 @@ fi
 #       修法：payload 落点跟随配置文件所在目录（cc/qc 绝对化，host 要绝对 command）。
 # ============================================================
 new_box
-(cd "$BOX" && env NO_COLOR=1 PREFIX="$BIN" CLAUDE_CONFIG_DIR="$CLAUDE" CLAUDE_SETTINGS="settings.json" \
+(cd "$BOX" && env WREN_PYTHON=off NO_COLOR=1 PREFIX="$BIN" CLAUDE_CONFIG_DIR="$CLAUDE" CLAUDE_SETTINGS="settings.json" \
     "$WREN" install cc) >"$BOX/o110a.txt" 2>&1; t110a=$?
-(cd "$BOX" && env NO_COLOR=1 PREFIX="$BIN" OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="tui.json" \
+(cd "$BOX" && env WREN_PYTHON=off NO_COLOR=1 PREFIX="$BIN" OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="tui.json" \
     "$WREN" install oc) >"$BOX/o110b.txt" 2>&1; t110b=$?
-(cd "$BOX" && env NO_COLOR=1 PREFIX="$BIN" QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$BOX/alt/q.json" \
+(cd "$BOX" && env WREN_PYTHON=off NO_COLOR=1 PREFIX="$BIN" QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$BOX/alt/q.json" \
     "$WREN" install qc) >"$BOX/o110c.txt" 2>&1; t110c=$?
 if [[ $t110a -eq 0 && -f "$BOX/settings.json" && -f "$BOX/wren-cc" && ! -e "$CLAUDE/wren-cc" ]] \
    && [[ "$(json_field "$BOX/settings.json" 'd.get("statusLine",{}).get("command")')" == "$BOX/wren-cc" ]] \
@@ -3107,7 +3107,7 @@ ln -s "$BOX/real/cc.json" "$SETTINGS"
 ln -s "$BOX/real/tui.json" "$OCCONF"
 ln -s "$BOX/nope/qc.json" "$QODER_SETTINGS"
 t112_cc="$CLAUDE/wren-cc"; t112_qc="$QODER/wren-qc.py"
-run_wren install all
+WREN_PYTHON=off run_wren install all
 if [[ "$WREN_EXIT" == "0" && -L "$SETTINGS" && -L "$OCCONF" && -L "$QODER_SETTINGS" ]] \
    && [[ "$(json_field "$SETTINGS" 'd.get("statusLine",{}).get("command")')" == "$t112_cc" ]] \
    && [[ "$(json_field "$OCCONF" "d['plugin']")" == "['./plugins/wren-oc.tsx']" ]] \
@@ -6447,6 +6447,77 @@ if [[ $t205_ok -eq 1 ]]; then
     pass T205 "[opt-narrow-65] cc/qc/agy/pi narrow at 60 and 65 (CH visible with ◈), wide at 66"
 else
     fail T205 "$t205_note"
+fi
+
+
+# ============================================================
+# T206 [opt-shim-bypass]: pyenv shim 绕行推广到 cc/qc——假 shim 下写片段、
+#       WREN_PYTHON=off 退裸路径、WREN_AGY_PYTHON 优先覆盖、坏路径回落、
+#       片段卸载干净且不误删第三方配置。
+# ============================================================
+new_box
+t206_shim="$BOX/pyshim"; t206_good="$BOX/pygood"
+mkdir -p "$t206_shim" "$t206_good"
+t206_real="$(python3 -c 'import sys; print(sys.executable)')"
+printf '#!/bin/sh\ntouch "%s"\nexec "%s" "$@"\n' "$BOX/shim-used" "$t206_real" >"$t206_shim/python3"
+chmod +x "$t206_shim/python3"
+ln -s "$t206_real" "$t206_good/python3"
+t206_run_cmd() {  # $1=cache suffix; 用 $2 的 command 跑 payload
+    printf '%s' '{"cwd":"/tmp","model":{"display_name":"m"}}' \
+        | run_limited 10 env NO_COLOR=1 COLUMNS=120 PATH="$t206_shim:$t206_good:$PATH" \
+            WREN_CACHE_DIR="$BOX/c206-$1" sh -c "$2" 2>"$BOX/e206-$1" >"$BOX/o206-$1"
+    echo "rc=$? lines=$(agy_lines "$(<"$BOX/o206-$1")") err=$([[ -s "$BOX/e206-$1" ]] && echo 1 || echo 0)"
+}
+t206_ok=1; t206_note=""
+# a) 假 shim 下 cc/qc 都写片段
+rm -f "$BOX/shim-used"
+run_wrenx PATH="$t206_shim:$t206_good:$PATH" -- install cc
+t206_cc_cmd="$(json_field "$SETTINGS" 'd["statusLine"]["command"]')"
+rm -f "$BOX/shim-used"
+[[ "$WREN_EXIT" == "0" && "$t206_cc_cmd" != "$CLAUDE/wren-cc" && "$t206_cc_cmd" == *"$t206_good/python3"* ]] || { t206_ok=0; t206_note="$t206_note [cc-cmd]"; }
+t206_cc_run="$(t206_run_cmd cc "$t206_cc_cmd")"
+[[ "$t206_cc_run" == "rc=0 lines=2 err=0" && ! -e "$BOX/shim-used" ]] || { t206_ok=0; t206_note="$t206_note [cc-run:$t206_cc_run shim=$([[ -e $BOX/shim-used ]] && echo y || echo n)]"; }
+rm -f "$BOX/shim-used"
+run_wrenx PATH="$t206_shim:$t206_good:$PATH" -- install qc
+t206_qc_cmd="$(json_field "$QODER_SETTINGS" 'd["statusLine"]["command"]')"
+rm -f "$BOX/shim-used"
+[[ "$WREN_EXIT" == "0" && "$t206_qc_cmd" != "$QODER/wren-qc.py" && "$t206_qc_cmd" == *"$t206_good/python3"* ]] || { t206_ok=0; t206_note="$t206_note [qc-cmd]"; }
+t206_qc_run="$(t206_run_cmd qc "$t206_qc_cmd")"
+[[ "$t206_qc_run" == "rc=0 lines=2 err=0" && ! -e "$BOX/shim-used" ]] || { t206_ok=0; t206_note="$t206_note [qc-run:$t206_qc_run]"; }
+# b) off → 裸路径
+run_wrenx WREN_PYTHON=off PATH="$t206_shim:$t206_good:$PATH" -- install cc
+[[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "$CLAUDE/wren-cc" ]] || { t206_ok=0; t206_note="$t206_note [off-cc]"; }
+run_wrenx WREN_PYTHON=off PATH="$t206_shim:$t206_good:$PATH" -- install qc
+[[ "$(json_field "$QODER_SETTINGS" 'd["statusLine"]["command"]')" == "$QODER/wren-qc.py" ]] || { t206_ok=0; t206_note="$t206_note [off-qc]"; }
+# c) WREN_AGY_PYTHON 优先于 WREN_PYTHON
+run_wrenx WREN_PYTHON=off WREN_AGY_PYTHON=auto PATH="$t206_shim:$t206_good:$PATH" -- install agy
+[[ "$(json_field "$AGY_SETTINGS" 'd["statusLine"]["command"]')" == *"$t206_good/python3"* ]] || { t206_ok=0; t206_note="$t206_note [agy-auto-over-off]"; }
+run_wrenx WREN_PYTHON=auto WREN_AGY_PYTHON=off PATH="$t206_shim:$t206_good:$PATH" -- install agy
+[[ "$(json_field "$AGY_SETTINGS" 'd["statusLine"]["command"]')" == "$AGY/wren-agy.py" ]] || { t206_ok=0; t206_note="$t206_note [agy-off-over-auto]"; }
+# d) 坏路径回落（auto 结果或裸路径），exit 0
+run_wrenx WREN_PYTHON="$BOX/nope/python3" PATH="$t206_shim:$t206_good:$PATH" -- install cc
+t206_bad_cmd="$(json_field "$SETTINGS" 'd["statusLine"]["command"]')"
+[[ "$WREN_EXIT" == "0" ]] && printf '%s' "$WREN_ERR" | grep -qF "WREN_PYTHON" || { t206_ok=0; t206_note="$t206_note [bad:rc=$WREN_EXIT err=$WREN_ERR]"; }
+[[ "$t206_bad_cmd" == "$CLAUDE/wren-cc" || "$t206_bad_cmd" == *"python3"* ]] || { t206_ok=0; t206_note="$t206_note [bad-cmd]"; }
+# e) 片段/裸路径都能卸载干净；第三方命令 left alone
+run_wrenx PATH="$t206_shim:$t206_good:$PATH" -- uninstall cc
+run_wrenx PATH="$t206_shim:$t206_good:$PATH" -- uninstall qc
+run_wrenx -- uninstall agy
+[[ "$(json_field "$SETTINGS" '("statusLine" in d)')" == "False" && ! -e "$CLAUDE/wren-cc" ]] || { t206_ok=0; t206_note="$t206_note [uninstall-cc]"; }
+[[ "$(json_field "$QODER_SETTINGS" '("statusLine" in d)')" == "False" && ! -e "$QODER/wren-qc.py" ]] || { t206_ok=0; t206_note="$t206_note [uninstall-qc]"; }
+new_box
+printf '{"statusLine":{"type":"command","command":"/third/party"}}\n' >"$SETTINGS"
+run_wren install cc
+python3 - "$SETTINGS" <<'T206PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["statusLine"]["command"] = "/third/party"; json.dump(d, open(p, "w"))
+T206PY
+run_wren uninstall cc
+[[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "/third/party" ]] || { t206_ok=0; t206_note="$t206_note [third-party]"; }
+if [[ $t206_ok -eq 1 ]]; then
+    pass T206 "[opt-shim-bypass] cc/qc fragments under fake shim; off/bad path fallback; WREN_AGY_PYTHON precedence; clean uninstall; third-party kept"
+else
+    fail T206 "$t206_note"
 fi
 
 # ---------- 汇总 ----------
