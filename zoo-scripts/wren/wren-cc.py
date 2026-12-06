@@ -77,6 +77,29 @@ ZERO_STATE = {
 }
 
 
+_STATE_NUM = ("input_t", "output_t", "cache_r", "cache_w",
+              "last_prompt_tokens", "last_cache_r", "last_cache_w")
+_STATE_TS = ("first_ts", "ttft_ms", "turn_user_ts")
+
+
+def _sanitize_state(st):
+    """缓存值净化：token 类数值统一成 int（毒缓存里的 float 也截断），
+    bool/非数/NaN/Infinity/负数归 0；时间戳字段只保证是有限数值。"""
+    for k in _STATE_NUM:
+        v = st.get(k)
+        if (isinstance(v, bool) or not isinstance(v, (int, float))
+                or (isinstance(v, float) and not math.isfinite(v)) or v < 0):
+            st[k] = 0
+        else:
+            st[k] = int(v)
+    for k in _STATE_TS:
+        v = st.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                              or (isinstance(v, float) and not math.isfinite(v))):
+            st[k] = None
+    return st
+
+
 _GIT = None
 
 
@@ -483,6 +506,9 @@ def scan_transcript(path):
             for k in st:
                 if k in old:
                     st[k] = old[k]
+            _sanitize_state(st)
+            if not isinstance(st.get("seen_msgs"), dict):
+                st["seen_msgs"] = {}
 
     # 流式读（低占用）：seek 到上次 offset 后逐行读，内存 O(当前行)——
     # 旧版 fh.read() 把整个剩余段（大 transcript 冷扫时可达 30MB+）拉进内存再
@@ -554,7 +580,7 @@ def main():
     # 窗口净化（猎杀五轮 B-qc-2 的 cc 同款洞）：NaN/Infinity 会让 fmt 的
     # int() 炸（native_prompt>0 时触发）。非法回落默认窗。
     _cw_size = cw.get("context_window_size")
-    ctx_window = _cw_size if (isinstance(_cw_size, int) and _cw_size > 0) else (1_000_000 if "[1m]" in model_name else 200_000)
+    ctx_window = _cw_size if (isinstance(_cw_size, int) and not isinstance(_cw_size, bool) and _cw_size > 0) else (1_000_000 if "[1m]" in model_name else 200_000)
     native_prompt = native_cache_r = native_cache_w = 0
     if cu:
         # 同 tok() 纪律（猎杀五轮）：stdin native usage 的 NaN/Infinity 同炸
@@ -659,7 +685,9 @@ def main():
         duration = fmt_duration(int(total_ms))
     elif st["first_ts"]:
         import time
-        duration = fmt_duration(int((time.time() - st["first_ts"]) * 1000))
+        age = time.time() - st["first_ts"]
+        if math.isfinite(age) and age >= 0:
+            duration = fmt_duration(int(age * 1000))
 
     # TTFT（首片延迟）：transcript 配对的真实 user → 首条 assistant，含 thinking
     ttft = fmt_ttft(st["ttft_ms"]) if st["ttft_ms"] is not None else ""

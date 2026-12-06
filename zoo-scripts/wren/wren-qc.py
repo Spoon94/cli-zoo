@@ -89,6 +89,29 @@ ZERO_STATE = {
 }
 
 
+_STATE_NUM = ("input_t", "output_t", "cache_r", "cache_w",
+              "last_prompt_tokens", "last_cache_r", "last_cache_w")
+_STATE_TS = ("first_ts", "ttft_ms", "turn_user_ts", "turn_first_ts")
+
+
+def _sanitize_state(st):
+    """缓存值净化：token 类数值统一成 int，bool/非数/NaN/Infinity/负数归 0；
+    时间戳字段只保证是有限数值。"""
+    for k in _STATE_NUM:
+        v = st.get(k)
+        if (isinstance(v, bool) or not isinstance(v, (int, float))
+                or (isinstance(v, float) and not math.isfinite(v)) or v < 0):
+            st[k] = 0
+        else:
+            st[k] = int(v)
+    for k in _STATE_TS:
+        v = st.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                              or (isinstance(v, float) and not math.isfinite(v))):
+            st[k] = None
+    return st
+
+
 _GIT = None
 
 
@@ -486,6 +509,7 @@ def scan_transcript(path):
             for k in st:
                 if k in old:
                     st[k] = old[k]
+            _sanitize_state(st)
 
     # 流式读（低占用，与 cc 同款）：逐行读内存 O(当前行)，不把剩余段整段拉进内存
     # （30MB transcript 冷扫旧版峰值 RSS 113MB / 2.2s；流式 11MB 且更快）
@@ -574,7 +598,7 @@ def main():
     # 窗口净化（猎杀五轮 B-qc-2）：json.loads 接受非标 NaN/Infinity，
     # used_percentage 在时 fmt(win) → int(nan) ValueError 走裸 cwd。非法回落默认窗。
     _win = cw.get("context_window_size")
-    win = _win if (isinstance(_win, int) and _win > 0) else (1_000_000 if "[1m]" in model_name else 200_000)
+    win = _win if (isinstance(_win, int) and not isinstance(_win, bool) and _win > 0) else (1_000_000 if "[1m]" in model_name else 200_000)
     # ctx% 数据源净化（交叉审 Q1/Q2，对齐 cc 的 _nt 纪律）：注释此前声称盖了
     # used_percentage，实际只守了窗口大小。json.loads 接受非标 NaN/Infinity/负数/
     # 字符串（'500' 直接比较会 TypeError 走裸 cwd），逐项过 _num——非法一律当
@@ -654,7 +678,8 @@ def main():
         ctx_pct = f"{v:.2f}%/{fmt(win)}"
     elif native_pct is not None:
         if isinstance(native_pct, int) and not isinstance(native_pct, bool):
-            ctx_pct = f"{native_pct}%/{fmt(win)}"
+            v = max(0, min(100, native_pct))
+            ctx_pct = f"{v}%/{fmt(win)}"
         else:
             v = min(100.0, max(0.0, native_pct))
             ctx_pct = f"{v:.2f}%/{fmt(win)}"
@@ -674,7 +699,9 @@ def main():
     duration = ""
     if st["first_ts"]:
         import time
-        duration = fmt_duration(int((time.time() - st["first_ts"]) * 1000))
+        age = time.time() - st["first_ts"]
+        if math.isfinite(age) and age >= 0:
+            duration = fmt_duration(int(age * 1000))
 
     thinking = thinking_level(data, st["effort"], model_id)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 203 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 204 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -6356,6 +6356,61 @@ if [[ $t203_ok -eq 1 ]]; then
     pass T203 "[opt-git-reap] cc/qc git tree killed on timeout + TERM/HUP/INT; no orphans; alarm set in child"
 else
     fail T203 "$t203_note"
+fi
+
+
+# ============================================================
+# T204 [opt-cc-qc-defense]: cc/qc 负时长守卫、毒缓存净化、窗口 bool 排除、
+#       qc 整数 used_percentage 兜底钳 100。
+# ============================================================
+new_box
+# a) 未来 first_ts → 不渲染负时长
+printf '{"type":"assistant","timestamp":"2030-01-01T00:00:00Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t204f.jsonl"
+t204_fcc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t204f.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204fcc" python3 "$CC_PAYLOAD" | head -1)"
+t204_fqc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t204f.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204fqc" python3 "$QC_PAYLOAD" | head -1)"
+# b) 毒缓存：NaN / Infinity / 负值 / float / bool / 非数 → 净化后两行、整数账本
+: >"$BOX/t204e.jsonl"
+t204_ok=1; t204_note=""
+for t204_h in cc qc; do
+    t204_cache="$BOX/c204-$t204_h"; mkdir -p "$t204_cache"
+    t204_cf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/"+sys.argv[2]+"-"+hashlib.sha1(sys.argv[3].encode()).hexdigest()[:16]+".json")' "$t204_cache" "$t204_h" "$BOX/t204e.jsonl")"
+    T204_CF="$t204_cf" T204_H="$t204_h" T204_TR="$BOX/t204e.jsonl" python3 - <<'T204PY'
+import json, os
+p = os.environ["T204_CF"]; h = os.environ["T204_H"]; tr = os.environ["T204_TR"]
+d = {"path": tr, "offset": 0, "schema_ver": 2 if h == "cc" else 1,
+     "input_t": 5.9, "output_t": 1.2, "cache_r": 3.7, "cache_w": True,
+     "compactions": 0, "triggers": {"auto": 0, "manual": 0, "unknown": 0},
+     "last_prompt_tokens": 7.9, "last_cache_r": 2.2, "last_cache_w": "abc",
+     "first_ts": float("nan"), "effort": "", "post_tokens": None,
+     "ttft_ms": float("inf"), "turn_user_ts": -1}
+if h == "cc":
+    d["seen_msgs"] = {}
+else:
+    d["turn_first_ts"] = float("inf")
+json.dump(d, open(p, "w"))
+T204PY
+    t204_script="$CC_PAYLOAD"; [[ "$t204_h" == "qc" ]] && t204_script="$QC_PAYLOAD"
+    t204_out="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t204e.jsonl" \
+        | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$t204_cache" python3 "$t204_script" 2>"$BOX/e204-$t204_h")"
+    t204_rc=$?
+    t204_n="$(printf '%s\n' "$t204_out" | wc -l | tr -d ' ')"
+    t204_err="$(cat "$BOX/e204-$t204_h")"
+    if [[ "$t204_rc" != "0" || "$t204_n" != "2" || -n "$t204_err" ]] \
+       || ! printf '%s' "$t204_out" | tail -1 | grep -qF "↑5 ↓1 | R3" \
+       || ! printf '%s' "$t204_out" | tail -1 | grep -qF "CH28.57%" \
+       || printf '%s' "$t204_out" | grep -qi "nan\|infinity" \
+       || printf '%s' "$t204_out" | grep -qF "2.0"; then
+        t204_ok=0; t204_note="$t204_note [$t204_h rc=$t204_rc n=$t204_n err=$t204_err out=$t204_out]"
+    fi
+done
+# c) context_window_size=true 不当作窗口；used_percentage=150 兜底钳 100
+t204_win="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":true,"used_percentage":150}}' \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204w" python3 "$QC_PAYLOAD" | tail -1)"
+[[ "$t204_win" == *"100%/200K"* && "$t204_win" != *"100%/1"* ]] || t204_ok=0
+if [[ "$t204_fcc" != *" · "* && "$t204_fqc" != *" · "* && $t204_ok -eq 1 ]]; then
+    pass T204 "[opt-cc-qc-defense] future first_ts hides duration; poison cache sanitized to ints; bool window ignored; qc pct clamp 100"
+else
+    fail T204 "fcc=[$t204_fcc] fqc=[$t204_fqc] win=[$t204_win]$t204_note"
 fi
 
 # ---------- 汇总 ----------

@@ -56,7 +56,7 @@ when `OPENCODE_TUI_CONFIG` is not set explicitly, an existing `tui.jsonc` takes 
 otter -h                                # otter installed
 wren -h                                 # wren binary installed
 bash .test_scripts/otter-test.sh        # expect: Total: 25  Pass: 25
-bash .test_scripts/wren-test.sh         # expect: Total: 203  Pass: 202  Fail: 0  Skip: 1 (23 SKIP without node, T101 SKIP without opencode/tmux, T183 SKIP without a system python < 3.10)
+bash .test_scripts/wren-test.sh         # expect: Total: 204  Pass: 203  Fail: 0  Skip: 1 (23 SKIP without node, T101 SKIP without opencode/tmux, T183 SKIP without a system python < 3.10)
 ```
 
 With wren installed you can feed it a statusline JSON as a smoke test:
