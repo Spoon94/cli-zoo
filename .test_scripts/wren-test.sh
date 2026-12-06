@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 201 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 207 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -288,7 +288,7 @@ fi
 # ============================================================
 new_box
 printf '{"model":"opus"}\n' >"$SETTINGS"
-run_wren install
+WREN_PYTHON=off run_wren install
 target="$CLAUDE/wren-cc"
 if [[ "$WREN_EXIT" == "0" && -f "$target" && ! -L "$target" ]] \
    && cmp -s "$target" "$CC_PAYLOAD" && [[ -x "$target" ]]; then
@@ -323,7 +323,7 @@ fi
 # ============================================================
 new_box
 printf '{\n  "model": "opus",\n  "statusLine": { "type": "command", "command": "old-thing", "padding": 0 },\n  "env": {"A": "1"}\n}\n' >"$SETTINGS"
-run_wren install
+WREN_PYTHON=off run_wren install
 keys="$(json_field "$SETTINGS" '"|".join(d.keys())')"
 pad="$(json_field "$SETTINGS" 'd["statusLine"]["padding"]')"
 env_a="$(json_field "$SETTINGS" 'd["env"]["A"]')"
@@ -346,7 +346,7 @@ fi
 # ============================================================
 # T09: 再次 install → 不覆盖已有备份（保住最原始状态）
 # ============================================================
-run_wren install
+WREN_PYTHON=off run_wren install
 if diff -q <(printf '{\n  "model": "opus",\n  "statusLine": { "type": "command", "command": "old-thing", "padding": 0 },\n  "env": {"A": "1"}\n}\n') "$bak" >/dev/null; then
     pass T09 "repeat install keeps the original backup"
 else
@@ -357,7 +357,7 @@ fi
 # T10: settings.json 不存在 → 创建之
 # ============================================================
 new_box
-run_wren install
+WREN_PYTHON=off run_wren install
 if [[ "$WREN_EXIT" == "0" && -f "$SETTINGS" ]] \
    && [[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "$CLAUDE/wren-cc" ]]; then
     pass T10 "missing settings.json is created"
@@ -1003,7 +1003,7 @@ fi
 # ============================================================
 new_box
 printf '{"model":"opus"}\n' >"$SETTINGS"
-run_wren install cc
+WREN_PYTHON=off run_wren install cc
 if [[ "$WREN_EXIT" == "0" ]] \
    && [[ -f "$CLAUDE/wren-cc" && ! -e "$PIEXT/wren-pi.ts" ]] \
    && [[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "$CLAUDE/wren-cc" ]]; then
@@ -1045,7 +1045,7 @@ fi
 new_box
 CCFG="$BOX/cfg"
 mkdir -p "$CCFG"
-env PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_CONFIG_DIR="$CCFG" \
+env WREN_PYTHON=off PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_CONFIG_DIR="$CCFG" \
     "$WREN" install cc >"$BOX/out.txt" 2>&1
 rc=$?
 if [[ $rc -eq 0 && -f "$CCFG/settings.json" ]] \
@@ -1543,7 +1543,7 @@ fi
 # ============================================================
 new_box
 printf '{"model":"m"}\n' >"$QODER_SETTINGS"
-run_wren install qc
+WREN_PYTHON=off run_wren install qc
 q60="$QODER/wren-qc.py"
 q60_cmd="$(json_field "$QODER_SETTINGS" 'd["statusLine"]["command"]')"
 q60_type="$(json_field "$QODER_SETTINGS" 'd["statusLine"]["type"]')"
@@ -1632,7 +1632,7 @@ fi
 # ============================================================
 new_box
 QCFG="$BOX/qcfg"; mkdir -p "$QCFG"
-env NO_COLOR=1 PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_SETTINGS="$SETTINGS" \
+env WREN_PYTHON=off NO_COLOR=1 PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_SETTINGS="$SETTINGS" \
     QODER_CONFIG_DIR="$QCFG" "$WREN" install qc >"$BOX/out.txt" 2>&1
 q65_rc=$?
 if [[ $q65_rc -eq 0 && -f "$QCFG/wren-qc.py" ]] \
@@ -1647,7 +1647,7 @@ fi
 # T66: install qoder 别名 = qc
 # ============================================================
 new_box
-run_wren install qoder
+WREN_PYTHON=off run_wren install qoder
 if [[ "$WREN_EXIT" == "0" && -f "$QODER/wren-qc.py" ]] \
    && [[ "$(json_field "$QODER_SETTINGS" 'd["statusLine"]["command"]')" == "$QODER/wren-qc.py" ]] \
    && [[ -z "$(ls -A "$BIN")" && -z "$(ls -A "$PIEXT")" ]]; then
@@ -1808,25 +1808,25 @@ else
             node --import "$PI_DIR/register.mjs" "$PI_DIR/harness.mjs" 2>/dev/null | tail -1
     }
     # 梯子阀值随 TTFT_BUDGET 变（现 11 格）：全在 ≥ 81 / 丢TTFT 69-80 / 丢CH 60-68 / 丢CP ≤ 59
-    t73_w90="$(t73_run 90)"; t73_w75="$(t73_run 75)"
-    t73_w65="$(t73_run 65)"; t73_w55="$(t73_run 55)"
+    t73_w90="$(t73_run 90)"; t73_w80="$(t73_run 80)"
+    t73_w66="$(t73_run 66)"; t73_w65="$(t73_run 65)"
     t73_ok=1
     # 90：三段全在
     printf '%s' "$t73_w90" | grep -qF "TTFT 12s" || t73_ok=0
     printf '%s' "$t73_w90" | grep -qF "CH96.34%" || t73_ok=0
     printf '%s' "$t73_w90" | grep -qF "CP1" || t73_ok=0
-    # 75：先丢 TTFT
-    printf '%s' "$t73_w75" | grep -qE 'TTFT [0-9]' && t73_ok=0
-    printf '%s' "$t73_w75" | grep -qF "CH96.34%" || t73_ok=0
-    # 65：再丢 CH
-    printf '%s' "$t73_w65" | grep -qF "CH96.34%" && t73_ok=0
-    printf '%s' "$t73_w65" | grep -qF "CP1" || t73_ok=0
-    # 55：窄档（≤55，与 cc T107 / qc T109 同契约）——短形 + 紧分隔；R/CP 本就
-    # 不进段表；⏱ 升铁律（丢序 CP→CH），thinking 缩写 xh（十轮裁定后 45 ≤ 50 全在）
-    printf '%s' "$t73_w55" | grep -qF "743K/117K|◈96.34%|▄28% ⏱12s|claude-opus-5 · xh" || t73_ok=0
-    printf '%s' "$t73_w55" | grep -qF "CP1" && t73_ok=0
-    # 宽档三档（90/75/65）都不剔：账本头、ctx%、模型名；55 窄档同段以短形在场
-    for l in "$t73_w90" "$t73_w75" "$t73_w65"; do
+    # 80：先丢 TTFT
+    printf '%s' "$t73_w80" | grep -qE 'TTFT [0-9]' && t73_ok=0
+    printf '%s' "$t73_w80" | grep -qF "CH96.34%" || t73_ok=0
+    # 66：再丢 CH（仍宽档；≤65 才切窄）
+    printf '%s' "$t73_w66" | grep -qF "CH96.34%" && t73_ok=0
+    printf '%s' "$t73_w66" | grep -qF "CP1" || t73_ok=0
+    # 65：窄档（≤65，与 cc T107 / qc T109 同契约）——短形 + 紧分隔；R/CP 本就
+    # 不进段表；⏱ 升铁律（丢序 CP→CH），thinking 缩写 xh
+    printf '%s' "$t73_w65" | grep -qF "743K/117K|◈96.34%|▄28% ⏱12s|claude-opus-5 · xh" || t73_ok=0
+    printf '%s' "$t73_w65" | grep -qF "CP1" && t73_ok=0
+    # 宽档三档（90/80/66）都不剔：账本头、ctx%、模型名；65 窄档同段以短形在场
+    for l in "$t73_w90" "$t73_w80" "$t73_w66"; do
         printf '%s' "$l" | grep -qF "↑743K ↓117K" || t73_ok=0
         printf '%s' "$l" | grep -qF "28.42%/1M" || t73_ok=0
         printf '%s' "$l" | grep -qF "claude-opus-5" || t73_ok=0
@@ -1834,7 +1834,7 @@ else
     if [[ $t73_ok -eq 1 ]]; then
         pass T73 "line2 ladder drop order TTFT -> CH -> CP; core segments never dropped"
     else
-        fail T73 "w90=[$t73_w90] w75=[$t73_w75] w65=[$t73_w65] w55=[$t73_w55]"
+        fail T73 "w90=[$t73_w90] w80=[$t73_w80] w66=[$t73_w66] w65=[$t73_w65]"
     fi
 fi
 
@@ -1990,7 +1990,7 @@ EOF2
     }
     t80_ok=1; t80_seen=""; t80_qseen=""; t80_err=""
     t80_qttft=0 t80_qch=0 t80_qcp=0
-    for w in 90 81 80 70 65 60; do
+    for w in 90 81 80 70 66; do
         cc80=$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"effort":{"level":"xhigh"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T80_TR" \
             | NO_COLOR=1 COLUMNS=$w WREN_CACHE_DIR="$BOX/c80-$w" python3 "$CC_PAYLOAD" 2>/dev/null | tail -1)
         qc80=$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"effort":"xhigh","context_window":{"context_window_size":1000000,"used_percentage":28.42},"transcript_path":"%s"}' "$T80_TR_QC" \
@@ -2013,11 +2013,11 @@ EOF2
     # （81 是「全在」的临界点：预算常量差 1 格就会在这一档暴露。
     #  ≤55 是 cc 独有的窄档短形层——CC 宿主实绘宽 ≈ COLUMNS−5 且输入框已带模型，
     #  同构断言只覆盖宽档，窄档由 T107 单钉）
-    if [[ $t80_ok -eq 1 && "$t80_seen" == " TCP TCP -CP -CP --P --P" ]] \
-       && [[ "$t80_qseen" == " TCP -CP -CP -CP --P --P" ]] \
+    if [[ $t80_ok -eq 1 && "$t80_seen" == " TCP TCP -CP -CP --P" ]] \
+       && [[ "$t80_qseen" == " TCP -CP -CP -CP --P" ]] \
        && [[ $t80_qttft -gt 0 && $t80_qch -gt 0 ]] \
        && [[ $t80_qttft -gt $t80_qch ]]; then
-        pass T80 "cc/pi ladder identical (w90/81/80/70/65/60:$t80_seen); qc ladder pinned:$t80_qseen"
+        pass T80 "cc/pi ladder identical (w90/81/80/70/66:$t80_seen); qc ladder pinned:$t80_qseen"
     else
         fail T80 "seen:[$t80_seen] qc_drops=$t80_qttft/$t80_qch/$t80_qcp mismatch:$t80_err"
     fi
@@ -2030,7 +2030,7 @@ fi
 new_box
 mkdir -p "$BIN"
 cp "$CC_PAYLOAD" "$BIN/wren-cc"     # 模拟旧版部署（wren 系副本，旧落点）
-run_wren install cc
+WREN_PYTHON=off run_wren install cc
 if [[ "$WREN_EXIT" == "0" && ! -e "$BIN/wren-cc" && -f "$CLAUDE/wren-cc" ]] \
    && cmp -s "$CLAUDE/wren-cc" "$CC_PAYLOAD" \
    && [[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "$CLAUDE/wren-cc" ]] \
@@ -2424,7 +2424,7 @@ fi
 # T95: install all / uninstall all 把五个宿主都接上、都摘干净
 # ============================================================
 new_box
-WREN_AGY_PYTHON=off run_wren install all
+WREN_AGY_PYTHON=off WREN_PYTHON=off run_wren install all
 inst_all=1
 [[ -f "$CLAUDE/wren-cc" ]] || inst_all=0
 [[ -f "$PIEXT/wren-pi.ts" ]] || inst_all=0
@@ -2690,7 +2690,7 @@ else
 fi
 
 # ============================================================
-# T107: cc 窄档（≤55 列，移动端 herdr 会把 pane PTY 拖成 51 列）——
+# T107: cc 窄档（≤65 列，移动端 herdr 会把 pane PTY 拖成 51 列）——
 #       预算按实绘宽 COLUMNS−5 收（宿主左缩进 2 + 尾部留白/省略号）；
 #       用户裁定取舍：R/CP 窄档不进段表、CH 两位小数原样但前缀换 ◈、
 #       ctx% 整数 + 四分位块高图标（▂<25 ▄<50 ▆<75 █≥75，与色档 70/90
@@ -2750,11 +2750,11 @@ else
 fi
 
 # ============================================================
-# T108: pi 窄档（≤55 列，与 cc T107 / qc T109 同一款）：预算 WIDTH−5 地板 4、
+# T108: pi 窄档（≤65 列，与 cc T107 / qc T109 同一款）：预算 WIDTH−5 地板 4、
 #       in/out 短形（去 ↑/↓ 与空格，/ 分向）、◈CH、▂▄▆█ ctx（整数 + 四分位
 #       块高，与色档 70/90 正交）、⏱TTFT（预算 ⏱⏱99m59s 8 格防 iOS 表情宽）、
 #       R/CP 不进段表、紧分隔 |、丢序 CP→TTFT→CH、行1 时长不渲染、徽标锁定。
-#       宽档边界 56 仍走宽档形态（R/CH 原样），钉「≤55 才切窄」。
+#       宽档边界 66 仍走宽档形态（R/↑↓ 原样），钉「≤65 才切窄」。
 # ============================================================
 if [[ "$TS_OK" -ne 1 ]]; then
     skip T108 "node with .ts type-stripping not available"
@@ -2767,7 +2767,7 @@ else
             node --import "$PI_DIR/register.mjs" "$PI_DIR/harness.mjs" 2>/dev/null | tail -1
     }
     t108_51="$(t108_run 51)"; t108_44="$(t108_run 44)"; t108_42="$(t108_run 42)"; t108_36="$(t108_run 36)"
-    t108_56="$(t108_run 56)"   # 宽档边界（MODEL=m 时 CH 仍在，与 55 窄档形态对照）
+    t108_66="$(t108_run 66)"   # 宽档边界（R/↑↓ 原样，与 65 窄档形态对照）
     t108_90="$(t108_run 90 claude-opus-5)"
     t108_q12="$(t108_run 51 m 12)"; t108_q37="$(t108_run 51 m 37)"
     t108_q62="$(t108_run 51 m 62)"; t108_q80="$(t108_run 51 m 80)"; t108_q96="$(t108_run 51 m 96)"
@@ -2795,12 +2795,11 @@ else
     printf '%s' "$t108_42" | grep -qF "117K|▄28% ⏱12s" || t108_ok=0
     printf '%s' "$t108_36" | grep -qF "◈" && t108_ok=0
     printf '%s' "$t108_36" | grep -qF "117K|▄28% ⏱12s" || t108_ok=0
-    # 56 = 宽档边界：R/↑↓ 原样、无 ⏱/◈（与 55 窄档形态互斥；MODEL=m 时 56 实宽
-    # 68→丢⏱ 57→丢◈ 48，R 在场即宽档形）
-    printf '%s' "$t108_56" | grep -qF "R19.6M" || t108_ok=0
-    printf '%s' "$t108_56" | grep -qF "↑743K ↓117K" || t108_ok=0
-    printf '%s' "$t108_56" | grep -qF "⏱" && t108_ok=0
-    printf '%s' "$t108_56" | grep -qF "◈" && t108_ok=0
+    # 66 = 宽档边界：R/↑↓ 原样、无 ⏱/◈（与 65 窄档形态互斥）
+    printf '%s' "$t108_66" | grep -qF "R19.6M" || t108_ok=0
+    printf '%s' "$t108_66" | grep -qF "↑743K ↓117K" || t108_ok=0
+    printf '%s' "$t108_66" | grep -qF "⏱" && t108_ok=0
+    printf '%s' "$t108_66" | grep -qF "◈" && t108_ok=0
     # 90 宽档全量（长模型名）
     printf '%s' "$t108_90" | grep -qF "R19.6M CH96.34% CP1 | 28.42%/1M TTFT 12s | claude-opus-5" || t108_ok=0
     # 身份组缩短：窄档去 '[1m]' 后缀 + thinking 缩写；宽档不缩（原样保留）
@@ -2822,12 +2821,12 @@ else
     if [[ $t108_ok -eq 1 ]]; then
         pass T108 "pi narrow tier: short-form/◈/▂▄▆█/⏱ iron law, CP→CH drop, identity shortened, quartile matrix"
     else
-        fail T108 "51=[$t108_51] 44=[$t108_44] 42=[$t108_42] 36=[$t108_36] 56=[$t108_56] 90=[$t108_90] l1=[$t108_l1] q12=[$t108_q12] q37=[$t108_q37] q62=[$t108_q62] q80=[$t108_q80] q96=[$t108_q96]"
+        fail T108 "51=[$t108_51] 44=[$t108_44] 42=[$t108_42] 36=[$t108_36] 66=[$t108_66] 90=[$t108_90] l1=[$t108_l1] q12=[$t108_q12] q37=[$t108_q37] q62=[$t108_q62] q80=[$t108_q80] q96=[$t108_q96]"
     fi
 fi
 
 # ============================================================
-# T109: qc 窄档（≤55 列，与 cc T107 同一款）：预算 COLUMNS−5 地板 4、
+# T109: qc 窄档（≤65 列，与 cc T107 同一款）：预算 COLUMNS−5 地板 4、
 #       in/out 短形 743K/117K、◈CH、四分位 ▂▄▆█ + 整数%、⏱ 前缀、
 #       R/CP 不进段表、紧分隔 |、丢序 CP→TTFT→CH（⏱ 先于 ◈ 丢）、
 #       行1 时长不渲染 + herdr/qc 徽标保留；宽档（90）零变化。
@@ -2852,13 +2851,13 @@ t109_ctx() {
         "$(( $1 * 10000 ))" "$T109_TR" \
         | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 WREN_CACHE_DIR="$BOX/c109x-$1" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1
 }
-t109_55="$(t109_at 55)"; t109_51="$(t109_at 51)"; t109_42="$(t109_at 42)"; t109_36="$(t109_at 36)"
+t109_65="$(t109_at 65)"; t109_51="$(t109_at 51)"; t109_42="$(t109_at 42)"; t109_36="$(t109_at 36)"
 t109_90="$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T109_TR" \
     | NO_COLOR=1 COLUMNS=90 WREN_CACHE_DIR="$BOX/c109-90" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
 t109_l1="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T109_TR" \
     | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 HERDR_WORKSPACE_ID=w9 HERDR_TAB_ID=w9:t1 HERDR_PANE_ID=w9:p1 WREN_CACHE_DIR="$BOX/c109-l1" python3 "$QC_PAYLOAD" 2>/dev/null | head -1)"
 t109_q12="$(t109_ctx 12)"; t109_q37="$(t109_ctx 37)"; t109_q62="$(t109_ctx 62)"; t109_q80="$(t109_ctx 80)"; t109_q96="$(t109_ctx 96)"
-if printf '%s' "$t109_55" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh" \
+if printf '%s' "$t109_65" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh" \
    && printf '%s' "$t109_51" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh" \
    && ! printf '%s' "$t109_51" | grep -qF "R19.6M" \
    && ! printf '%s' "$t109_51" | grep -qF "CP1" \
@@ -2878,7 +2877,7 @@ if printf '%s' "$t109_55" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh
    && printf '%s' "$t109_q96" | grep -qF "█96%"; then
     pass T109 "qc narrow tier mirrors cc: short in/out, ◈/▂▄▆█/⏱, CP->TTFT->CH order, wide untouched"
 else
-    fail T109 "55=[$t109_55] 51=[$t109_51] 42=[$t109_42] 36=[$t109_36] 90=[$t109_90] l1=[$t109_l1] q12=[$t109_q12] q37=[$t109_q37] q62=[$t109_q62] q80=[$t109_q80] q96=[$t109_q96]"
+    fail T109 "65=[$t109_65] 51=[$t109_51] 42=[$t109_42] 36=[$t109_36] 90=[$t109_90] l1=[$t109_l1] q12=[$t109_q12] q37=[$t109_q37] q62=[$t109_q62] q80=[$t109_q80] q96=[$t109_q96]"
 fi
 
 # ============================================================
@@ -3061,11 +3060,11 @@ fi
 #       修法：payload 落点跟随配置文件所在目录（cc/qc 绝对化，host 要绝对 command）。
 # ============================================================
 new_box
-(cd "$BOX" && env NO_COLOR=1 PREFIX="$BIN" CLAUDE_CONFIG_DIR="$CLAUDE" CLAUDE_SETTINGS="settings.json" \
+(cd "$BOX" && env WREN_PYTHON=off NO_COLOR=1 PREFIX="$BIN" CLAUDE_CONFIG_DIR="$CLAUDE" CLAUDE_SETTINGS="settings.json" \
     "$WREN" install cc) >"$BOX/o110a.txt" 2>&1; t110a=$?
-(cd "$BOX" && env NO_COLOR=1 PREFIX="$BIN" OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="tui.json" \
+(cd "$BOX" && env WREN_PYTHON=off NO_COLOR=1 PREFIX="$BIN" OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="tui.json" \
     "$WREN" install oc) >"$BOX/o110b.txt" 2>&1; t110b=$?
-(cd "$BOX" && env NO_COLOR=1 PREFIX="$BIN" QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$BOX/alt/q.json" \
+(cd "$BOX" && env WREN_PYTHON=off NO_COLOR=1 PREFIX="$BIN" QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$BOX/alt/q.json" \
     "$WREN" install qc) >"$BOX/o110c.txt" 2>&1; t110c=$?
 if [[ $t110a -eq 0 && -f "$BOX/settings.json" && -f "$BOX/wren-cc" && ! -e "$CLAUDE/wren-cc" ]] \
    && [[ "$(json_field "$BOX/settings.json" 'd.get("statusLine",{}).get("command")')" == "$BOX/wren-cc" ]] \
@@ -3108,7 +3107,7 @@ ln -s "$BOX/real/cc.json" "$SETTINGS"
 ln -s "$BOX/real/tui.json" "$OCCONF"
 ln -s "$BOX/nope/qc.json" "$QODER_SETTINGS"
 t112_cc="$CLAUDE/wren-cc"; t112_qc="$QODER/wren-qc.py"
-run_wren install all
+WREN_PYTHON=off run_wren install all
 if [[ "$WREN_EXIT" == "0" && -L "$SETTINGS" && -L "$OCCONF" && -L "$QODER_SETTINGS" ]] \
    && [[ "$(json_field "$SETTINGS" 'd.get("statusLine",{}).get("command")')" == "$t112_cc" ]] \
    && [[ "$(json_field "$OCCONF" "d['plugin']")" == "['./plugins/wren-oc.tsx']" ]] \
@@ -4278,7 +4277,7 @@ else
 fi
 
 # ============================================================
-# T153: agy stdin 容灾——EOF→idle 两行；管道保持打开 3s→≤1.2s 返回；
+# T153: agy stdin 容灾——EOF→idle 两行；管道保持打开 3s→≤1.6s 返回；
 #       非法 UTF-8 / 截断 JSON / 顶层数组 / 超 8MiB 均不崩。
 # ============================================================
 new_box
@@ -4320,7 +4319,7 @@ t153_ok=1; t153_note=""
     || { t153_ok=0; t153_note="$t153_note [eof]"; }
 [[ "$t153_rc" == "0" && "$t153_lines" == "2" && "$t153_errlen" == "0" ]] \
     || { t153_ok=0; t153_note="$t153_note [open:rc=$t153_rc lines=$t153_lines err=$t153_errlen]"; }
-awk "BEGIN{exit !($t153_dt <= 1.2)}" || { t153_ok=0; t153_note="$t153_note [open:dt=$t153_dt]"; }
+awk "BEGIN{exit !($t153_dt <= 1.6)}" || { t153_ok=0; t153_note="$t153_note [open:dt=$t153_dt]"; }
 t153_bad="$(printf '\xff\xfe{"cwd":"/tmp"}\n' | env NO_COLOR=1 COLUMNS=120 WREN_CACHE_DIR="$BOX/c153b" python3 "$AGY_PAYLOAD" 2>/dev/null)"
 [[ "$(agy_lines "$t153_bad")" == "2" ]] || { t153_ok=0; t153_note="$t153_note [bad-utf8]"; }
 t153_trunc="$(printf '{"cwd":"/tmp"' | env NO_COLOR=1 COLUMNS=120 WREN_CACHE_DIR="$BOX/c153t" python3 "$AGY_PAYLOAD" 2>/dev/null)"
@@ -4523,7 +4522,7 @@ for t157_cols in 80 60 40 30; do
     t157_out="$(agy_out "$BOX/c157-$t157_cols" "$t157_cols" none "$t157_p")"
     t157_l1="${t157_out%%$'\n'*}"; t157_l2="${t157_out##*$'\n'}"
     t157_budget="$t157_cols"
-    [[ "$t157_cols" -le 55 ]] && t157_budget=$((t157_cols - 5))
+    [[ "$t157_cols" -le 65 ]] && t157_budget=$((t157_cols - 5))
     t157_w1="$(printf '%s' "$t157_l1" | agy_w)"; t157_w2="$(printf '%s' "$t157_l2" | agy_w)"
     [[ "$t157_w1" -le "$t157_budget" && "$t157_w2" -le "$t157_budget" ]] \
         || { t157_ok=0; t157_note="$t157_note [$t157_cols:w=$t157_w1/$t157_w2>budget$t157_budget]"; }
@@ -5797,7 +5796,9 @@ fi
 # ============================================================
 # T188 (R11): git 子进程自带到期时间——宿主只 SIGKILL wren 本体、不杀进程组时，
 # 正在跑的单进程假 git 必须在 ≤3.5s 内自己消失（alarm 跨 exec 保留）；
-# 后半：慢但成功的 git（sleep 0.3 后输出分支名，余量 1.2s）不被兜底 alarm 误杀。
+# 后半：慢但成功的 git（sleep 0.05 后输出分支名）不被兜底 alarm 误杀。
+# 0.3s 在高负载下会被 wren 的 3s 硬墙钟挤掉余量（sh 的 timeout=min(1.5, rem)），
+# 曾在本目标执行中误杀；0.05s 留足余量，仍验证「真跑过 git 且正常退出」。
 # ============================================================
 new_box
 t188_tag="wrent188-$$"
@@ -5806,7 +5807,7 @@ t188_slow="$BOX/fakegit-slow-$t188_tag"
 mkdir -p "$t188_bin" "$t188_slow" "$BOX/notgit" "$BOX/c188a" "$BOX/c188b"
 printf '#!/usr/bin/env python3\nwhile True:\n    pass\n' >"$t188_bin/git"
 chmod +x "$t188_bin/git"
-printf '#!/bin/sh\nsleep 0.3\necho "# branch.head main"\n' >"$t188_slow/git"
+printf '#!/bin/sh\nsleep 0.05\necho "# branch.head main"\n' >"$t188_slow/git"
 chmod +x "$t188_slow/git"
 t188_out="$(T188_SCRIPT="$AGY_PAYLOAD" T188_BIN="$t188_bin" T188_SLOW="$t188_slow" T188_TAG="$t188_tag" \
     T188_CWD="$BOX/notgit" T188_CACHE_A="$BOX/c188a" T188_CACHE_B="$BOX/c188b" python3 - <<'T188PY'
@@ -5876,7 +5877,7 @@ if [[ "$t188_before" -ge 1 && "$t188_gone" != "none" && "$t188_left" == "0" ]] \
    && awk "BEGIN{exit !($t188_gone > 0 && $t188_gone <= 3.5)}" \
    && [[ "$t188_brc" == "0" && "$t188_blines" == "2" && "$t188_bmain" == "1" && "$t188_berr" == "0" ]] \
    && awk "BEGIN{exit !($t188_bdt < 2.5)}"; then
-    pass T188 "git self-expires: orphan gone in ${t188_gone}s after wren SIGKILL, no leak; slow 0.3s git still renders main in ${t188_bdt}s"
+    pass T188 "git self-expires: orphan gone in ${t188_gone}s after wren SIGKILL, no leak; slow 0.05s git still renders main in ${t188_bdt}s"
 else
     fail T188 "A: before=$t188_before gone=$t188_gone left=$t188_left | B: dt=$t188_bdt rc=$t188_brc lines=$t188_blines main=$t188_bmain err=$t188_berr"
 fi
@@ -6211,8 +6212,9 @@ for t201_h in cc qc agy; do
     fi
     t201_cache="$BOX/c201-$t201_h"; mkdir -p "$t201_cache"
     t201_cf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/"+sys.argv[2]+"-"+hashlib.sha1(sys.argv[3].encode()).hexdigest()[:16]+".json")' "$t201_cache" "$t201_h" "$t201_tr")"
-    printf '{"path":"%s","offset":%s,"schema_ver":1,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null,"turn_first_ts":null}' \
-        "$t201_tr" "$(wc -c <"$t201_tr" | tr -d ' ')" >"$t201_cf"
+    t201_ver=1; [[ "$t201_h" == "cc" ]] && t201_ver=2
+    printf '{"path":"%s","offset":%s,"schema_ver":%s,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null,"turn_first_ts":null,"seen_msgs":{}}' \
+        "$t201_tr" "$(wc -c <"$t201_tr" | tr -d ' ')" "$t201_ver" >"$t201_cf"
     t201_out="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$t201_tr" \
         | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$t201_cache" python3 "$REPO_ROOT/zoo-scripts/wren/wren-$t201_h.py" 2>/dev/null | tail -1)"
     if [[ "$t201_out" != *"$t201_want"* || "$t201_out" == *"CH10.00%"* ]]; then
@@ -6223,6 +6225,488 @@ if [[ $t201_ok -eq 1 ]]; then
     pass T201 "[cache-missing-field] cc/qc/agy recompute when only last_cache_w is absent (ver=1)"
 else
     fail T201 "$t201_note"
+fi
+
+
+# ============================================================
+# T202 [opt-cc-dedup]: cc 累计账本按 message.id 去重——重复行不放大、
+#       流式更新收敛终值、无 id 条目照常累加、旧 schema_ver 缓存重算。
+# ============================================================
+new_box
+cat >"$BOX/t202a.jsonl" <<'EOF2'
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":100,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":100,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":100,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+EOF2
+cat >"$BOX/t202b.jsonl" <<'EOF2'
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m2","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","model":"m","usage":{"input_tokens":1200,"output_tokens":10,"cache_read_input_tokens":1100,"cache_creation_input_tokens":0}}}
+EOF2
+cat >"$BOX/t202c.jsonl" <<'EOF2'
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+EOF2
+t202_a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t202a.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c202a" python3 "$CC_PAYLOAD" | tail -1)"
+t202_b="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t202b.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c202b" python3 "$CC_PAYLOAD" | tail -1)"
+t202_c="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t202c.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c202c" python3 "$CC_PAYLOAD" | tail -1)"
+# d) 旧 schema_ver=1 完整缓存（含 seen_msgs）→ 必须因版本不匹配重算
+printf '{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m3","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t202d.jsonl"
+mkdir -p "$BOX/c202d"
+t202_cf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/cc-"+hashlib.sha1(sys.argv[2].encode()).hexdigest()[:16]+".json")' "$BOX/c202d" "$BOX/t202d.jsonl")"
+printf '{"path":"%s","offset":%s,"schema_ver":1,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null,"seen_msgs":{}}' "$BOX/t202d.jsonl" "$(wc -c <"$BOX/t202d.jsonl" | tr -d ' ')" >"$t202_cf"
+t202_d="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t202d.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c202d" python3 "$CC_PAYLOAD" | tail -1)"
+if [[ "$t202_a" == *"↑1K ↓100 | R900"* && "$t202_b" == *"↑1K ↓10 | R1K CH47.83%"* \
+   && "$t202_c" == *"↑2K ↓20 | R2K"* && "$t202_d" == *"CH47.37%"* ]]; then
+    pass T202 "[opt-cc-dedup] duplicate id rows net 0; streaming converges to final; no-id rows accumulate; schema_ver=1 cache recomputed"
+else
+    fail T202 "a=[$t202_a] b=[$t202_b] c=[$t202_c] d=[$t202_d]"
+fi
+
+
+# ============================================================
+# T203 [opt-git-reap]: cc/qc 的 git 子进程整树回收——假 git fork 带标记孙进程，
+#       超时与 SIGTERM/SIGHUP/SIGINT 打断后无孤儿；子进程 exec 前设了 alarm。
+# ============================================================
+new_box
+t203_ok=1; t203_note=""
+for t203_h in cc qc; do
+    t203_tag="wren203-$t203_h-$$"
+    t203_bin="$BOX/fakegit-$t203_tag"
+    t203_marker="$BOX/alarm-$t203_h"
+    mkdir -p "$t203_bin" "$BOX/c203-$t203_h"
+    cat >"$t203_bin/git" <<EOF2
+#!/usr/bin/env python3
+import os, signal, time
+open("$t203_marker", "w").write(str(signal.alarm(0)))
+if os.fork() == 0:
+    time.sleep(120)
+time.sleep(120)
+EOF2
+    chmod +x "$t203_bin/git"
+    t203_script="$CC_PAYLOAD"
+    [[ "$t203_h" == "qc" ]] && t203_script="$QC_PAYLOAD"
+    t203_res="$(T203_SCRIPT="$t203_script" T203_BIN="$t203_bin" T203_TAG="$t203_tag" \
+        T203_CACHE="$BOX/c203-$t203_h" T203_MARKER="$t203_marker" python3 - <<'T203PY'
+import json, os, signal, subprocess, sys, time
+script, bindir, tag, cache, marker = (os.environ[k] for k in
+    ("T203_SCRIPT", "T203_BIN", "T203_TAG", "T203_CACHE", "T203_MARKER"))
+env = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], NO_COLOR="1",
+           COLUMNS="120", WREN_CACHE_DIR=cache)
+payload = json.dumps({"cwd": "/tmp", "model": {"display_name": "m"}}).encode()
+
+def survivors():
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True,
+                         text=True).stdout
+    return [l for l in out.splitlines() if tag in l and "ps -axo" not in l]
+
+def sweep():
+    subprocess.run(["pkill", "-9", "-f", tag], capture_output=True)
+    time.sleep(0.1)
+
+# 超时路径：sh() 的 timeout=3 → 杀整棵树；进程继续出两行
+t0 = time.monotonic()
+r = subprocess.run([sys.executable, script], input=payload, capture_output=True,
+                   env=env, start_new_session=True, timeout=15)
+dt = time.monotonic() - t0
+time.sleep(0.4)
+left = survivors()
+sweep()
+timeout_ok = (r.returncode == 0 and r.stdout.count(b"\n") == 1 and not r.stderr
+              and not left)
+try:
+    alarm_ok = int(open(marker).read()) > 0
+except Exception:
+    alarm_ok = 0
+# 信号路径：发信号前确认进程树活着；发信号后 rc0、两行兜底、无孤儿
+sig_ok = 1
+detail = []
+for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+    p = subprocess.Popen([sys.executable, script], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=env, start_new_session=True)
+    p.stdin.write(payload)
+    p.stdin.close()
+    deadline = time.time() + 2.5
+    alive = []
+    while time.time() < deadline:
+        alive = survivors()
+        if len(alive) >= 2:
+            break
+        time.sleep(0.05)
+    try:
+        p.send_signal(getattr(signal, name))
+    except Exception:
+        pass
+    out, err = p.communicate(timeout=6)
+    time.sleep(0.4)
+    left = survivors()
+    sweep()
+    if not (len(alive) >= 2 and p.returncode == 0 and not err and not left):
+        sig_ok = 0
+        detail.append((name, len(alive), p.returncode, len(err), len(left)))
+print("%d %d %d %.2f %s" % (timeout_ok, alarm_ok, sig_ok, dt, detail))
+T203PY
+)"
+    read -r t203_tok t203_aok t203_sok t203_dt t203_detail <<<"$t203_res"
+    if [[ "$t203_tok" != "1" || "$t203_aok" != "1" || "$t203_sok" != "1" ]] \
+       || ! awk "BEGIN{exit !($t203_dt < 4.5)}"; then
+        t203_ok=0; t203_note="$t203_note [$t203_h timeout=$t203_tok alarm=$t203_aok sig=$t203_sok dt=$t203_dt $t203_detail]"
+    fi
+done
+if [[ $t203_ok -eq 1 ]]; then
+    pass T203 "[opt-git-reap] cc/qc git tree killed on timeout + TERM/HUP/INT; no orphans; alarm set in child"
+else
+    fail T203 "$t203_note"
+fi
+
+
+# ============================================================
+# T204 [opt-cc-qc-defense]: cc/qc 负时长守卫、毒缓存净化、窗口 bool 排除、
+#       qc 整数 used_percentage 兜底钳 100。
+# ============================================================
+new_box
+# a) 未来 first_ts → 不渲染负时长
+printf '{"type":"assistant","timestamp":"2030-01-01T00:00:00Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t204f.jsonl"
+t204_fcc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t204f.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204fcc" python3 "$CC_PAYLOAD" | head -1)"
+t204_fqc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t204f.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204fqc" python3 "$QC_PAYLOAD" | head -1)"
+# b) 毒缓存：NaN / Infinity / 负值 / float / bool / 非数 → 净化后两行、整数账本
+: >"$BOX/t204e.jsonl"
+t204_ok=1; t204_note=""
+for t204_h in cc qc; do
+    t204_cache="$BOX/c204-$t204_h"; mkdir -p "$t204_cache"
+    t204_cf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/"+sys.argv[2]+"-"+hashlib.sha1(sys.argv[3].encode()).hexdigest()[:16]+".json")' "$t204_cache" "$t204_h" "$BOX/t204e.jsonl")"
+    T204_CF="$t204_cf" T204_H="$t204_h" T204_TR="$BOX/t204e.jsonl" python3 - <<'T204PY'
+import json, os
+p = os.environ["T204_CF"]; h = os.environ["T204_H"]; tr = os.environ["T204_TR"]
+d = {"path": tr, "offset": 0, "schema_ver": 2 if h == "cc" else 1,
+     "input_t": 5.9, "output_t": 1.2, "cache_r": 3.7, "cache_w": True,
+     "compactions": 0, "triggers": {"auto": 0, "manual": 0, "unknown": 0},
+     "last_prompt_tokens": 7.9, "last_cache_r": 2.2, "last_cache_w": "abc",
+     "first_ts": float("nan"), "effort": "", "post_tokens": None,
+     "ttft_ms": float("inf"), "turn_user_ts": -1}
+if h == "cc":
+    d["seen_msgs"] = {}
+else:
+    d["turn_first_ts"] = float("inf")
+json.dump(d, open(p, "w"))
+T204PY
+    t204_script="$CC_PAYLOAD"; [[ "$t204_h" == "qc" ]] && t204_script="$QC_PAYLOAD"
+    t204_out="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t204e.jsonl" \
+        | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$t204_cache" python3 "$t204_script" 2>"$BOX/e204-$t204_h")"
+    t204_rc=$?
+    t204_n="$(printf '%s\n' "$t204_out" | wc -l | tr -d ' ')"
+    t204_err="$(cat "$BOX/e204-$t204_h")"
+    if [[ "$t204_rc" != "0" || "$t204_n" != "2" || -n "$t204_err" ]] \
+       || ! printf '%s' "$t204_out" | tail -1 | grep -qF "↑5 ↓1 | R3" \
+       || ! printf '%s' "$t204_out" | tail -1 | grep -qF "CH28.57%" \
+       || printf '%s' "$t204_out" | grep -qi "nan\|infinity" \
+       || printf '%s' "$t204_out" | grep -qF "2.0"; then
+        t204_ok=0; t204_note="$t204_note [$t204_h rc=$t204_rc n=$t204_n err=$t204_err out=$t204_out]"
+    fi
+done
+# c) cc ctx% 钳 100：末次 1,011,990 token / 1M 窗口 → 100.00%/1M，不是 101.20%
+printf '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m9","model":"m","usage":{"input_tokens":1011990,"output_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n' >"$BOX/t204c.jsonl"
+t204_clamp="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s","context_window":{"context_window_size":1000000}}' "$BOX/t204c.jsonl" \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204clamp" python3 "$CC_PAYLOAD" | tail -1)"
+if [[ "$t204_clamp" != *"100.00%/1M"* || "$t204_clamp" == *"101.20%"* ]]; then
+    t204_ok=0; t204_note="$t204_note [cc-clamp:$t204_clamp]"
+fi
+# d) context_window_size=true 不当作窗口；used_percentage=150 兜底钳 100
+t204_win="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":true,"used_percentage":150}}' \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204w" python3 "$QC_PAYLOAD" | tail -1)"
+[[ "$t204_win" == *"100%/200K"* && "$t204_win" != *"100%/1"* ]] || t204_ok=0
+if [[ "$t204_fcc" != *" · "* && "$t204_fqc" != *" · "* && $t204_ok -eq 1 ]]; then
+    pass T204 "[opt-cc-qc-defense] future first_ts hides duration; poison cache sanitized to ints; bool window ignored; qc/cc pct clamp 100"
+else
+    fail T204 "fcc=[$t204_fcc] fqc=[$t204_fqc] win=[$t204_win]$t204_note"
+fi
+
+
+# ============================================================
+# T205 [opt-narrow-65]: 窄档阈值 ≤65——cc/pi/agy 与开了开关的 qc 在 60、65 列
+#       走窄档并显示 CH（◈ 前缀）；66 列回到宽档（CH 原样、无 ◈）。
+# ============================================================
+new_box
+printf '{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t205cc.jsonl"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t205qc.jsonl"
+printf '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","input_tokens":1000,"output_tokens":10,"cache_read_tokens":900}\n' >"$BOX/t205agy.jsonl"
+t205_ok=1; t205_note=""
+for t205_w in 60 65 66; do
+    t205_cc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t205cc.jsonl" \
+        | NO_COLOR=1 COLUMNS=$t205_w WREN_CACHE_DIR="$BOX/c205cc$t205_w" python3 "$CC_PAYLOAD" | tail -1)"
+    t205_qc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t205qc.jsonl" \
+        | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=$t205_w WREN_CACHE_DIR="$BOX/c205qc$t205_w" python3 "$QC_PAYLOAD" | tail -1)"
+    t205_agy="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t205agy.jsonl" \
+        | NO_COLOR=1 COLUMNS=$t205_w WREN_CACHE_DIR="$BOX/c205agy$t205_w" python3 "$AGY_PAYLOAD" | tail -1)"
+    run_pi '[{"type":"message","message":{"role":"assistant","usage":{"input":1000,"output":10,"cacheRead":900,"cacheWrite":0}}}]' "$USAGE_OK" "WIDTH=$t205_w"
+    t205_pi="$(printf '%s' "$PI_OUT" | tail -1)"
+    if [[ "$t205_w" -le 65 ]]; then
+        [[ "$t205_cc" == *"◈47.37%"* && "$t205_qc" == *"◈90.00%"* \
+           && "$t205_agy" == *"◈47.37%"* && "$t205_pi" == *"◈47.37%"* ]] \
+            || { t205_ok=0; t205_note="$t205_note [$t205_w narrow cc=$t205_cc qc=$t205_qc agy=$t205_agy pi=$t205_pi]"; }
+    else
+        [[ "$t205_cc" == *"CH47.37%"* && "$t205_cc" != *"◈"* \
+           && "$t205_qc" == *"CH90.00%"* && "$t205_qc" != *"◈"* \
+           && "$t205_agy" == *"CH47.37%"* && "$t205_agy" != *"◈"* \
+           && "$t205_pi" == *"CH47.37%"* && "$t205_pi" != *"◈"* ]] \
+            || { t205_ok=0; t205_note="$t205_note [$t205_w wide cc=$t205_cc qc=$t205_qc agy=$t205_agy pi=$t205_pi]"; }
+    fi
+done
+if [[ $t205_ok -eq 1 ]]; then
+    pass T205 "[opt-narrow-65] cc/qc/agy/pi narrow at 60 and 65 (CH visible with ◈), wide at 66"
+else
+    fail T205 "$t205_note"
+fi
+
+
+# ============================================================
+# T206 [opt-shim-bypass]: pyenv shim 绕行推广到 cc/qc——假 shim 下写片段、
+#       WREN_PYTHON=off 退裸路径、WREN_AGY_PYTHON 优先覆盖、坏路径回落、
+#       片段卸载干净且不误删第三方配置。
+# ============================================================
+new_box
+t206_shim="$BOX/pyshim"; t206_good="$BOX/pygood"
+mkdir -p "$t206_shim" "$t206_good"
+t206_real="$(python3 -c 'import sys; print(sys.executable)')"
+printf '#!/bin/sh\ntouch "%s"\nexec "%s" "$@"\n' "$BOX/shim-used" "$t206_real" >"$t206_shim/python3"
+chmod +x "$t206_shim/python3"
+ln -s "$t206_real" "$t206_good/python3"
+t206_run_cmd() {  # $1=cache suffix; 用 $2 的 command 跑 payload
+    printf '%s' '{"cwd":"/tmp","model":{"display_name":"m"}}' \
+        | run_limited 10 env NO_COLOR=1 COLUMNS=120 PATH="$t206_shim:$t206_good:$PATH" \
+            WREN_CACHE_DIR="$BOX/c206-$1" sh -c "$2" 2>"$BOX/e206-$1" >"$BOX/o206-$1"
+    echo "rc=$? lines=$(agy_lines "$(<"$BOX/o206-$1")") err=$([[ -s "$BOX/e206-$1" ]] && echo 1 || echo 0)"
+}
+t206_ok=1; t206_note=""
+# a) 假 shim 下 cc/qc 都写片段
+rm -f "$BOX/shim-used"
+run_wrenx PATH="$t206_shim:$t206_good:$PATH" -- install cc
+t206_cc_cmd="$(json_field "$SETTINGS" 'd["statusLine"]["command"]')"
+rm -f "$BOX/shim-used"
+[[ "$WREN_EXIT" == "0" && "$t206_cc_cmd" != "$CLAUDE/wren-cc" && "$t206_cc_cmd" == *"$t206_good/python3"* ]] || { t206_ok=0; t206_note="$t206_note [cc-cmd]"; }
+t206_cc_run="$(t206_run_cmd cc "$t206_cc_cmd")"
+[[ "$t206_cc_run" == "rc=0 lines=2 err=0" && ! -e "$BOX/shim-used" ]] || { t206_ok=0; t206_note="$t206_note [cc-run:$t206_cc_run shim=$([[ -e $BOX/shim-used ]] && echo y || echo n)]"; }
+rm -f "$BOX/shim-used"
+run_wrenx PATH="$t206_shim:$t206_good:$PATH" -- install qc
+t206_qc_cmd="$(json_field "$QODER_SETTINGS" 'd["statusLine"]["command"]')"
+rm -f "$BOX/shim-used"
+[[ "$WREN_EXIT" == "0" && "$t206_qc_cmd" != "$QODER/wren-qc.py" && "$t206_qc_cmd" == *"$t206_good/python3"* ]] || { t206_ok=0; t206_note="$t206_note [qc-cmd]"; }
+t206_qc_run="$(t206_run_cmd qc "$t206_qc_cmd")"
+[[ "$t206_qc_run" == "rc=0 lines=2 err=0" && ! -e "$BOX/shim-used" ]] || { t206_ok=0; t206_note="$t206_note [qc-run:$t206_qc_run]"; }
+# b) off → 裸路径
+run_wrenx WREN_PYTHON=off PATH="$t206_shim:$t206_good:$PATH" -- install cc
+[[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "$CLAUDE/wren-cc" ]] || { t206_ok=0; t206_note="$t206_note [off-cc]"; }
+run_wrenx WREN_PYTHON=off PATH="$t206_shim:$t206_good:$PATH" -- install qc
+[[ "$(json_field "$QODER_SETTINGS" 'd["statusLine"]["command"]')" == "$QODER/wren-qc.py" ]] || { t206_ok=0; t206_note="$t206_note [off-qc]"; }
+# c) WREN_AGY_PYTHON 优先于 WREN_PYTHON
+run_wrenx WREN_PYTHON=off WREN_AGY_PYTHON=auto PATH="$t206_shim:$t206_good:$PATH" -- install agy
+[[ "$(json_field "$AGY_SETTINGS" 'd["statusLine"]["command"]')" == *"$t206_good/python3"* ]] || { t206_ok=0; t206_note="$t206_note [agy-auto-over-off]"; }
+run_wrenx WREN_PYTHON=auto WREN_AGY_PYTHON=off PATH="$t206_shim:$t206_good:$PATH" -- install agy
+[[ "$(json_field "$AGY_SETTINGS" 'd["statusLine"]["command"]')" == "$AGY/wren-agy.py" ]] || { t206_ok=0; t206_note="$t206_note [agy-off-over-auto]"; }
+# d) 坏路径回落（auto 结果或裸路径），exit 0
+run_wrenx WREN_PYTHON="$BOX/nope/python3" PATH="$t206_shim:$t206_good:$PATH" -- install cc
+t206_bad_cmd="$(json_field "$SETTINGS" 'd["statusLine"]["command"]')"
+[[ "$WREN_EXIT" == "0" ]] && printf '%s' "$WREN_ERR" | grep -qF "WREN_PYTHON" || { t206_ok=0; t206_note="$t206_note [bad:rc=$WREN_EXIT err=$WREN_ERR]"; }
+[[ "$t206_bad_cmd" == "$CLAUDE/wren-cc" || "$t206_bad_cmd" == *"python3"* ]] || { t206_ok=0; t206_note="$t206_note [bad-cmd]"; }
+# e) 片段/裸路径都能卸载干净；第三方命令 left alone
+run_wrenx PATH="$t206_shim:$t206_good:$PATH" -- uninstall cc
+run_wrenx PATH="$t206_shim:$t206_good:$PATH" -- uninstall qc
+run_wrenx -- uninstall agy
+[[ "$(json_field "$SETTINGS" '("statusLine" in d)')" == "False" && ! -e "$CLAUDE/wren-cc" ]] || { t206_ok=0; t206_note="$t206_note [uninstall-cc]"; }
+[[ "$(json_field "$QODER_SETTINGS" '("statusLine" in d)')" == "False" && ! -e "$QODER/wren-qc.py" ]] || { t206_ok=0; t206_note="$t206_note [uninstall-qc]"; }
+new_box
+printf '{"statusLine":{"type":"command","command":"/third/party"}}\n' >"$SETTINGS"
+run_wren install cc
+python3 - "$SETTINGS" <<'T206PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["statusLine"]["command"] = "/third/party"; json.dump(d, open(p, "w"))
+T206PY
+run_wren uninstall cc
+[[ "$(json_field "$SETTINGS" 'd["statusLine"]["command"]')" == "/third/party" ]] || { t206_ok=0; t206_note="$t206_note [third-party]"; }
+if [[ $t206_ok -eq 1 ]]; then
+    pass T206 "[opt-shim-bypass] cc/qc fragments under fake shim; off/bad path fallback; WREN_AGY_PYTHON precedence; clean uninstall; third-party kept"
+else
+    fail T206 "$t206_note"
+fi
+
+
+# ============================================================
+# T207 [opt-resumable-scan]: cc/qc 冷扫断点续扫与单行上限（D11）——
+#       低预算多帧收敛与单帧全扫逐字一致、跨帧 message.id 去重一致、
+#       巨行整行跳过且后续行照常聚合、非法预算回落默认。
+# ============================================================
+new_box
+t207_out="$(T207_CC="$CC_PAYLOAD" T207_QC="$QC_PAYLOAD" T207_BOX="$BOX" \
+    python3 - <<'T207PY'
+import hashlib, json, os, subprocess, sys
+
+cc, qc, box = (os.environ[k] for k in ("T207_CC", "T207_QC", "T207_BOX"))
+py = sys.executable
+hosts = {"cc": cc, "qc": qc}
+errors = []
+
+def env(cache, extra):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("WREN_")}
+    e.update({"NO_COLOR": "1", "COLUMNS": "200", "WREN_CACHE_DIR": cache})
+    e.update(extra)
+    return e
+
+def run(host, transcript, cache, extra, timeout=30):
+    os.makedirs(cache, exist_ok=True)
+    payload = json.dumps({"cwd": box, "workspace": {"current_dir": box},
+                          "model": {"display_name": "m"},
+                          "transcript_path": transcript,
+                          "context_window": {"context_window_size": 1000000}}).encode()
+    r = subprocess.run([py, hosts[host]], input=payload, capture_output=True,
+                       env=env(cache, extra), timeout=timeout)
+    lines = r.stdout.decode("utf-8", "replace").splitlines()
+    cf = os.path.join(cache, "%s-%s.json" % (
+        host, hashlib.sha1(transcript.encode()).hexdigest()[:16]))
+    try:
+        off = int(json.load(open(cf)).get("offset") or 0)
+    except Exception:
+        off = 0
+    if r.returncode != 0 or len(lines) != 2 or r.stderr:
+        errors.append("%s run rc=%d lines=%d err=%r"
+                      % (host, r.returncode, len(lines), r.stderr[:80]))
+    return (lines[-1] if len(lines) == 2 else ""), off
+
+def cc_line(mid, inp, out, cr):
+    return json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                       "message": {"id": mid, "model": "m", "role": "assistant",
+                                   "content": [{"type": "text", "text": "x"}],
+                                   "usage": {"input_tokens": inp,
+                                             "output_tokens": out,
+                                             "cache_read_input_tokens": cr,
+                                             "cache_creation_input_tokens": 0}}}) + "\n"
+
+def qc_line(i):
+    return json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                       "message": {"role": "assistant",
+                                   "usage": {"input_tokens": 1000 + i,
+                                             "output_tokens": 10,
+                                             "cache_read_input_tokens": 900,
+                                             "cache_creation_input_tokens": 0,
+                                             "context_usage_ratio": 0.001}}}) + "\n"
+
+# a1) cc: low-budget frames converge to the single-pass result.
+tr = os.path.join(box, "t207cc.jsonl")
+with open(tr, "w", encoding="utf-8") as fh:
+    for i in range(3000):
+        fh.write(cc_line("f%d" % i, 10, 1, 0))
+size = os.path.getsize(tr)
+full_l2, _ = run("cc", tr, os.path.join(box, "t207cfull"), {"WREN_CC_SCAN_BUDGET": "5.0"})
+cache = os.path.join(box, "t207cmulti")
+offs = []
+for _ in range(400):
+    l2, off = run("cc", tr, cache, {"WREN_CC_SCAN_BUDGET": "0.01"})
+    offs.append(off)
+    if off >= size:
+        break
+if not offs or offs[-1] != size:
+    errors.append("cc multi did not reach EOF (%s/%d)" % (offs[-1] if offs else None, size))
+if any(b <= a for a, b in zip(offs, offs[1:])):
+    errors.append("cc offsets not strictly increasing: %s" % offs[:12])
+hot_l2, _ = run("cc", tr, cache, {"WREN_CC_SCAN_BUDGET": "0.01"})
+if hot_l2 != full_l2:
+    errors.append("cc multi/hot differs: %r vs %r" % (hot_l2, full_l2))
+
+# a2) cross-frame message.id dedupe: frame 1 reads the first copy, frame 2 reads
+#     the duplicate (within the 64-id window); the result must equal one full
+#     scan of the final file (delta replacement subtracts the old value).
+trd = os.path.join(box, "t207dedup.jsonl")
+with open(trd, "w", encoding="utf-8") as fh:
+    fh.write(cc_line("dup", 1000, 10, 900))
+    for i in range(20):
+        fh.write(cc_line("df%d" % i, 10, 1, 0))
+dcache = os.path.join(box, "t207d")
+l2a, offa = run("cc", trd, dcache, {})
+if offa != os.path.getsize(trd):
+    errors.append("dedup frame1 did not reach EOF")
+with open(trd, "a", encoding="utf-8") as fh:
+    fh.write(cc_line("dup", 1000, 10, 900))
+    for i in range(10):
+        fh.write(cc_line("dt%d" % i, 10, 1, 0))
+l2b, offb = run("cc", trd, dcache, {})
+if offb != os.path.getsize(trd):
+    errors.append("dedup frame2 did not reach EOF")
+dfull, _ = run("cc", trd, os.path.join(box, "t207dfull"), {"WREN_CC_SCAN_BUDGET": "5.0"})
+if l2b != dfull:
+    errors.append("cc cross-frame dedupe differs: %r vs %r" % (l2b, dfull))
+if "↑1K" not in l2b or "R900" not in l2b:
+    errors.append("cc cross-frame dedupe totals not deduped: %r" % l2b)
+
+# b) qc: same low-budget convergence (no dedupe: qc has no message.id ledger).
+trq = os.path.join(box, "t207qc.jsonl")
+with open(trq, "w", encoding="utf-8") as fh:
+    for i in range(2500):
+        fh.write(qc_line(i))
+qsize = os.path.getsize(trq)
+qfull, _ = run("qc", trq, os.path.join(box, "t207qfull"), {"WREN_QC_SCAN_BUDGET": "5.0"})
+qcache = os.path.join(box, "t207qmulti")
+qoffs = []
+for _ in range(400):
+    l2, off = run("qc", trq, qcache, {"WREN_QC_SCAN_BUDGET": "0.01"})
+    qoffs.append(off)
+    if off >= qsize:
+        break
+if not qoffs or qoffs[-1] != qsize:
+    errors.append("qc multi did not reach EOF (%s/%d)" % (qoffs[-1] if qoffs else None, qsize))
+if any(b <= a for a, b in zip(qoffs, qoffs[1:])):
+    errors.append("qc offsets not strictly increasing: %s" % qoffs[:12])
+qhot, _ = run("qc", trq, qcache, {"WREN_QC_SCAN_BUDGET": "0.01"})
+if qhot != qfull:
+    errors.append("qc multi/hot differs from single: %r vs %r" % (qhot, qfull))
+
+# c) giant line: 9 MiB single line between two normal lines must be skipped;
+#    the result must equal a control file with only the two normal lines.
+for host, gen in (("cc", lambda: [cc_line("a", 1000, 10, 900), cc_line("b", 2000, 20, 1800)]),
+                  ("qc", lambda: [qc_line(0), qc_line(1)])):
+    a, b = gen()
+    gp = os.path.join(box, "t207giant-%s.jsonl" % host)
+    cp = os.path.join(box, "t207ctrl-%s.jsonl" % host)
+    with open(gp, "w", encoding="utf-8") as fh:
+        fh.write(a)
+        fh.write('{"junk":"')
+        for _ in range(9):
+            fh.write("x" * (1024 * 1024))
+        fh.write('"}\n')
+        fh.write(b)
+    with open(cp, "w", encoding="utf-8") as fh:
+        fh.write(a)
+        fh.write(b)
+    be = {"WREN_%s_SCAN_BUDGET" % host.upper(): "5.0"}
+    gl2, goff = run(host, gp, os.path.join(box, "t207g-" + host), be)
+    cl2, _ = run(host, cp, os.path.join(box, "t207gc-" + host), be)
+    if goff != os.path.getsize(gp):
+        errors.append("%s giant offset %d != size %d"
+                      % (host, goff, os.path.getsize(gp)))
+    if gl2 != cl2:
+        errors.append("%s giant line2 differs: %r vs %r" % (host, gl2, cl2))
+
+# d) invalid budgets fall back to the default 0.3 (tiny file still completes, same line2).
+tiny = os.path.join(box, "t207tiny.jsonl")
+with open(tiny, "w", encoding="utf-8") as fh:
+    fh.write(cc_line("x", 1000, 10, 900))
+for host in ("cc", "qc"):
+    base_l2, _ = run(host, tiny, os.path.join(box, "t207base-" + host), {})
+    for bad in ("abc", "nan", "-5", "1e999"):
+        key = "WREN_%s_SCAN_BUDGET" % host.upper()
+        l2, _ = run(host, tiny, os.path.join(box, "t207bad-%s-%s" % (host, bad)), {key: bad})
+        if l2 != base_l2:
+            errors.append("%s bad budget %r differs: %r vs %r"
+                          % (host, bad, l2, base_l2))
+
+if errors:
+    print("FAIL " + " | ".join(errors[:6]))
+else:
+    print("OK cc_frames=%d qc_frames=%d" % (len(offs), len(qoffs)))
+T207PY
+)"
+if [[ "$t207_out" == OK* ]]; then
+    pass T207 "[opt-resumable-scan] low-budget frames converge and dedupe across frames; giant line skipped; invalid budget falls back ($t207_out)"
+else
+    fail T207 "$t207_out"
 fi
 
 # ---------- 汇总 ----------

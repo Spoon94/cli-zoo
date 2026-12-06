@@ -16,6 +16,13 @@
 | CH 数据源 | 最近一次**有效**请求；原生 `current_usage` 仅在 `native_prompt > 0` 时覆盖 transcript | 最近一次有效 assistant（跳过 prompt 0 / `aborted` / `error`） | 最近一次有效 assistant 的 `last*`（D4；不再用会话累计） |
 | 宽度来源 | `COLUMNS` 有则用、无则探测控制终端、兜底 80；窄档默认关（qoder 不给宽度通道，探针实锤）——`WREN_QC_NARROW=1` 显式开后同款窄档（图标短形、丢序同构） | `render(宽度)` 由宿主传入；同款窄档（图标短形 + 丢序同构） | `api.renderer.width`（且逐段自截，宿主 `truncate` 仅兜底）；无窄档（opencode v2 将出，裁定不做） |
 
+**扫描预算**：读 transcript 的 cc / qc / agy 都有单帧扫描预算——cc 与 qc 默认 0.3s，agy 默认 1.0s。
+到点即停，把已读到的完整行 offset 落盘，下一帧从断点续扫；冷扫大 transcript 会分多帧收敛，
+收敛之前累计值与 `last_*` 是断点处的值（裁定接受）。pi / oc 是进程内插件，没有 transcript 冷扫路径。
+
+宽度分档：终端宽 ≥66 渲染宽档，≤65 渲染窄档（cc/pi/agy；qc 需 `WREN_QC_NARROW=1` 才开，oc 无窄档）。
+56–65 列进窄档后 CH 与 TTFT 常显（见主 README）。
+
 `ccstatusline` 用的是另一个口径 `read / (read + creation)`，只看缓存内部转换率、分母不含 input，
 属定义差异不是对错；wren 取「末次有效请求的 cache_read ÷ 总输入」，完整规则见下节。
 
@@ -36,6 +43,10 @@ CH 描述**最近一次有效请求**的缓存效率，不是会话累计：
 
 cc 与 agy 的原生 `current_usage` 只在 `native_prompt > 0` 时覆盖 transcript。
 
+**cc 累计去重**：`↑in` / `↓out` / `R` 仍是 transcript 累计，但同一 `message.id` 的重复行
+（流式重发、重试）只计一次——缓存里保留最近 64 条 id 的增量，按差值替换；无 `message.id`
+的条目照常累计（`schema_ver = 2`）。
+
 **显示规则（缓存未命中）**：有有效请求、且本会话出现过缓存活动（任一 cache_read / cache_creation > 0）时显示；
 此时若该次请求的 `cache_read == 0`，显示 `CH0.00%`；没有有效请求、或会话从未有缓存活动，则整段隐藏。
 **结果钳到 [0, 100]**，两位小数（半偶舍入）。
@@ -46,7 +57,9 @@ ctx% 的场景以 `ctx-` 开头（如 `ctx-qc-exact`、`ctx-agy-usage`），`--l
 
 ### 上下文占用（ctx%）口径
 
-cc、qc、agy 的 ctx% 是**最近一次有效请求的 prompt token 数 ÷ 窗口大小**，两位小数；
+cc、qc、agy 的 ctx% 是**最近一次有效请求的 prompt token 数 ÷ 窗口大小**，两位小数，
+**统一钳到 [0, 100]**（D10：宿主把窗口报小或缺失时，超过窗口也只显示 `100.00%/窗口`，
+与 Claude Code 宿主自身的 `used_percentage` 一致）；
 压缩后到下一次请求前用 `postTokens`；同一行里与 CH 取同一次请求。
 pi 与 oc 沿用各自宿主的口径（都含 output；pi 压缩后到下一次回复前显示 `?`）。
 
@@ -79,7 +92,7 @@ payload 文档 + 构造器静态核对 + 真会话抓包，由 T48-T58 守门）
 ### agy（Antigravity CLI）侧数据源
 
 `wren-agy.py` 以 qc 为基底（`workspace.current_dir` 优先、两行输出），数据源改为 agy 的 statusline
-payload + Gemini 格式 transcript（结论来自 agy 1.5.13 官方文档 + 真实语料核对 + 真机探针，由 T145-T201 守门）：
+payload + Gemini 格式 transcript（结论来自 agy 1.5.13 官方文档 + 真实语料核对 + 真机探针，由 T145-T207 守门）：
 
 | 位置 | 来源 |
 |------|------|
@@ -108,7 +121,8 @@ transcript 是 JSONL，只有 5 种记录：`USER_INPUT`（source=`USER_EXPLICIT
   `chunks/transcript/*.jsonl` 只是同内容副本，不会滚动截断。
 - **读取纪律**：缓存键 `agy-<sha1(path)[:16]>.json`，按字节 offset 增量读，与 cc/qc 共用 `$WREN_CACHE_DIR` 也不串味。
   只接受普通文件，目录 / 设备 / FIFO / socket 按空 transcript 处理（`/dev/zero` 不会挂死、FIFO 不会阻塞）。
-  单行超过 **8 MiB** 整行跳过、后续行照常聚合；跳过上限 64 MiB，超过则本次停止、offset 不前进。
+  单行超过 **8 MiB** 整行跳过、后续行照常聚合；单行跳过上限 64 MiB，超过则本次停止、offset 不前进。
+  同一机制也适用于 `wren-cc.py` 与 `wren-qc.py`（D11 起三宿主一致）。
 
 宽度链（真机三通道实测）：
 
@@ -148,7 +162,7 @@ pyenv shim 那 0.7–1.0s 也计入。进程创建时刻从内核读：
 | `HARD_LIMIT_S` | 3.0s | 自进程创建起算的硬墙钟；宿主约 5.0s SIGKILL，留 ~2s 余量 |
 | `STDIN_TIMEOUT_S` | 1.0s | stdin 软上限（实际取 `min(1.0, 剩余)`；预算耗尽时不进 select） |
 | `GIT_TIMEOUT_S` | 1.5s | 单次 `git status` 软上限（cc/qc 用 3s；agy 的硬杀不允许） |
-| `SCAN_BUDGET_S` | 1.0s | transcript 增量扫描软上限；超时 break，offset 只记到完整行尾，下次续读收敛 |
+| `SCAN_BUDGET_S` | agy 1.0s（cc/qc 0.3s） | transcript 增量扫描软上限；到点 break，offset 只记到完整行尾，下次续读收敛 |
 | `REAP_TIMEOUT_S` | 1.0s | 杀 git 整棵树后的回收等待上限（取 `min(1.0, max(0.05, 剩余))`） |
 | git 子进程 `alarm` | `int(软超时) + 1`，实际 ≤2s | `_git_child_setup()` 在 exec 前设；父进程被 SIGKILL 后 git 到点自灭（所有 POSIX；Linux 另有 `PR_SET_PDEATHSIG` 更快） |
 
@@ -162,7 +176,8 @@ pyenv shim 那 0.7–1.0s 也计入。进程创建时刻从内核读：
 信号再输出，`os._exit(0)` 不走解释器收尾——避免 pend 的 SIGALRM 再触发一次兜底。
 
 `WREN_AGY_HARD_LIMIT`（秒）可覆盖硬墙钟并钳在 `[0.2, 4.0]`，非法值回落 3.0；
-`WREN_AGY_SCAN_BUDGET`（秒）可覆盖扫描预算并钳在 `[0.01, 5.0]`，非法值回落 1.0（都属测试专用）。
+`WREN_AGY_SCAN_BUDGET` / `WREN_CC_SCAN_BUDGET` / `WREN_QC_SCAN_BUDGET`（秒）分别覆盖 agy / cc / qc
+的扫描预算并钳在 `[0.01, 5.0]`，非法值分别回落 1.0 / 0.3 / 0.3（都属测试专用）。
 实测最坏路径（管道不关 + git 挂起）约 2.6s；慢启动（shim 2.6s + stdin 不关）在 ≈3.0s 由看门狗收口，
 不会再被宿主 SIGKILL。
 
@@ -177,6 +192,9 @@ git 以**独立会话**（`start_new_session`）启动：超时与进程被 `SIG
 也不以信号死亡（agy 不记一次失败）。Linux 侧另有 `PR_SET_PDEATHSIG`
 （`preexec_fn` 里 `prctl(1, SIGKILL)`）：wren 被 SIGKILL 时内核直接带走 git 本体。
 
+cc 与 qc 侧同样如此（OP-03 起）：`git status` 以独立会话启动，超时、`SIGTERM` / `SIGHUP` /
+`SIGINT` 都先 `killpg` 清掉整棵进程树再输出兜底两行，`rc=0`，不漏孤儿、不以信号死亡。
+
 **git 自带到期时间（所有 POSIX）**：`preexec_fn` 里、`exec` git 之前
 `alarm(int(软超时) + 1)`（1.5s 软超时 → 2s）。定时器跨 `exec` 保留，而被接管过的信号
 处置在 `exec` 时恢复默认（终止），所以**宿主 SIGKILL 掉 wren 之后，正在跑的 git 最多再活
@@ -189,28 +207,29 @@ git（比 2 秒更快）。已知边界：`git status` 正常不派生子进程�
 `sh → env → shim(bash) → pyenv-exec(bash) → … → 真解释器`，实测 0.7–1.0s；结合
 「新触发杀在跑的命令」，活动期间状态栏根本跑不完。
 
-`wren install agy` 会选一个非 shim 的解释器，把 `command` 写成「优先用、坏了回落」的片段：
+`wren install cc` / `qc` / `agy` 都会为宿主选一个非 shim 的解释器，把 `command` 写成「优先用、坏了回落」的片段：
 
 ```
 [ -x '<解释器>' ] && exec '<解释器>' '<脚本绝对路径>'; exec '<脚本绝对路径>'
 ```
 
 `[ -x ]` 与 `exec` 都是 shell 内建，解释器存在时零额外开销；解释器日后被卸载则自动
-回落到脚本 shebang（原行为）。`WREN_AGY_PYTHON` 控制选择：
+回落到脚本 shebang（原行为）。cc、qc、agy 三宿主共用这套机制：`WREN_PYTHON` 控制选择，
+agy 侧 `WREN_AGY_PYTHON` 非空时优先于 `WREN_PYTHON`（取值语义相同）：
 
 | 值 | 行为 |
 |----|------|
-| `off` | 不绕，裸脚本路径（现状） |
+| `off` | 不绕，裸脚本路径（`WREN_PYTHON=off`；agy 可单独用 `WREN_AGY_PYTHON=off`） |
 | 其它非空 | 当解释器绝对路径用；不存在/未通过健全性检查则告警并按 `auto` 继续（不让安装失败） |
 | 未设 / `auto` | `command -v python3` 解析到真解释器（最终目标不是 `#!` 文本）→ 裸路径；解析到 shim/包装脚本 → 在 PATH 各目录（跳过 shim 自己所在目录）与 `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin` 里找第一个「最终目标是二进制 + 健全性检查通过」的 `python3` |
 
 健全性检查（5s 上限，后台跑 + 定时 `kill -9` 直接子进程，不在 `$(...)` 里再 fork 子 shell）：
-`python3 -c 'import sys, json, subprocess, unicodedata, signal, select; …3.8+ 且 hasattr(signal, "setitimer")…'`。
+cc 与 qc 只要求 Python ≥3.8 且标准库可用；agy 额外要求 `hasattr(signal, "setitimer")`。
 候选写**目录里的入口路径**（如 `/opt/homebrew/bin/python3`），不解析到 Cellar 深处（brew 升级会换目录），
 也不选 `~/.pyenv/versions/…`（会被卸载）。一个都没有时 `log_err` 提示
-`可设 WREN_AGY_PYTHON=/path/to/python3 绕开`，继续用裸路径（安装仍 exit 0）。
-卸载对 agy 放宽匹配：`command` 等于裸路径，或裸路径以单引号完整路径串出现在片段里都认
-（解释器选择会随环境变化，不能只认字符串全等；cc/qc 行为不变）。
+`可设 WREN_PYTHON=/path/to/python3 绕开`（agy 侧提示 `WREN_AGY_PYTHON`），继续用裸路径（安装仍 exit 0）。
+卸载对 cc、qc、agy 都放宽匹配：`command` 等于裸路径，或裸路径以单引号完整路径串出现在片段里都认
+（解释器选择会随环境变化，不能只认字符串全等）；`enabled: true` 的清理仍只在 agy 模式下做。
 
 **慢运行日志**：`$WREN_CACHE_DIR/agy-slow.log`（默认 `~/.cache/wren/agy-slow.log`；目录不可写时
 退到系统临时目录），一行 JSON，最多保留 40 行。字段（不含任何路径/邮箱）：`ts`、`reason`
@@ -327,8 +346,12 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 | `QODER_SETTINGS` | `$QODER_CONFIG_DIR/settings.json` | qc 侧要改的 settings 文件（显式设置时优先级最高） |
 | `AGY_CONFIG_DIR` | `$HOME/.gemini/antigravity-cli` | Antigravity CLI 配置目录（settings 在这里的 `settings.json`，**不是** `~/.gemini/settings.json`） |
 | `AGY_SETTINGS` | `$AGY_CONFIG_DIR/settings.json` | agy 侧要改的 settings 文件（显式设置时优先级最高）；payload 落点 = 它同目录的 `wren-agy.py` |
-| `WREN_AGY_PYTHON` | `auto` | agy 状态栏解释器：`off` = 裸脚本（走 shebang）；`auto` = 绕开 python3 shim；其它值时当作解释器绝对路径 |
+| `WREN_PYTHON` | `auto` | cc/qc/agy 状态栏解释器：`off` = 裸脚本（走 shebang）；`auto` = 绕开 python3 shim 挑真解释器；其它非空值当作解释器绝对路径（不可用则告警并按 `auto` 继续） |
+| `WREN_AGY_PYTHON` | （不设） | agy 专用覆盖：非空时优先于 `WREN_PYTHON`（取值语义同上）；设成 `off` 可让 agy 单独走裸路径 |
 | `WREN_AGY_HARD_LIMIT` | （不设，3.0s） | agy 硬墙钟覆盖（秒，钳在 `[0.2, 4.0]`），测试专用 |
+| `WREN_AGY_SCAN_BUDGET` | （不设，1.0s） | agy 单帧扫描预算覆盖（秒，钳在 `[0.01, 5.0]`，非法回落 1.0），测试专用 |
+| `WREN_CC_SCAN_BUDGET` | （不设，0.3s） | cc 单帧扫描预算覆盖（秒，钳在 `[0.01, 5.0]`，非法回落 0.3），测试专用 |
+| `WREN_QC_SCAN_BUDGET` | （不设，0.3s） | qc 单帧扫描预算覆盖（秒，钳在 `[0.01, 5.0]`，非法回落 0.3），测试专用 |
 | `OPENCODE_CONFIG_DIR` | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode` | opencode 配置目录（opencode 官方同名重定向变量） |
 | `OPENCODE_TUI_CONFIG` | `$OPENCODE_CONFIG_DIR/tui.json`（存在 `tui.jsonc` 时优先接管） | oc 侧要改的 TUI 配置文件；payload 落点 = 它同目录的 `plugins/` |
 
@@ -357,6 +380,13 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
   宽度来源分宿主：pi 用 `render(width)`，
   CC 用 `COLUMNS` 有则用、无则 80 兜底（T42/T43/T45/T46）。整行出口再各做一次硬截断
   （pi 的 `truncateToWidth` / CC 侧等价实现），公式算偏也不会溢出。
+
+## 测试
+
+测试共 **207** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
+CH/ctx 的独立对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具）与
+`--live`（只读扫描本机真实会话）。用例清单见 `.test_task/wren-test.md`，入口汇总见
+`docs/testing.md` 与仓库根的 `AGENTS.md`。
 
 ## Dracula 主题（v5 起，五侧同款色板）
 

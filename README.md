@@ -67,7 +67,7 @@ wren copies the files to each host. After installation, the hosts no longer depe
 
 ![Preview of the wren statusline (top: wide tier; bottom: narrow tier)](./docs/wren-preview.svg)
 
-When the terminal is 56 columns wide or more, wren renders the wide tier. When it is 55 columns wide or less, cc, pi and agy render the narrow tier.
+When the terminal is 66 columns wide or more, wren renders the wide tier. When it is 65 columns wide or less, cc, pi and agy render the narrow tier.
 The narrow tier uses 3 kinds of icons: `◈` cache hit rate, `▂▄▆█` context usage quartile, `⏱` time to first chunk.
 The narrow tier covers 3 hosts. qc cannot get the terminal width, and oc does not implement it yet.
 

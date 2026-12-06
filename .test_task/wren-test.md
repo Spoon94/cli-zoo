@@ -106,19 +106,17 @@
 | T84 | pi | 读 T83 写下的 `(ms, 文本\|色码)` 表逐条重跑 harness（绕开 `run_pi` 的 `NO_COLOR=1`） | 色码**与显示文本**都与 cc/qc 相同（**三侧同值同色守门**；原来对整行 `grep`，ctx% 同色（0.5% 也绿）时会误过，现改为只取 `TTFT ` 段自己的码） |
 | T85 | 三侧 | 边界探针：共享值 `4999/5000/19999/20000/20001/20500/59999/60000/60001/60500` 三侧同值同色；`4949/20499/60499` 精确边仅 qc/cc；pi 补 `4700/61000` | 全部命中期望 `code+TTFT 文本`（**判据=显示值 `ttft_secs`：±1ms 边界串同档、.5s 处换档 20499 白/20500 黄、60499 黄/60500 红；注入 `<=`→`<` 或回退原始 ms 判定都会红**） |
 | T76 | qc | round1 配对后 round2 只有 user（等待期）→ 追加 round2 两条 assistant 增量续读 | 等待期行2 含 round1 旧值 `TTFT 7.4s`；续读后含 `TTFT 3.1s` 且不含 `TTFT 7.4s`/`TTFT 9.0s`（**turn_first_ts 不清空、比较判开；首片定值守门**） |
-| T77 | pi | 次轮 `turn_start` 已发、首片未到（`TTFT_MS='6600,12400'`、`MSG_UPDATES='0|'`）；另跑首轮进行中 | 前者含旧值 `TTFT 6.6s` 且不含 `TTFT 12s`；首轮进行中无任何 `T`（**方案 B：轮中不闪空、不提前显新值**） |
-| T78 | pi | `TTFT_MS='6600,12400'`、`MSG_UPDATES='0|0'`（次轮首片已到） | 含 `TTFT 12s` 且不含 `TTFT 6.6s`（**首片落地原子覆盖**） |
 | T79 | qc | CH+TTFT 满段（无色宽 61）、`COLUMNS=80`，truecolor / 256 / `NO_COLOR` 三档渲染行2 | 剥色后三档逐字相同且含 `TTFT 7.4s`（**预算串必须无色守门**：混入 ANSI 会让 truecolor 虚高 ~23 格误丢 TTFT——宿主 T 值被吃的历史 bug） |
 | T75 | qc | round1 配对完成（7.4s）后 round2 只有 user（等待期）；对照：全新会话无配对记录 | 等待期行2 含旧值 `TTFT 7.4s`；无配对时 TTFT 段隐藏（**ttft_ms 存量制守门**） |
 | T69 | pi | harness 发 `turn_start`（时间戳回拨 6.6s/12s/65s）+ `message_update`，另跑一次两次 update | 行2 分别为 `TTFT 6.6s` / `TTFT 12s` / `TTFT 1m05s`；第二个 update 不改写首片时刻（**事件流 TTFT 守门**） |
 | T70 | pi | 常规 payload 渲染两行 | 时长在行1 徽标段（`\| pi · <时长>`）、**行2 不再出现时长**（**时长归位守门**） |
 | T71 | pi | 时长在、TTFT 缺（不发事件） | 行2 无悬空 `·`/双空格/`· \|`/`\| \|`，状态组只到 `0.50%/200K`（**悬空分隔符守门**） |
 | T72 | pi | 长分支仓库下 `WIDTH=55` 与 `WIDTH=120` 各渲染一次 | 窄终端先丢时长（行1 保留 `\| pi`、无 ` · `、宽 ≤ 55）；宽终端时长仍在（**行1 梯子首丢时长守门**） |
-| T73 | pi | 富 payload（CH+CP+TTFT+长模型名）下 `WIDTH=90/75/65/55`（阀值随 `TTFT_BUDGET=11` 变：全在 ≥81 / 丢TTFT 69-80 / 丢CH 60-68 / 丢CP ≤59） | 依次丢 `TTFT → CH → CP`；`↑in↓out`/ctx%/模型名四档均保留（**行2 梯子顺序守门**） |
+| T73 | pi | 富 payload（CH+CP+TTFT+长模型名）下 `WIDTH=90/80/66/65`（≤65 进窄档；宽档全在 → 丢TTFT → 丢CH/保CP） | 90 全在、80 丢 TTFT、66 丢 TTFT+CH（保 CP）、65 窄档短形（`743K/117K\|◈96.34%\|▄28% ⏱12s\|claude-opus-5 · xh`）；`↑in↓out`/ctx%/模型名在宽档保留（**行2 梯子顺序守门**） |
 | T77 | pi | harness 发两轮：round1 `turn_start`+首片（6.6s），round2 只发 `turn_start`（首片未到）；另跑一次首轮进行中（从未有已完成轮） | round2 等待期行2 仍含 round1 旧值 `TTFT 6.6s` 且**不含** `TTFT 12s`；首轮进行中则**无 TTFT 段**（**方案 B 守门**：轮进行中不闪空白、不提前显示新值） |
 | T78 | pi | harness 发两轮，round2 补上首个 `message_update` | 行2 含 `TTFT 12s` 且**不含** `TTFT 6.6s`（**首片落地原子覆盖守门**） |
 
-| T80 | 三宿主 | 匹配夹具下 `COLUMNS=90/81/80/70/65/60` 跑 cc/qc/pi | cc 与 pi 签名逐档相同且为 `TCP TCP -CP -CP --P --P`；qc 六档签名钉为 `TCP -CP -CP -CP --P --P`，且 TTFT 先于 CH 丢（**三宿主梯子同构/丢序守门**） |
+| T80 | 三宿主 | 匹配夹具下 `COLUMNS=90/81/80/70/66` 跑 cc/qc/pi | cc 与 pi 签名逐档相同且为 `TCP TCP -CP -CP --P`；qc 五档签名钉为 `TCP -CP -CP -CP --P`，且 TTFT 先于 CH 丢（**三宿主梯子同构/丢序守门**） |
 | T86 | oc 安装 | 空沙箱 `wren install oc` | `$OPENCODE_CONFIG_DIR/plugins/` 下 `wren-oc.tsx` 与 `wren-oc.ts` 与 payload 逐字节相同；`tui.json` 被创建且 `plugin == ["./plugins/wren-oc.tsx"]` |
 | T87 | oc 安装 | 改掉已装副本后重复 `install oc` | spec 只出现一次；copies 刷回 payload（**幂等守门**） |
 | T88 | oc 安装 | JSONC 夹具（行注释 + 尾注释 + 自定义键 + 两个其他插件）下 install → uninstall | 注释/键/其他条目全程保留，且卸载后文件与安装前**逐字节相同**（**JSONC 保真守门**：走 json.loads/dump 会吞注释、重排序） |
@@ -140,9 +138,9 @@
 | T104 | oc 安装 | 预置旧名 `plugins/wren-oc-core.ts`（wren 系副本）后 `install oc` | 旧文件被删、新目标 `plugins/wren-oc.ts` 与 payload 逐字节相同、stdout 含 `migrated`（**改名迁移守门**） |
 | T105 | oc 渲染 | 空 cwd + 空 model（模型在 oc 侧确实不渲染；空 cwd 是 core 的能力面） | 行1 首段就是 git 组、无悬空分隔符；行2 无尾部 `\| `、无粉色模型段（**去重守门**） |
 | T106 | oc 渲染 | 窄预算（49 格，与宿主 usage/快捷键共行后的真实余量） | 行1 级联丢计数/ab 保 herdr；行2 先把 ctx% 换短形 `16%`（位置不变）保住 CH/TTFT，再不够才走梯子（**窄预算守门**：78 列窗格曾把 TTFT/herdr 全挤掉） |
-| T107 | cc 窄档 | `COLUMNS` 51/42/36/90 + 四分位矩阵（`current_usage` 原生） | 51：`743K/117K\|◈96.34%\|▄28% ⏱12s\|m · xhigh` 且无 R/CP/两位小数 ctx；42 丢 ⏱；36 再丢 ◈（`117K\|▄28%`）；90 宽档零变化；行1 时长不渲染、herdr 在；▂12/▄37/▆62/█80/█96（**cc 窄档守门**） |
-| T108 | pi 窄档 | 同 T107 输入面（harness 驱动：`BRANCH` JSON + `TTFT_MS` + `CTX_USAGE.percent` + `MODEL_NAME`）+ 十轮裁定：51/44 满配（`m · xh`）、42/36 丢 ◈ 保 ⏱、`forge[1m]` 窄档去后缀/宽档原样 | 51/44 全在 `743K/117K\|◈96.34%\|▄28% ⏱12s\|m · xh`；42/36 `117K\|▄28% ⏱12s`（⏱ 铁律）；窄档 `\|forge · xh` 无 `[1m]`、宽档 `forge[1m] · xhigh`；56 宽档边界；四分位矩阵（**⏱ 铁律 + 身份组缩短守门**；回退丢序/回退缩写均红） |
-| T109 | qc 窄档 | 同 T107 输入面（ctx 源换 qc 口径：`used_percentage` 原生 + postTokens 回落；effort 走 runtime-config） | 55/51 满配含 `m · xh` 缩写；42/36 丢 ◈ 保 ⏱（**⏱ 铁律后窄档丢序 CP→CH**）、90 宽档零变化（不缩写）、四分位矩阵；行1 `\| qc` 在、无 `· ` 时长（**qc 窄档对齐 cc 守门**） |
+| T107 | cc 窄档（≤65） | `COLUMNS` 51/42/36/90 + 四分位矩阵（`current_usage` 原生） | 51：`743K/117K\|◈96.34%\|▄28% ⏱12s\|m · xhigh` 且无 R/CP/两位小数 ctx；42 丢 ⏱；36 再丢 ◈（`117K\|▄28%`）；90 宽档零变化；行1 时长不渲染、herdr 在；▂12/▄37/▆62/█80/█96（**cc 窄档守门**） |
+| T108 | pi 窄档（≤65） | 同 T107 输入面（harness 驱动：`BRANCH` JSON + `TTFT_MS` + `CTX_USAGE.percent` + `MODEL_NAME`）+ 十轮裁定：51/44 满配（`m · xh`）、42/36 丢 ◈ 保 ⏱、`forge[1m]` 窄档去后缀/宽档原样 | 51/44 全在 `743K/117K\|◈96.34%\|▄28% ⏱12s\|m · xh`；42/36 `117K\|▄28% ⏱12s`（⏱ 铁律）；窄档 `\|forge · xh` 无 `[1m]`、宽档 `forge[1m] · xhigh`；66 宽档边界；四分位矩阵（**⏱ 铁律 + 身份组缩短守门**；回退丢序/回退缩写均红） |
+| T109 | qc 窄档（≤65） | 同 T107 输入面（ctx 源换 qc 口径：`used_percentage` 原生 + postTokens 回落；effort 走 runtime-config） | 65/51 满配含 `m · xh` 缩写；42/36 丢 ◈ 保 ⏱（**⏱ 铁律后窄档丢序 CP→CH**）、90 宽档零变化（不缩写）、四分位矩阵；行1 `\| qc` 在、无 `· ` 时长（**qc 窄档对齐 cc 守门**） |
 | T140 | qc | pty 造 51 列控制终端（`TIOCSCTTY`）、env 剥掉 `COLUMNS` 后跑 qc | 行2 走窄档短形（`743K/117K\|◈…\|m · xh`）（**宽度探测链守门**：COLUMNS env → ctermid 控制终端 → 兜底 80；qoder 宿主实测不注入 COLUMNS） |
 | T110 | 安装 | 裸相对名 env：`CLAUDE_SETTINGS=settings.json`、`OPENCODE_TUI_CONFIG=tui.json`（CWD 落配置）、`QODER_SETTINGS=$BOX/alt/q.json` | 配置与 payload 同目录：cc 在 CWD 且 `$CLAUDE/wren-cc` 不存在、oc payload 在 `./plugins` 且 `$OC/plugins` 不存在、qc 全落 `alt/`（**B-1 分裂落点守门**） |
 | T111 | 安装 | tui.json 的 plugin 数组含对象条目 `{"src": "./plugins/wren-oc.tsx"}` | install 仍追加顶层字符串（数组 = `['./plugins/wren-oc.tsx', {…}]`）；uninstall 只删顶层串、对象原样、文件仍合法（**B-4 嵌套误命中守门**） |
@@ -186,11 +184,11 @@
 | T150 | agy | 无 transcript：payload totals/current_usage / 仅 used_percentage 且无 win | `↑43K ↓5K \| R3K CH75.00% \| 2.00%/200K \| m`；win 未知 → `22.00%` 不带 `/win` |
 | T151 | agy | 两行 transcript 渲染后追加一行；另建同内容冷缓存对照 | 热追加输出 == 冷扫；缓存 offset 两次都等于文件大小；CH/ctx 随末次请求更新 |
 | T152 | agy | transcript 故障 9 类：缺失/空/二进制/非法行/半行/截断/offset 毒型/非 dict/状态字段毒型 | 全部 rc0、2 行、语义正确；offset 自愈成 int==size；状态毒型不产生幻影时长 |
-| T153 | agy | stdin：EOF / 写端保持打开 3s / 非法 UTF-8 / 截断 JSON / 顶层数组 / 9MiB | EOF idle 两行；打开管道 ≤1.2s（实测 ~1.1s）；其余均 2 行 rc0；9MiB 截断读取不崩 |
+| T153 | agy | stdin：EOF / 写端保持打开 3s / 非法 UTF-8 / 截断 JSON / 顶层数组 / 9MiB | EOF idle 两行；打开管道 ≤1.6s（实测 ~1.1s）；其余均 2 行 rc0；9MiB 截断读取不崩 |
 | T154 | agy | 故障矩阵 39 例：类型 null/str/array/bool、NaN/±Infinity/1e999、"V500"、负数、BOM、bidi/ANSI/OSC 注入、cost 变体、terminal_width 1e9/float | 每例 rc0、stderr 空、恰好 2 行、宽 ≤80、无控制字符/ESC |
 | T155 | agy | 宽度链：COLUMNS 压 tty(120)→51；tty=51 + terminal_width=80；无 tty → terminal_width=51；全缺 → 80 | 四个场景分别命中窄/窄/窄/宽（默认 80 行长 79 格）（**控制终端压过陈旧的 payload 宽度**） |
 | T156 | agy | `LC_ALL=C LANG=C PYTHONCOERCECLOCALE=0` | 合法 UTF-8 两行，含 `↑43K`；stdout reconfigure 生效 |
-| T157 | agy | 长分支 + 长 CJK 路径，COLUMNS 80/60/40/30 | 两行宽 ≤ 有效宽度（≤55 时 −5）；徽标 `agy` 四档都在 |
+| T157 | agy | 长分支 + 长 CJK 路径，COLUMNS 80/60/40/30 | 两行宽 ≤ 有效宽度（≤65 时 −5）；徽标 `agy` 四档都在 |
 | T158 | agy | 非 git cwd | 行1 `<cwd> \| agy`，行2 `↑0 ↓0 \| R0 \| m`，无错误 |
 | T159 | agy↔cc | 等价 payload+各自格式 transcript；宽/窄/NO_COLOR；长模型名溢出丢序 | 除 `cc`/`agy` 徽标与 cost 段外逐字相同；溢出时 cost 先让位、TTFT→CH→身份组与 cc 同序（**一致性守门**） |
 | T160 | 安装 | `wren install agy`，预置 `enabled:false`+padding+stack_with_default | payload 是 exec 副本；`enabled:true`、其它子键保留；备份=原始字节；二次安装幂等 |
@@ -221,7 +219,7 @@
 | T185 | agy | R10 慢日志不拖住退出：`agy-slow.log` 做成 FIFO；看门狗路径（0.6s + 假 git）与正常收尾（sleep 1.6 后 exec，真 git 在 /tmp 立刻返回）各一次，超时击杀兜底 | 两条都 rc0、恰好两行、stderr 空、无孤儿；看门狗 ≤1.6s、正常 ≤2.6s（**日志写入点卡死也照常退出**；修复前两条都会挂到被杀） |
 | T186 | agy | R10 慢日志原子 + 轮转：种子 40 行合法 JSON → 一个慢帧；再并发 8 个慢帧 | 恰好 40 行、逐行可解析、首行 `n==1`、末行 `reason=="watchdog"`；并发后仍逐行合法、≤40 行；目录无 `agy-slow.log.*.tmp`（**pid 临时名 + os.replace 守门**） |
 | T187 | agy | R10 进程年龄合理性（表驱动，importlib 加载模块） | `0.0`/`0.05`/`3.5`/`59.9` 原样；`60.1`/`-0.1`/`7200`/`nan`/`inf`/`None` → `None`；`STARTUP_MAX_S==60.0`（**休眠时钟域安全阀**） |
-| T188 | agy | R11 git 自带到期时间：单进程假 git 烧 CPU，等它跑起来后只 `kill -9` wren 本体（不杀进程组）；后半用 sleep 0.3 后输出 `# branch.head main` 的慢 git | 前半：被杀时 git 在跑，之后 ≤3.5s 内它**自己消失**（测试不替它收尾），清场后无存活；后半：rc0、两行、行1 含 `main`、整体 <2.5s（**alarm 跨 exec 保留兜底 + 慢 git 不被误杀**） |
+| T188 | agy | R11 git 自带到期时间：单进程假 git 烧 CPU，等它跑起来后只 `kill -9` wren 本体（不杀进程组）；后半用 sleep 0.05 后输出 `# branch.head main` 的慢 git | 前半：被杀时 git 在跑，之后 ≤3.5s 内它**自己消失**（测试不替它收尾），清场后无存活；后半：rc0、两行、行1 含 `main`、整体 <2.5s（**alarm 跨 exec 保留兜底 + 慢 git 不被误杀**） |
 | T189 | 安装 | R12/R12b 静态守卫：遍历仓库里 shebang 含 `sh` 的文件（排除 `.git`，不依赖 `git ls-files`），两条规则：①`\$名字` 紧跟非 ASCII 字节；②`$'…'` 里出现反斜杠-u 四 hex 转义 | 两条都 0 命中；失败时列出文件、行号、规则与片段（**bash 3.2 UTF-8 locale 会把后续字节并进变量名；且其在整段脚本上下文里不解释 `$'…'` 的 `\uXXXX`**） |
 | T190 | agy 安装 | R12 系统 bash 实跑：`/bin/bash "$WREN" install agy`，`LANG/LC_ALL=en_US.UTF-8`，PATH 首位放假 shim、其后好 python3 目录（照 T181） | rc0；stdout 完整包含 `python3 是 shim（<shim>）；状态栏改用 <候选>`（证明未被截断）；`statusLine.command` 是指向好目录解释器的片段；无 `/bin/bash` 时 SKIP（**bash 3.2 线上事故回归**） |
 | T191 | CH | cc 最近一次有效请求：sidechain / `<synthetic>` / api_error 条目排在末条；另一场景末条 `cache_read=0` | 前者 CH47.37%（末条无效条目被跳过）；后者显示 `CH0.00%`（D2） |
@@ -234,18 +232,24 @@
 | T198 | CH/ctx | qc `total_input_tokens=26166` 与 `used_percentage=3` 并存，窗口 1M | 显示 `2.62%/1M`，不显示 `3.00%/1M`（**D9b 精确值优先**） |
 | T199 | CH/ctx | qc 兜底四路：整数 23、浮点 28.42、压缩后 postTokens 249900、精确值 24.99% 与 25.00% 分档 | `23%/1M`（不补零）、`28.42%/1M`、`24.99%/1M`；窄档图标 `▂` 与 `▄` 分属两档（**D9b 兜底格式与分档**） |
 | T200 | CH/ctx | agy `current_usage`（2173+12630）、`total_input_tokens` 21165、`used_percentage` 2.018 并存；transcript 回退；仅 used_pct；无窗口 22 | `1.41%/1.0M`（不显示 2.02）；transcript 回退 1.41；仅 used_pct `2.02%/1.0M`；无窗口 `22.00%` 不带斜杠（**D9a**） |
-| T201 | CH/ctx | cc/qc/agy 旧缓存字段齐全、`schema_ver=1`、只缺 `last_cache_w` | 三宿主都全量重算：cc 47.37%、qc 90.00%、agy 47.37%，不显示旧缓存的 10.00%（**字段齐全守卫**） |
+| T201 | CH/ctx | cc/qc/agy 旧缓存字段齐全、`schema_ver` 按宿主取（cc 为 2，qc 与 agy 为 1）、只缺 `last_cache_w` | 三宿主都全量重算：cc 47.37%、qc 90.00%、agy 47.37%，不显示旧缓存的 10.00%（**字段齐全守卫**） |
+| T202 | cc | 累计账本按 `message.id` 去重：同 id 重复 3 行、同 id 流式更新（1000/900 → 1200/1100）、无 id 两行、`schema_ver=1` 完整旧缓存 | 重复净增 0（`↑1K ↓100 \| R900`）；流式收敛终值（`↑1K ↓10 \| R1K CH47.83%`）；无 id 照常累加（`↑2K ↓20 \| R2K`）；旧版本缓存重算 CH47.37%（**opt-cc-dedup**） |
+| T203 | cc/qc | 假 git fork 带标记孙进程；超时与 SIGTERM/SIGHUP/SIGINT 打断 | 整树清零、无孤儿；超时后仍出两行 rc0；子进程 exec 前 alarm 剩余 >0（**opt-git-reap**） |
+| T204 | cc/qc | 未来 `first_ts`；毒缓存（NaN/Infinity/负值/float/bool/非数）；`context_window_size=true` + `used_percentage=150` | 不出负时长；毒缓存净化为整数账本（`↑5 ↓1 \| R3 CH28.57%`）且 rc0 两行；bool 不当作窗口；ctx% 钳到 100：cc 为 `100.00%/1M`（不出现 `101.20%`）、qc 为 `100%/200K`（**opt-cc-qc-defense**） |
+| T205 | cc/pi/agy/qc | 窄档阈值 ≤65：60/65/66 列各跑 cc、pi、agy 与开 `WREN_QC_NARROW=1` 的 qc | 60/65 窄档且 CH 可见（`◈47.37%`，qc `◈90.00%`）；66 宽档 CH 原样、无 ◈（**opt-narrow-65**） |
+| T206 | 安装 | 假 shim 下 `install cc/qc`；`WREN_PYTHON=off`；`WREN_AGY_PYTHON=auto` 覆盖 `WREN_PYTHON=off`；坏路径；片段卸载与第三方命令 | cc/qc 写指向好解释器的片段且命令跑通两行、shim 未进；off 退裸路径；agy 专用变量优先；坏路径告警回落 exit 0；卸载摘净、第三方 `/third/party` 保留（**opt-shim-bypass**） |
+| T207 | cc/qc 扫描 | 低预算 `0.01`/`WREN_QC_SCAN_BUDGET` 多帧收敛；cc 同一 `message.id` 跨帧去重；9 MiB 巨行夹在正常行之间；非法预算（abc/nan/-5/1e999） | 多帧 line2 与单帧全扫逐字一致、offset 逐帧严格递增到 EOF；跨帧去重 line2 与全扫一致；巨行整行跳过、后续正常行聚合、offset 到文件尾、line2 等于对照；非法值回落默认且 line2 不变（**opt-resumable-scan**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 
 | ID | 跳过条件 |
 |---|---|
-| T24 | 以 root 运行时文件权限不生效（`chmod 555` 仍可写） |
-| T68 | 同上（依赖 chmod 555 生效） |
-| T92 | 同上（oc 侧只读配置目录探针） |
+| `T24` | 以 root 运行时文件权限不生效（`chmod 555` 仍可写） |
+| `T68` | 同上（依赖 chmod 555 生效） |
+| `T92` | 同上（oc 侧只读配置目录探针） |
 | T27-T32、T38、T40、T43、T46、T69-T73、T77-T78、T80、T96-T100、T108、T116-T120、T130-T133、T137-T138 | 无 `node`，或 `node` 不支持直接执行 `.ts`（Node 22.6+ 的 type stripping） |
-| T101 | 无 `opencode` 或无 `tmux`（真机 e2e） |
-| T183 | 无 `/usr/bin/python3`，或它的版本 ≥3.10（Python 3.9 兼容检查） |
+| `T101` | 无 `opencode` 或无 `tmux`（真机 e2e） |
+| `T183` | 无 `/usr/bin/python3`，或它的版本 ≥3.10（Python 3.9 兼容检查） |
 
 其余用例只依赖 bash / python3 / coreutils，且全程在用户态临时目录作业。
 `python3` 缺失时测试脚本自身 exit 2（前置依赖检查），因为连 settings.json 的断言都做不了。

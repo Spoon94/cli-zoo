@@ -1256,7 +1256,7 @@ def main():
             if isinstance(_tw, int) and not isinstance(_tw, bool) and _tw > 0:
                 term_w = _tw
     # agy 有真实宽度通道（COLUMNS / 控制终端 / payload.terminal_width），窄档正常启用
-    narrow = term_w <= 55
+    narrow = term_w <= 65
     if narrow:
         # 地板不钳 24（对齐 cc：钳 24 会让 COLUMNS<29 的行按 24 格排版、实际
         # 超终端宽。钳 4 = 段级丢段可工作的最小值）

@@ -13,13 +13,35 @@ import hashlib
 import json
 import math
 import os
+import signal
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
 CACHE_DIR = Path(os.getenv("WREN_CACHE_DIR") or (Path.home() / ".cache" / "wren"))
+
+# ---- transcript 扫描预算与单行上限（D11，对齐 agy R2-3/R3-1）----
+SCAN_BUDGET_S = 0.3          # 单帧扫描预算（D11 修订）；到点落盘，下一帧从 offset 续扫
+MAX_LINE = 8 * 1024 * 1024   # 单行上限：超过则整行跳过、不聚合
+MAX_SKIP = 64 * 1024 * 1024  # 单行跳过上限：超过则本次停止、offset 不前进
+
+
+def _scan_budget_s():
+    """扫描预算：默认 SCAN_BUDGET_S=0.3；WREN_CC_SCAN_BUDGET（秒）覆盖并钳在
+    [0.01, 5.0]；非法/非有限值回落 0.3（测试专用，正常用户不设）。"""
+    raw = os.environ.get("WREN_CC_SCAN_BUDGET")
+    if not raw:
+        return SCAN_BUDGET_S
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return SCAN_BUDGET_S
+    if not math.isfinite(v):
+        return SCAN_BUDGET_S
+    return min(5.0, max(0.01, v))
 
 # ---- Dracula 色板（官方），两档预计算：truecolor 与 256 近似（同 pi 宿主 rgbTo256 算法） ----
 _DRACULA = {
@@ -61,7 +83,7 @@ TTFT_BUDGET_S = "TTFT 99m59s"
 # 窄档身份组缩写（用户裁定：⏱ 升铁律后，模型名去 [1m] 后缀、思考等级缩写腾格子）
 _THINK_SHORT = {"xhigh": "xh", "high": "hi", "medium": "med", "low": "low", "max": "max"}
 
-SCHEMA_VER = 1   # 缓存格式版本：缺失/不匹配的旧缓存一律全量重算（D1/D2 字段）
+SCHEMA_VER = 2   # v2：累计账本按 message.id 去重（seen_msgs，见 accumulate）
 
 ZERO_STATE = {
     "input_t": 0, "output_t": 0, "cache_r": 0, "cache_w": 0,
@@ -70,15 +92,142 @@ ZERO_STATE = {
     "first_ts": None, "effort": "", "post_tokens": None,
     "ttft_ms": None,   # 最近一次真实 user → 首条 assistant 的落盘延迟（ms）
     "turn_user_ts": None,  # 轮窗口：真实 user 记录的时间戳（排除 tool_result）
+    # 有界滑动表：最近 64 个 message.id 的 (in, out, cr, cw) 账本；
+    # 同一 id 的重复/流式更新做差量替换（完全相同的重复行净增 0）。
+    "seen_msgs": {},
 }
 
 
-def sh(args):
+_STATE_NUM = ("input_t", "output_t", "cache_r", "cache_w",
+              "last_prompt_tokens", "last_cache_r", "last_cache_w")
+_STATE_TS = ("first_ts", "ttft_ms", "turn_user_ts")
+
+
+def _sanitize_state(st):
+    """缓存值净化：token 类数值统一成 int（毒缓存里的 float 也截断），
+    bool/非数/NaN/Infinity/负数归 0；时间戳字段只保证是有限数值。"""
+    for k in _STATE_NUM:
+        v = st.get(k)
+        if (isinstance(v, bool) or not isinstance(v, (int, float))
+                or (isinstance(v, float) and not math.isfinite(v)) or v < 0):
+            st[k] = 0
+        else:
+            st[k] = int(v)
+    for k in _STATE_TS:
+        v = st.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                              or (isinstance(v, float) and not math.isfinite(v))):
+            st[k] = None
+    return st
+
+
+_GIT = None
+
+
+def _block_signals():
+    """屏蔽后续信号（防宿主连发时重入）。平台不支持时静默跳过。"""
+    mask = getattr(signal, "pthread_sigmask", None)
+    if mask is None:
+        return
+    sigs = set()
+    for _name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        _sig = getattr(signal, _name, None)
+        if _sig is not None:
+            sigs.add(_sig)
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=3)
-        return r.stdout.strip()
+        mask(signal.SIG_BLOCK, sigs)
     except Exception:
+        pass
+
+
+def _kill_git():
+    """杀掉 git 整棵进程树：git 以独立会话启动，进程组组长即自身，killpg
+    连包装脚本 fork 的子孙一起清（只杀直接子进程会漏孤儿）。"""
+    p = _GIT
+    if p is None or p.poll() is not None:
+        return
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except Exception:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    try:
+        p.communicate(timeout=1)
+    except Exception:
+        pass
+
+
+def _pdeathsig():
+    """Linux：wren 被 SIGKILL 时内核连带杀掉 git 本体（PR_SET_PDEATHSIG）。"""
+    try:
+        import ctypes
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
+    except Exception:
+        pass
+
+
+def _git_child_setup(timeout):
+    """fork 后、exec git 前（Popen preexec_fn）：alarm(int(timeout)+1) 兜底
+    （定时器跨 exec 保留；父进程被 SIGKILL 后 git 到点自灭），Linux 另加
+    PR_SET_PDEATHSIG。任何异常都不能影响 git 启动。"""
+    try:
+        signal.alarm(max(1, int(timeout) + 1))
+    except Exception:
+        pass
+    try:
+        if os.uname().sysname == "Linux":
+            _pdeathsig()
+    except Exception:
+        pass
+
+
+def _emit_signal_fallback():
+    """被打断时也要守两行契约：短 cwd + 宿主徽标，不查 git。"""
+    try:
+        cwd = os.getcwd()
+    except BaseException:
+        cwd = "?"
+    try:
+        home = str(Path.home())
+        if home and (cwd == home or cwd.startswith(home + "/")):
+            cwd = "~" + cwd[len(home):]
+    except BaseException:
+        pass
+    try:
+        sys.stdout.write(cwd + "\n%s\n" % "cc")
+        sys.stdout.flush()
+    except BaseException:
+        pass
+
+
+def _on_signal(signum, frame):
+    """宿主打断：屏蔽重入、清 git 整棵树、兜底两行、rc=0。"""
+    _block_signals()
+    _kill_git()
+    _emit_signal_fallback()
+    os._exit(0)
+
+
+def sh(args, timeout=3):
+    """单次外部命令（git）。Popen + 独立会话；超时/异常先杀整棵树再返回 ""。
+    exec 前挂 alarm 兜底（父进程被宿主 SIGKILL 后 git 到点自灭）。"""
+    global _GIT
+    p = None
+    try:
+        kwargs = {"start_new_session": True} if hasattr(os, "killpg") else {}
+        kwargs["preexec_fn"] = lambda: _git_child_setup(timeout)
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, **kwargs)
+        _GIT = p
+        out, _ = p.communicate(timeout=timeout)
+        return out.strip()
+    except Exception:
+        _kill_git()
         return ""
+    finally:
+        _GIT = None
 
 
 def fmt(n):
@@ -315,10 +464,22 @@ def accumulate(st, d):
                 return 0
             return v if v > 0 else 0
 
-        st["input_t"] += tok("input_tokens")
-        st["output_t"] += tok("output_tokens")
-        st["cache_r"] += tok("cache_read_input_tokens")
-        st["cache_w"] += tok("cache_creation_input_tokens")
+        vals = [tok("input_tokens"), tok("output_tokens"),
+                tok("cache_read_input_tokens"), tok("cache_creation_input_tokens")]
+        mid = m.get("id")
+        seen = st.get("seen_msgs")
+        if isinstance(mid, str) and mid and isinstance(seen, dict):
+            prev = seen.pop(mid, None)
+            if prev is not None:
+                for k, i in (("input_t", 0), ("output_t", 1), ("cache_r", 2), ("cache_w", 3)):
+                    st[k] -= prev[i] if isinstance(prev, (list, tuple)) and len(prev) == 4 else 0
+            seen[mid] = list(vals)
+            while len(seen) > 64:
+                seen.pop(next(iter(seen)))
+        st["input_t"] += vals[0]
+        st["output_t"] += vals[1]
+        st["cache_r"] += vals[2]
+        st["cache_w"] += vals[3]
         # D1：只有有效请求才更新 last_*（累计账本不变，D6）。
         prompt = (tok("input_tokens") + tok("cache_read_input_tokens")
                   + tok("cache_creation_input_tokens"))
@@ -357,7 +518,12 @@ def scan_transcript(path):
     """按字节 offset 续读 transcript，聚合结果缓存到 $WREN_CACHE_DIR（默认 ~/.cache/wren）下的 <hash>.json。"""
     st = dict(ZERO_STATE)
     st["triggers"] = dict(ZERO_STATE["triggers"])
+    st["seen_msgs"] = dict(ZERO_STATE["seen_msgs"])   # 可变默认对象必须深拷贝
     try:
+        # 只接受普通文件（symlink 跟随）：/dev/zero 之类的设备会无限无换行流
+        # 把 readline 拖死，FIFO 无写端时 open() 直接阻塞。
+        if not os.path.isfile(path):
+            return st
         size = os.path.getsize(path)
     except OSError:
         return st
@@ -367,6 +533,7 @@ def scan_transcript(path):
     # assistant 才自愈）。旧键无前缀，升级后首渲染按 miss 全量重算一次，自迁移。
     cache_file = CACHE_DIR / f"cc-{hashlib.sha1(str(path).encode()).hexdigest()[:16]}.json"
     offset = 0
+    resumed = False
     if cache_file.exists():
         try:
             old = json.loads(cache_file.read_text())
@@ -385,6 +552,10 @@ def scan_transcript(path):
             for k in st:
                 if k in old:
                     st[k] = old[k]
+            _sanitize_state(st)
+            resumed = True
+            if not isinstance(st.get("seen_msgs"), dict):
+                st["seen_msgs"] = {}
 
     # 流式读（低占用）：seek 到上次 offset 后逐行读，内存 O(当前行)——
     # 旧版 fh.read() 把整个剩余段（大 transcript 冷扫时可达 30MB+）拉进内存再
@@ -393,29 +564,76 @@ def scan_transcript(path):
     # 末尾半行的处理与旧版等价：只把「以 \n 结尾」的完整行喂给 accumulate，
     # 剩余半行字节留给下次（offset 用 tell() 回推到半行起点）。
     st["path"] = str(path)
-    consumed = offset  # 已完整消费的字节数（半行不计入）
-    try:
-        with open(path, "rb") as fh:
-            fh.seek(offset)
-            for raw_line in fh:  # 按字节迭代，\n 分行；末尾半行也会被读出
-                consumed += len(raw_line)
-                if not raw_line.endswith(b"\n"):
-                    # 末尾写了一半：回退 offset 到本行起点，下次重读
-                    consumed -= len(raw_line)
-                    break
-                line = raw_line.decode("utf-8", "ignore")
-                try:
-                    accumulate(st, json.loads(line))
-                except Exception:
-                    continue
-    except (OSError, TypeError, ValueError):
-        return st
+    consumed = offset
+    budget_s = _scan_budget_s()
+    if budget_s > 0:
+        deadline = time.monotonic() + budget_s
+        buf = bytearray()
+        skipping = False
+        skip_used = 0
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(offset)
+                while True:
+                    if time.monotonic() >= deadline:
+                        break
+                    data = fh.read(262144)
+                    if not data:
+                        break
+                    if skipping:
+                        skip_used += len(data)
+                        nl = data.find(b"\n")
+                        if nl < 0:
+                            if skip_used >= MAX_SKIP:
+                                break   # 跳过量超限：本次停止、offset 不前进
+                            continue
+                        total = skip_used - len(data) + nl + 1
+                        if total > MAX_SKIP:
+                            break       # 跳过量超限：本次停止、offset 不前进
+                        consumed += total
+                        skipping = False
+                        skip_used = 0
+                        data = data[nl + 1:]
+                        if not data:
+                            continue
+                    buf.extend(data)
+                    start = 0
+                    while True:
+                        nl = buf.find(b"\n", start)
+                        if nl < 0:
+                            break
+                        line = bytes(buf[start:nl])
+                        consumed += nl - start + 1     # offset 记到行尾
+                        if len(line) <= MAX_LINE:
+                            try:
+                                accumulate(st, json.loads(line.decode("utf-8", "ignore")))
+                            except Exception:
+                                pass
+                        start = nl + 1
+                        if time.monotonic() >= deadline:
+                            break
+                    if start:
+                        del buf[:start]
+                    if time.monotonic() >= deadline:
+                        break
+                    if len(buf) > MAX_LINE:
+                        # 超长行（> MAX_LINE）：丢弃已攒前缀，整行跳过不聚合，
+                        # offset 只在整个行尾推进。
+                        skip_used = len(buf)
+                        buf = bytearray()
+                        skipping = True
+                        if skip_used >= MAX_SKIP:
+                            break
+        except (OSError, TypeError, ValueError):
+            return st
+    if consumed == offset and resumed:
+        return st   # 无新增字节：不重写缓存、不触发清扫
     st["offset"] = consumed
     st["schema_ver"] = SCHEMA_VER
 
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = cache_file.with_suffix(".tmp")
+        tmp = cache_file.with_name("%s.%d.tmp" % (cache_file.name, os.getpid()))
         tmp.write_text(json.dumps(st))
         tmp.replace(cache_file)
         # 清扫（决策 3，终审 9-2 与 qc 统一为激进语义）：目录是 wren 私有，
@@ -456,7 +674,7 @@ def main():
     # 窗口净化（猎杀五轮 B-qc-2 的 cc 同款洞）：NaN/Infinity 会让 fmt 的
     # int() 炸（native_prompt>0 时触发）。非法回落默认窗。
     _cw_size = cw.get("context_window_size")
-    ctx_window = _cw_size if (isinstance(_cw_size, int) and _cw_size > 0) else (1_000_000 if "[1m]" in model_name else 200_000)
+    ctx_window = _cw_size if (isinstance(_cw_size, int) and not isinstance(_cw_size, bool) and _cw_size > 0) else (1_000_000 if "[1m]" in model_name else 200_000)
     native_prompt = native_cache_r = native_cache_w = 0
     if cu:
         # 同 tok() 纪律（猎杀五轮）：stdin native usage 的 NaN/Infinity 同炸
@@ -531,7 +749,7 @@ def main():
 
     ctx_pct = ""
     if ctx_tokens > 0:
-        ctx_pct = f"{ctx_tokens / ctx_window * 100:.2f}%/{fmt(ctx_window)}"
+        ctx_pct = f"{min(100.0, max(0.0, ctx_tokens / ctx_window * 100)):.2f}%/{fmt(ctx_window)}"
 
     # CH 与 ctx% 的数据源脱钩：CH 永远取「最近一次请求」的缓存效率 ——
     # native 优先，否则 transcript 末次（压缩后就是压缩前那次，显示旧值而非消失；
@@ -561,7 +779,9 @@ def main():
         duration = fmt_duration(int(total_ms))
     elif st["first_ts"]:
         import time
-        duration = fmt_duration(int((time.time() - st["first_ts"]) * 1000))
+        age = time.time() - st["first_ts"]
+        if math.isfinite(age) and age >= 0:
+            duration = fmt_duration(int(age * 1000))
 
     # TTFT（首片延迟）：transcript 配对的真实 user → 首条 assistant，含 thinking
     ttft = fmt_ttft(st["ttft_ms"]) if st["ttft_ms"] is not None else ""
@@ -584,13 +804,13 @@ def main():
         term_w = int(os.environ.get("COLUMNS") or 80)
     except ValueError:
         term_w = 80
-    # 窄档（≤55 列；移动端 herdr 会把 pane PTY 拖成 51 列）：CC 给 statusline 的
+    # 窄档（≤65 列；移动端 herdr 会把 pane PTY 拖成 51 列）：CC 给 statusline 的
     # 实绘宽 ≈ COLUMNS−5（左缩进 2 + 尾部留白/省略号），预算按实绘宽收，否则满宽
     # 输出被宿主钝刀切尾、先丢的总是行尾徽标与身份组。窄档行2 按用户裁定取舍：
     # R/CP 丢（低频里程数）、CH 两位小数原样、TTFT 换秒表图标 ⏱（计宽按 2 格
     # 防御 iOS 表情宽）、ctx% 简化整数、模型·思考保、分隔符紧排（| 不带空格）——
     # 铁律项全在时 44 格，51 列实绘 46 格内放得下。
-    narrow = term_w <= 55
+    narrow = term_w <= 65
     if narrow:
         # 地板不再钳 24（Bug 猎杀后续：钳 24 让 COLUMNS<29 的行按 24 格排版/截断，
         # 实际输出超终端宽 9 格，宿主切行换行炸版）。钳 4 = 段级丢段可工作的最小值。
@@ -811,6 +1031,14 @@ def main():
 
 
 if __name__ == "__main__":
+    for _sig_name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        _sig = getattr(signal, _sig_name, None)
+        if _sig is None:
+            continue
+        try:
+            signal.signal(_sig, _on_signal)
+        except Exception:
+            pass
     try:
         main()
     except BrokenPipeError:

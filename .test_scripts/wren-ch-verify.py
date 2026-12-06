@@ -339,7 +339,7 @@ def run_py_host(host, payload, transcript, workdir, env_extra=None):
     exists = bool(transcript) and os.path.isfile(transcript)
     size = os.path.getsize(transcript) if exists else 0
     out = ""
-    for _ in range(15):
+    for _ in range(80):
         r = subprocess.run([sys.executable, os.path.join(WREN, script)],
                            input=json.dumps(payload).encode(),
                            capture_output=True, env=env, timeout=60)
@@ -516,6 +516,10 @@ def fixtures():
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             native_ctx={"context_window_size": 200000},
             ctx_check=True, ctx_text="0.95%/200K"),
+        case("ctx-cc-clamp", "cc", [
+            {"input": 1011990, "output": 10, "cr": 0, "cw": 0}],
+            native_ctx={"context_window_size": 1000000},
+            ctx_check=True, ctx_text="100.00%/1M"),
         case("ctx-cc-compaction", "cc", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0},
             {"compaction": True, "post_tokens": 284200}],
@@ -523,7 +527,7 @@ def fixtures():
             ctx_check=True, ctx_text="28.42%/1M"),
         case("cc-missing-field", "cc", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
-            stale_ver=1, stale_missing="last_cache_w"),
+            stale_ver=2, stale_missing="last_cache_w"),
         case("cc-ver-mismatch", "cc", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             stale_ver=999),
@@ -764,7 +768,7 @@ def write_stale_cache(host, transcript, cache, records, ver=None):
              "last_prompt_tokens": 1000, "last_cache_r": 100,
              "last_cache_w": 0, "first_ts": 1767225600.0, "effort": "",
              "post_tokens": None, "ttft_ms": None, "turn_user_ts": None,
-             "turn_first_ts": None}
+             "turn_first_ts": None, "seen_msgs": {}}
     if ver is not None:
         stale["schema_ver"] = ver
     with open(cache_path(cache, host, transcript), "w", encoding="utf-8") as fh:
