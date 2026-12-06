@@ -257,7 +257,9 @@ def cancel_worker_main(argv):
                          start_new_session=True)
     p.stdin.write(json.dumps(payload).encode())
     p.stdin.close()
-    time.sleep(float(delay))
+    deadline = time.monotonic() + float(delay)
+    while time.monotonic() < deadline and p.poll() is None:
+        time.sleep(0.02)          # wake early if the frame finished by itself
     if p.poll() is None:
         try:
             os.kill(p.pid, signal.SIGTERM)
@@ -482,20 +484,18 @@ def main():
                 failures.append("%s incr CPU %.3fs > 20%% of cold %.3fs"
                                 % (host, incr["cpu"], cold["cpu"]))
 
-        # resumable scan: 100 MiB per host, 0.8s tool budget, host cancel at 1s.
-        # The budget is deliberately below the 1s cancel so the frame can write
-        # its checkpoint before SIGTERM lands; a mid-scan cancel cannot save
-        # state and would make zero progress (matching the host's lost frame).
+        # resumable scan: 100 MiB per host at the default 0.3s budget, with a
+        # host cancel no later than 1s. Frames checkpoint and exit before the
+        # cancel; no WREN_*_SCAN_BUDGET is set here.
         for host in ("cc", "qc"):
             rpath = os.path.join(root, "resume-%s.jsonl" % host)
             rsize = write_transcript(rpath, host, 100 * 1024 * 1024)
             cache_r = os.path.join(root, "resume-cache-" + host)
             os.makedirs(cache_r, exist_ok=True)
-            env_r = {"WREN_%s_SCAN_BUDGET" % host.upper(): "0.8"}
             rframes = []
             prev = -1
-            for n in range(40):
-                res = measure_cancel(host, rpath, cache_r, cwd, env_r, tag, 1.0)
+            for n in range(160):
+                res = measure_cancel(host, rpath, cache_r, cwd, {}, tag, 1.0)
                 rframes.append(res)
                 check_run("resume %s#%d" % (host, n + 1), res)
                 if res["offset"] <= prev:

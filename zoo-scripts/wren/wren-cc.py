@@ -24,14 +24,14 @@ from pathlib import Path
 CACHE_DIR = Path(os.getenv("WREN_CACHE_DIR") or (Path.home() / ".cache" / "wren"))
 
 # ---- transcript 扫描预算与单行上限（D11，对齐 agy R2-3/R3-1）----
-SCAN_BUDGET_S = 1.0          # 单帧扫描预算；到点落盘，下一帧从 offset 续扫
+SCAN_BUDGET_S = 0.3          # 单帧扫描预算（D11 修订）；到点落盘，下一帧从 offset 续扫
 MAX_LINE = 8 * 1024 * 1024   # 单行上限：超过则整行跳过、不聚合
 MAX_SKIP = 64 * 1024 * 1024  # 单次扫描累计跳过量上限：超过则本次停止、offset 不前进
 
 
 def _scan_budget_s():
-    """扫描预算：默认 SCAN_BUDGET_S；WREN_CC_SCAN_BUDGET（秒）覆盖并钳在
-    [0.01, 5.0]；非法/非有限值回落默认（测试专用，正常用户不设）。"""
+    """扫描预算：默认 SCAN_BUDGET_S=0.3；WREN_CC_SCAN_BUDGET（秒）覆盖并钳在
+    [0.01, 5.0]；非法/非有限值回落 0.3（测试专用，正常用户不设）。"""
     raw = os.environ.get("WREN_CC_SCAN_BUDGET")
     if not raw:
         return SCAN_BUDGET_S
@@ -187,18 +187,18 @@ def _emit_signal_fallback():
     """被打断时也要守两行契约：短 cwd + 宿主徽标，不查 git。"""
     try:
         cwd = os.getcwd()
-    except Exception:
+    except BaseException:
         cwd = "?"
     try:
         home = str(Path.home())
         if home and (cwd == home or cwd.startswith(home + "/")):
             cwd = "~" + cwd[len(home):]
-    except Exception:
+    except BaseException:
         pass
     try:
         sys.stdout.write(cwd + "\n%s\n" % "cc")
         sys.stdout.flush()
-    except Exception:
+    except BaseException:
         pass
 
 

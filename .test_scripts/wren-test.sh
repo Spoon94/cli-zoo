@@ -6317,7 +6317,7 @@ try:
     alarm_ok = int(open(marker).read()) > 0
 except Exception:
     alarm_ok = 0
-# 信号路径：发信号前确认进程树活着，发信号后 rc0、无孤儿
+# 信号路径：发信号前确认进程树活着；发信号后 rc0、两行兜底、无孤儿
 sig_ok = 1
 detail = []
 for name in ("SIGTERM", "SIGHUP", "SIGINT"):
