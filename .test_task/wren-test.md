@@ -231,6 +231,10 @@
 | T195 | CH | oc 累计 cr 与末次 cr 不同；另一场景末次 `cr=0` | 前者用末次请求 CH47.37%（非累计 33.33%）；后者 `CH0.00%` |
 | T196 | CH | agy `transcript_path` 五类：坏路径重映射 / `AGY_CONFIG_DIR` 重定向 / 原路径优先 / FIFO 非普通文件 / `..` 穿越 | 前两类 CH48.28%；原路径优先 CH47.37%；FIFO 与穿越均无 CH（**AC9**） |
 | T197 | CH | cc/qc 预置字段齐全的旧缓存：无 `schema_ver` 与 `schema_ver=999` 各一份（offset=size，毒化 CH10.00%） | 两个宿主都不续用、全量重算：cc 47.37%、qc 90.00%（**CH-08 自迁移**） |
+| T198 | CH/ctx | qc `total_input_tokens=26166` 与 `used_percentage=3` 并存，窗口 1M | 显示 `2.62%/1M`，不显示 `3.00%/1M`（**D9b 精确值优先**） |
+| T199 | CH/ctx | qc 兜底四路：整数 23、浮点 28.42、压缩后 postTokens 249900、精确值 24.99% 与 25.00% 分档 | `23%/1M`（不补零）、`28.42%/1M`、`24.99%/1M`；窄档图标 `▂` 与 `▄` 分属两档（**D9b 兜底格式与分档**） |
+| T200 | CH/ctx | agy `current_usage`（2173+12630）、`total_input_tokens` 21165、`used_percentage` 2.018 并存；transcript 回退；仅 used_pct；无窗口 22 | `1.41%/1.0M`（不显示 2.02）；transcript 回退 1.41；仅 used_pct `2.02%/1.0M`；无窗口 `22.00%` 不带斜杠（**D9a**） |
+| T201 | CH/ctx | cc/qc/agy 旧缓存字段齐全、`schema_ver=1`、只缺 `last_cache_w` | 三宿主都全量重算：cc 47.37%、qc 90.00%、agy 47.37%，不显示旧缓存的 10.00%（**字段齐全守卫**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 

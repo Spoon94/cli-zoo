@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 197 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 201 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -1322,7 +1322,7 @@ else
 fi
 
 # ============================================================
-# T49: qc ctx% 原生 used_percentage 优先；缺失时按 total_input_tokens 自算
+# T49: qc ctx% 精确值优先——total_input_tokens 与 used_percentage 并存时取 total
 # ============================================================
 new_box
 printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"total_input_tokens":43138,"context_window_size":200000,"used_percentage":22}}' \
@@ -1330,9 +1330,9 @@ printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"total_inpu
 printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"total_input_tokens":43138,"context_window_size":200000}}' \
     | NO_COLOR=1 WREN_CACHE_DIR="$BOX/q49" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1 >"$BOX/q49b.txt"
 q49a="$(<"$BOX/q49a.txt")"; q49b="$(<"$BOX/q49b.txt")"
-if printf '%s' "$q49a" | grep -qF "22.00%/200K" \
+if printf '%s' "$q49a" | grep -qF "21.57%/200K" \
    && printf '%s' "$q49b" | grep -qF "21.57%/200K"; then
-    pass T49 "qc ctx%: native used_percentage first, self-computed fallback"
+    pass T49 "qc ctx%: total_input_tokens wins over used_percentage; exact 43138/200000=21.57%"
 else
     fail T49 "a=[$q49a] b=[$q49b]"
 fi
@@ -2846,10 +2846,10 @@ t109_at() {
     printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T109_TR" \
         | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=$1 WREN_CACHE_DIR="$BOX/c109-$1" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1
 }
-# 四分位矩阵：原生 used_percentage（qc 的首选 ctx 源），钉 ▂▄▆█ 与色档正交
+# 四分位矩阵：total_input_tokens（精确值，qc 的首选 ctx 源），钉 ▂▄▆█ 与色档正交
 t109_ctx() {
-    printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"used_percentage":%d},"transcript_path":"%s"}' \
-        "$1" "$T109_TR" \
+    printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"total_input_tokens":%d},"transcript_path":"%s"}' \
+        "$(( $1 * 10000 ))" "$T109_TR" \
         | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 WREN_CACHE_DIR="$BOX/c109x-$1" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1
 }
 t109_55="$(t109_at 55)"; t109_51="$(t109_at 51)"; t109_42="$(t109_at 42)"; t109_36="$(t109_at 36)"
@@ -3193,7 +3193,18 @@ t121c="$(t121_run '{"context_window_size":1000000,"current_usage":{"input_tokens
 t121d="$(t121_run '{"context_window_size":1000000,"total_input_tokens":"500"}' d)"
 t121_lines_a=$(printf '%s\n' "$t121a" | wc -l | tr -d ' ')
 t121_lines_d=$(printf '%s\n' "$t121d" | wc -l | tr -d ' ')
-if [[ "$t121_lines_a" == "2" && "$t121_lines_d" == "2" ]] \
+# 纯兜底子检查：没有 total_input_tokens 也没有 transcript，只剩非法 used_percentage
+# （NaN / -5 / Infinity / 字符串）→ 净化后当缺失，ctx 段整段不显示。
+t121_pure_ok=1; t121_pure_note=""
+for t121_raw in 'NaN' '-5' 'Infinity' '"500"'; do
+    t121_out="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"used_percentage":%s}}' "$t121_raw" \
+        | NO_COLOR=1 COLUMNS=90 WREN_CACHE_DIR="$BOX/c121pure" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+    if printf '%s' "$t121_out" | grep -qi "nan\|inf" || printf '%s' "$t121_out" | grep -qF -- "-5" \
+       || printf '%s' "$t121_out" | grep -qF "%"; then
+        t121_pure_ok=0; t121_pure_note="$t121_pure_note [$t121_raw=$t121_out]"
+    fi
+done
+if [[ "$t121_lines_a" == "2" && "$t121_lines_d" == "2" && $t121_pure_ok -eq 1 ]] \
    && printf '%s' "$t121a" | tail -1 | grep -qF "3.00%/1M" \
    && ! printf '%s' "$t121a" | grep -qi "nan" \
    && ! printf '%s' "$t121b" | grep -qF -- "-5" \
@@ -3201,7 +3212,7 @@ if [[ "$t121_lines_a" == "2" && "$t121_lines_d" == "2" ]] \
    && printf '%s' "$t121c" | tail -1 | grep -qF "CH91.66%"; then
     pass T121 "native stdin fields sanitized: NaN/str/Infinity fall back, negative pct not rendered"
 else
-    fail T121 "a=[$(printf '%s' "$t121a" | tr '\n' '~')] b=[$(printf '%s' "$t121b" | tr '\n' '~')] c=[$(printf '%s' "$t121c" | tr '\n' '~')] d=[$(printf '%s' "$t121d" | tr '\n' '~')]"
+    fail T121 "pure=$t121_pure_note a=[$(printf '%s' "$t121a" | tr '\n' '~')] b=[$(printf '%s' "$t121b" | tr '\n' '~')] c=[$(printf '%s' "$t121c" | tr '\n' '~')] d=[$(printf '%s' "$t121d" | tr '\n' '~')]"
 fi
 
 # ============================================================
@@ -3256,7 +3267,7 @@ t124_tr="$BOX/t124.jsonl"
 printf '{"type":"user","timestamp":"2026-09-28T10:00:00Z","message":{"content":"a"}}\n{"type":"assistant","timestamp":"2026-09-28T10:00:07.4Z","message":{"usage":{"input_tokens":52100,"output_tokens":236,"cache_read_input_tokens":47000}}}\n' >"$t124_tr"
 t124_ok=1
 for w in 20 10 6; do
-    printf '{"cwd":"/very/long/path/for/narrow/tier","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"used_percentage":3},"transcript_path":"%s"}' "$t124_tr" \
+    printf '{"cwd":"/very/long/path/for/narrow/tier","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"total_input_tokens":30000},"transcript_path":"%s"}' "$t124_tr" \
         | NO_COLOR=1 COLUMNS=$w WREN_CACHE_DIR="$BOX/c119-$w" python3 "$QC_PAYLOAD" >"$BOX/o119-$w.txt" 2>/dev/null
     n=$(grep -c '' "$BOX/o119-$w.txt")  # 文件无尾换行（两行契约即如此），grep -c '' 按"有内容的行"计
     maxw=$(python3 - "$BOX/o119-$w.txt" "$w" <<'T124PY'
@@ -3291,7 +3302,7 @@ printf '{"type":"user","timestamp":"2026-09-28T10:00:00Z","message":{"content":"
 t125_ok=1
 for pct in 25 50 75; do
     case $pct in 25) icon="▄" ;; 50) icon="▆" ;; 75) icon="█" ;; esac
-    a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"used_percentage":%d},"transcript_path":"%s"}' "$pct" "$t125_tr" \
+    a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"total_input_tokens":%d},"transcript_path":"%s"}' "$((pct * 10000))" "$t125_tr" \
         | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 WREN_CACHE_DIR="$BOX/c120n-$pct" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
     printf '%s' "$a" | grep -qF "${icon}${pct}%" || { t125_ok=0; echo "  native $pct=[$a]" >&2; }
 done
@@ -6121,6 +6132,97 @@ if [[ "$t197_cc" == *"CH47.37%"* && "$t197_qc" == *"CH90.00%"* \
     pass T197 "cc/qc caches missing schema_ver or with ver=999 are not resumed (full rescan)"
 else
     fail T197 "cc=[$t197_cc] qc=[$t197_qc] cc9=[$t197_cc9] qc9=[$t197_qc9]"
+fi
+
+
+# ============================================================
+# T198 [ctx-qc-exact]: total_input_tokens 与整数 used_percentage 并存时取精确值
+# ============================================================
+new_box
+t198="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"total_input_tokens":26166,"used_percentage":3}}' \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c198" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+if [[ "$t198" == *"2.62%/1M"* && "$t198" != *"3.00%/1M"* ]]; then
+    pass T198 "[ctx-qc-exact] total_input_tokens 26166/1M -> 2.62%/1M (beats integer used_percentage 3)"
+else
+    fail T198 "l2=[$t198]"
+fi
+
+# ============================================================
+# T199 [ctx-qc-fallback]: 整数兜底不补零、浮点两位、postTokens、精确值分档
+# ============================================================
+new_box
+t199_a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"used_percentage":23}}' \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c199a" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+t199_b="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"used_percentage":28.42}}' \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c199b" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":800,"cache_creation_input_tokens":0}}}\n{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual","postTokens":249900}}\n' >"$BOX/t199.jsonl"
+t199_c="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$BOX/t199.jsonl" \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c199c" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+t199_d1="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"total_input_tokens":249900}}' \
+    | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 WREN_CACHE_DIR="$BOX/c199d1" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+t199_d2="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000,"total_input_tokens":250000}}' \
+    | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 WREN_CACHE_DIR="$BOX/c199d2" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+if [[ "$t199_a" == *"23%/1M"* && "$t199_a" != *"23.00%/1M"* \
+   && "$t199_b" == *"28.42%/1M"* && "$t199_c" == *"24.99%/1M"* ]] \
+   && printf '%s' "$t199_d1" | grep -qF "▂" && printf '%s' "$t199_d1" | grep -qF "25%" \
+   && printf '%s' "$t199_d2" | grep -qF "▄" && printf '%s' "$t199_d2" | grep -qF "25%"; then
+    pass T199 "[ctx-qc-fallback] int pct unpadded (23%/1M), float 28.42%, postTokens 24.99%, quartile icons read exact value"
+else
+    fail T199 "a=[$t199_a] b=[$t199_b] c=[$t199_c] d1=[$t199_d1] d2=[$t199_d2]"
+fi
+
+# ============================================================
+# T200 [ctx-agy-usage]: current_usage 三项和优先于 total/used_percentage；兜底与无窗口
+# ============================================================
+new_box
+t200_a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1048576,"total_input_tokens":21165,"used_percentage":2.018451690673828,"current_usage":{"input_tokens":2173,"cache_read_input_tokens":12630,"cache_creation_input_tokens":0}}}' \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c200a" python3 "$AGY_PAYLOAD" 2>/dev/null | tail -1)"
+printf '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","input_tokens":2173,"output_tokens":10,"cache_read_tokens":12630}\n' >"$BOX/t200.jsonl"
+t200_b="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1048576},"transcript_path":"%s"}' "$BOX/t200.jsonl" \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c200b" python3 "$AGY_PAYLOAD" 2>/dev/null | tail -1)"
+t200_c="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1048576,"used_percentage":2.02}}' \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c200c" python3 "$AGY_PAYLOAD" 2>/dev/null | tail -1)"
+t200_d="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"used_percentage":22}}' \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c200d" python3 "$AGY_PAYLOAD" 2>/dev/null | tail -1)"
+if [[ "$t200_a" == *"1.41%/1.0M"* && "$t200_a" != *"2.02%/1.0M"* \
+   && "$t200_b" == *"1.41%/1.0M"* && "$t200_c" == *"2.02%/1.0M"* \
+   && "$t200_d" == *"22.00%"* && "$t200_d" != *"/"* ]]; then
+    pass T200 "[ctx-agy-usage] current_usage 14803 -> 1.41%/1.0M; transcript fallback; used_pct only when no request; no window -> 22.00%"
+else
+    fail T200 "a=[$t200_a] b=[$t200_b] c=[$t200_c] d=[$t200_d]"
+fi
+
+# ============================================================
+# T201 [cache-missing-field]: 旧缓存字段齐全、schema_ver=1、只缺 last_cache_w → 重算
+# ============================================================
+new_box
+t201_ok=1; t201_note=""
+for t201_h in cc qc agy; do
+    t201_tr="$BOX/t201-$t201_h.jsonl"
+    if [[ "$t201_h" == "qc" ]]; then
+        printf '{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$t201_tr"
+        t201_want="CH90.00%"
+    elif [[ "$t201_h" == "agy" ]]; then
+        printf '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","input_tokens":1000,"output_tokens":10,"cache_read_tokens":900}\n' >"$t201_tr"
+        t201_want="CH47.37%"
+    else
+        printf '{"type":"assistant","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$t201_tr"
+        t201_want="CH47.37%"
+    fi
+    t201_cache="$BOX/c201-$t201_h"; mkdir -p "$t201_cache"
+    t201_cf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/"+sys.argv[2]+"-"+hashlib.sha1(sys.argv[3].encode()).hexdigest()[:16]+".json")' "$t201_cache" "$t201_h" "$t201_tr")"
+    printf '{"path":"%s","offset":%s,"schema_ver":1,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null,"turn_first_ts":null}' \
+        "$t201_tr" "$(wc -c <"$t201_tr" | tr -d ' ')" >"$t201_cf"
+    t201_out="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$t201_tr" \
+        | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$t201_cache" python3 "$REPO_ROOT/zoo-scripts/wren/wren-$t201_h.py" 2>/dev/null | tail -1)"
+    if [[ "$t201_out" != *"$t201_want"* || "$t201_out" == *"CH10.00%"* ]]; then
+        t201_ok=0; t201_note="$t201_note [$t201_h=$t201_out]"
+    fi
+done
+if [[ $t201_ok -eq 1 ]]; then
+    pass T201 "[cache-missing-field] cc/qc/agy recompute when only last_cache_w is absent (ver=1)"
+else
+    fail T201 "$t201_note"
 fi
 
 # ---------- 汇总 ----------
