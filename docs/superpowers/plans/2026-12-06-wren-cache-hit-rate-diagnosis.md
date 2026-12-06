@@ -234,3 +234,36 @@ third_party/jetski/cli/types/statusline_external.go
 4. 成本：一次登录态会话 + 两轮请求（可只用两条短消息，token 成本可忽略）；风险是必须临时改真实 settings 再还原；若命令写错会把状态栏搞坏（dump 脚本需保证 rc=0 两行）。
 
 替代方案（不动真实配置）：`agy --help` 或官方文档若给出 statusline payload 字段说明即可直接引用；本机二进制内没有该文档字符串。
+
+## agy 真机抓取（协调者 flint，2026-12-06 12:26）
+
+**做法**：在独立 pane 里带着 `WREN_DEBUG_DUMP` 启动一个探针 agy（不改任何配置），发两轮「Reply with exactly the word hi」，部署中的 `wren-agy.py` 把每份 stdin 落盘，共 23 份。代价是两次模型请求。探针在信任提示上加过一条 `trustedWorkspaces`，已还原。
+
+**结论先行**
+
+1. **原生 `current_usage.input_tokens` 不含缓存**：第 2 轮是 `input_tokens=2173`、`cache_read_input_tokens=12630`、`cache_creation_input_tokens=0`，与真实 transcript 的最后一条 `PLANNER_RESPONSE` 逐字段相同。wren-agy 的原生公式 `cr/(in+cr+cw)` 正确，本例 85.32%。CH-02 留下的「含缓存会把 99% 算成 50%」这个候选根因被排除。
+2. **payload 的 `transcript_path` 指向不存在的文件**：路径是 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`，真实文件在 `~/.gemini/antigravity-cli/brain/<id>/…`。本机 `~/.gemini/antigravity/` 是另一个目录，它的 `brain` 是空的。因此 wren-agy 在真机上**从未扫到 transcript**，一直走「无 transcript」的回退路径。
+3. **回退路径上的账本与同行的 CH 对不上**：`↑in` 取 `total_input_tokens`，这是最近一次请求的上下文占用，含缓存。本例是 21165，不等于 `in + cr = 14803`。`R` 取最近一次请求的 `cache_read_input_tokens`。同一行里 `R ÷ ↑in = 59.7%`，CH 却是 85.32%。这很可能是人在 agy 上看到「数值明显不对」的出处。回退路径上也没有 TTFT 和时长。
+4. **缓存未命中时 CH 被隐藏**：第 1 轮结束后的 5 份 payload 是 `input=14687`、`cache_read=0`，wren 按 `ch_cache > 0` 不显示 CH，只显示 `R0`。
+
+**payload 序列（节选）**
+
+| 序号 | agent_state | current_usage.input | current_usage.cache_read | total_input_tokens | total_output_tokens |
+|---|---|---|---|---|---|
+| 000–010 | 启动与第 1 轮进行中 | 无 | 无 | 0 | 0 |
+| 011–015 | 第 1 轮结束 | 14687 | 0 | 21064 | 29 |
+| 016–022 | 第 2 轮结束 | 2173 | 12630 | 21165 | 41 |
+
+**与真实 transcript 的交叉核对**
+
+```
+transcript: ~/.gemini/antigravity-cli/brain/b4dd8baa-7f8e-4052-b2c7-75de4dc1ac35/.system_generated/logs/transcript.jsonl
+  04:26:37 PLANNER_RESPONSE input=14687 cache_read=0     output=29
+  04:27:23 PLANNER_RESPONSE input=2173   cache_read=12630 output=12
+payload #022 current_usage: input=2173 cache_read=12630 output=12      （与 transcript 最后一条相同）
+payload #022 total_output_tokens=41 = 29 + 12（会话累计输出）
+payload #022 total_input_tokens=21165 ≠ 2173 + 12630 = 14803（是上下文占用，不是请求的 prompt 量）
+若能读到 transcript，累计应为 ↑16860 ↓41 R12630；现在回退显示的是 ↑21165 ↓41 R12630。
+```
+
+**对 wren-agy 现状的影响**：真机上 `↑in ↓out R` 不是 README 承诺的「transcript 累计」，而是最近一次请求的数值；`↑in` 的含义（含缓存的上下文占用）也与其他宿主（不含缓存的输入）不同。
