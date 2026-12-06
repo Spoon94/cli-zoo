@@ -115,7 +115,7 @@
 | OP-05 | 窄档阈值由 ≤55 提到 ≤65 | 四个 payload、wren-test.sh | AC2 | 完成 | perf/wren-optimize-round | 0 |
 | OP-06 | 安装器把 pyenv shim 绕行推广到 cc 与 qc | zoo-scripts/wren/wren、wren-test.sh | AC5 | 完成 | perf/wren-optimize-round | 0 |
 | OP-07 | 文档与四张 SVG 同步，新增 AGENTS.md 与 CLAUDE.md 引用 | README.md、README.zh-CN.md、zoo-scripts/wren/README.md、docs/*.svg、AGENTS.md、CLAUDE.md、INSTALL.md | AC9 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
-| OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 0 |
+| OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
 | OP-09 | 性能与资源约束验证：大 transcript 的 CPU、内存、僵尸进程 | 只跑测量并写交付单，不改 payload | AC10 | 待派 | perf/wren-optimize-round | 0 |
 
 依赖：严格串行 OP-01 → OP-02 → … → OP-09。OP-02、OP-03、OP-04、OP-05 都改 wren-cc.py，OP-02 到 OP-06 都改 wren-test.sh，并行会互相踩。OP-09 只跑测量，放在最后。
@@ -211,4 +211,6 @@
 | 2026-12-06 | 变基 | 完成 | 人已合并 #14（squash 为 be83ccd）。优化分支原本带着 #14 的 40 个旧提交，直接开 PR 会重复显示。先在隔离副本演练，再对真实分支执行 git rebase --onto origin/main 506b4c5：20 个提交重放到 main 之上，无冲突，变基后的内容与变基前逐字节一致。新基点上的对拍器离线 48 例、本机 24 例都 0 失败 |
 | 2026-12-06 | 派活 | 完成 | OP-07 派给工作者 anvil |
 | 2026-12-06 | OP-07 交付门 | 通过 | 提交 9bc77ec 改了 11 个文件（两份 README、两份 INSTALL、wren README、docs/testing.md、两张预览 SVG、wren-cc.py 的一行注释），新增 AGENTS.md（89 行）与一行的 CLAUDE.md。flint 逐句对代码：schema_ver（cc 2、qc 与 agy 1）、otter 25 例、wren 206 例、agy 硬墙钟 3.0 秒对宿主约 5.0 秒、缓存默认目录、备份文件名、原子写、WREN_PYTHON 三种取值、WREN_AGY_PYTHON=off 压过 WREN_PYTHON（沙箱实跑确认）、下一编号 T207，全部一致。四张 SVG 用 qlmanage 渲染后逐张看过：阈值 66/65、用例数 206、中英互译一致，无溢出重叠；旧阈值 grep 为空。一处不实由 flint 修正（提交见下）：AGENTS.md 把 agy 独有的单行 8 MiB 与累计 64 MiB 上限写成了所有 transcript 的通则，cc 与 qc 没有这个保护 |
-| 2026-12-06 | 派活 | 进行中 | OP-08 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-08 派给工作者 anvil |
+| 2026-12-06 | OP-08 交付门 | 通过 | 提交 1e56920 只动测试脚本里 T188 的夹具（假 git 的延迟 0.3 秒降到 0.05 秒，注释与 PASS 文案同步），实现的超时常数未动，payload 未动。AC1 到 AC8 全部 exit 0；五个突变全部变红（T202 重复行放大、T205 的 60 与 65 列进宽档、T203 孙进程残留、T204 负时长、T206 未写绕行片段），与协调者逐卡所做的结果一致。T188 的结论：测试时序余量不足，不是实现的软超时逻辑有问题（高负载下 3 秒硬墙钟被启动与扫描吃掉，剩余预算落到 0.3 秒以下，假 git 被正常软超时杀掉）。隔离 worktree 复跑：套件 206/205/0/1，T188 稳定通过，AC5 的 bash -n、AC6 的用例书校验、AC7 的 Python 3.8 语法都通过。AC10 的基准脚本当时尚未交付，由 OP-09 承接 |
+| 2026-12-06 | 派活 | 进行中 | OP-09 派给工作者 anvil |
