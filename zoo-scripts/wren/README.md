@@ -12,7 +12,7 @@
 | 接入形态 | 宿主调外部命令（stdin JSON → stdout 文本） | 宿主加载 TS 扩展，进程内渲染 | 宿主加载 TUI 插件模块，进程内 OpenTUI/Solid JSX |
 | 时长 | `cost.total_duration_ms` | footer 装载起的 wall-clock | session 创建时刻 → now（同 qc 的会话年龄口径） |
 | TTFT（首片延迟） | transcript 配对：真 user → 首条 assistant（排除 tool_result 回填） | 事件流：`turn_start` → 首个 `message_update`（内存态，扩展重载后下一轮才有值） | 推导：`min(part.time.start) − assistant.time.created`，轮中未落片时读上一轮存量 |
-| ctx% | 按 `input + cache_read + cache_creation` 自算（与 CC 官方 `used_percentage` 同式） | 取 `ctx.getContextUsage()`（pi 的定义含 output，压缩后显示 `?`） | 最近一条 assistant 的 `tokens.total` ÷ provider 的 `limit.context` |
+| ctx% | 按 `input + cache_read + cache_creation` 自算（与 CC 官方 `used_percentage` 同式）；payload 缺窗口时按模型名里有没有 `[1m]` 猜 1M 或 200K（猜的值）；`current_usage` 描述的是上一次请求，不含最后一次回复与其后的工具结果 | 取 `ctx.getContextUsage()`（pi 的定义含 output，压缩后显示 `?`） | 最近一条 assistant 的 `tokens.total` ÷ provider 的 `limit.context` |
 | CH 数据源 | 最近一次**有效**请求；原生 `current_usage` 仅在 `native_prompt > 0` 时覆盖 transcript | 最近一次有效 assistant（跳过 prompt 0 / `aborted` / `error`） | 最近一次有效 assistant 的 `last*`（D4；不再用会话累计） |
 | 宽度来源 | `COLUMNS` 有则用、无则探测控制终端、兜底 80；窄档默认关（qoder 不给宽度通道，探针实锤）——`WREN_QC_NARROW=1` 显式开后同款窄档（图标短形、丢序同构） | `render(宽度)` 由宿主传入；同款窄档（图标短形 + 丢序同构） | `api.renderer.width`（且逐段自截，宿主 `truncate` 仅兜底）；无窄档（opencode v2 将出，裁定不做） |
 
@@ -42,6 +42,17 @@ cc 与 agy 的原生 `current_usage` 只在 `native_prompt > 0` 时覆盖 transc
 
 可复跑对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具，覆盖五宿主与边界场景）、
 `--live`（只读扫描本机 cc/qc/agy/pi 真实会话；oc 无本机会话时打印 SKIP）、`--case <名字>`（按场景名过滤夹具）。
+ctx% 的场景以 `ctx-` 开头（如 `ctx-qc-exact`、`ctx-agy-usage`），`--live` 也会输出各宿主的 ctx% 行。
+
+### 上下文占用（ctx%）口径
+
+cc、qc、agy 的 ctx% 是**最近一次有效请求的 prompt token 数 ÷ 窗口大小**，两位小数；
+压缩后到下一次请求前用 `postTokens`；同一行里与 CH 取同一次请求。
+pi 与 oc 沿用各自宿主的口径（都含 output；pi 压缩后到下一次回复前显示 `?`）。
+
+- **cc**：`current_usage` 三项之和 → `postTokens` → transcript 末次有效请求。payload 缺窗口时按模型名里有没有 `[1m]` 猜 1M 或 200K（猜的值）。
+- **qc**：`total_input_tokens`（精确值）→ `postTokens` → transcript 末次有效请求 → `used_percentage` 兜底。兜底值是 JSON 整数时不补零（如 `23%/1M`），浮点保留两位小数。qoder 的 `used_percentage` 是 `Math.round` 取整后的整数，`total_input_tokens` 才是精确值。
+- **agy**：`current_usage` 三项之和 → transcript 末次有效请求 → `used_percentage` 兜底；窗口未知时只显示百分比、不猜窗口。agy 的 `total_input_tokens` 是宿主自估的上下文量，比 API 上报的末次 prompt 多一个固定的系统开销（约 6.4K token）。
 
 ### qc（Qoder CLI）侧数据源
 
@@ -52,7 +63,7 @@ payload 文档 + 构造器静态核对 + 真会话抓包，由 T48-T58 守门）
 |------|------|
 | cwd | `workspace.current_dir` 优先，回退 `cwd` |
 | ↑in/↓out | transcript 累计。原生 `context_window.total_input_tokens` 是「最近一次请求」的上下文占用（官方文档注明 NOT a session total），`total_output_tokens` 宿主从不发送（1.1.57：调用方不填该字段），都不能当累计 |
-| ctx% | 原生 `used_percentage`（整数）优先；缺失回落 `total_input_tokens`（= 当前占用）→ `postTokens` → transcript 末次请求 |
+| ctx% | `total_input_tokens`（精确值）→ `postTokens`（压缩后）→ transcript 末次有效请求 → `used_percentage` 兜底（整数时不补零，如 `23%/1M`）。qoder 的 `used_percentage` 是取整后的整数，同一份 payload 里的 `total_input_tokens` 才是精确值 |
 | CH | `cacheRead / input_tokens`（qoder 的 `input_tokens` 已含 cache，分母直接用它，**没有** `inp >= cr` 之类的回退分支）；`cache_creation` 可能是对象（`ephemeral_5m/1h` 求和），只用于「会话是否有缓存活动」的显示判定 |
 | 时长 | transcript 推算的会话年龄（首条记录 ts → now；宿主不发 `total_duration_ms`，v6 起不读 cost） |
 | TTFT（首片延迟） | transcript 配对（与 cc 同式）：真 user → 首条 assistant，排除 tool_result 回填；`ttft_ms` 存量制，轮中显示上一轮值不闪烁 |
@@ -75,7 +86,7 @@ payload + Gemini 格式 transcript（结论来自 agy 1.5.13 官方文档 + 真�
 | stdin | 带 1s 超时读取（上限 8 MiB）；空/超时回退 `{}`（idle），避免 runner 不关 stdin 时挂死 |
 | cwd | `workspace.current_dir` 优先，回退 `cwd`，最后 `os.getcwd()`；经 `_clean_text()` 净化 |
 | ↑in/↓out/R | transcript 累计（`PLANNER_RESPONSE` 的 `input_tokens` / `output_tokens` / `cache_read_tokens`）；无 transcript 时回退 payload `context_window.total_input_tokens` / `total_output_tokens`、`current_usage.cache_read_input_tokens` |
-| ctx% | 原生 `used_percentage` 优先 → `current_usage`（in+read+write）→ transcript 末次请求；`context_window_size` 缺失时只显示 `xx.xx%`，不猜 200K |
+| ctx% | `current_usage` 三项之和 → transcript 末次有效请求 → `used_percentage` 兜底；窗口未知时只显示 `xx.xx%`，不猜 200K。agy 的 `total_input_tokens` 是宿主自估的上下文量，比 API 上报的末次 prompt 多一个固定的系统开销 |
 | CH | 最近一次有效请求的 `cache_read / (input + cache_read + cache_creation)`；原生 `current_usage` 仅在 prompt>0 时覆盖 transcript；**`input_tokens` 不含 cache**（见下） |
 | TTFT | 最近一次 `USER_INPUT` → 其后首条 `PLANNER_RESPONSE`（同轮多步不覆盖；`source` 非 `USER_EXPLICIT` 不开窗）。`created_at` 是**秒级精度** → TTFT 量化到 1s（格式沿用 `fmt_ttft`） |
 | 时长 | transcript 首条 `created_at` → now；负值/异常不显示（payload 没有时长字段） |
