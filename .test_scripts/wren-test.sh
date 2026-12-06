@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 190 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 197 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -1356,7 +1356,7 @@ else
 fi
 
 # ============================================================
-# T51: qc 旧版口径自适应——input < cache_read 时回退 CC 公式
+# T51: qc 无退回分支（D3）——input < cache_read 时仍用 input 作分母，结果钳到 100
 # ============================================================
 new_box
 cat >"$BOX/tr51.jsonl" <<'EOF2'
@@ -1364,14 +1364,14 @@ cat >"$BOX/tr51.jsonl" <<'EOF2'
 EOF2
 printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/tr51.jsonl" \
     | NO_COLOR=1 WREN_CACHE_DIR="$BOX/q51" python3 "$QC_PAYLOAD" >"$BOX/q51.txt" 2>&1
-if grep -qF "CH60.00%" "$BOX/q51.txt"; then
-    pass T51 "qc legacy fallback: CC formula when input < cache_read"
+if grep -qF "CH100.00%" "$BOX/q51.txt"; then
+    pass T51 "qc no fallback: input<cache_read still divides by input and clamps to 100"
 else
     fail T51 "l2=[$(tail -1 "$BOX/q51.txt")]"
 fi
 
 # ============================================================
-# T52: qc cache_creation 为对象形态（ephemeral_5m/1h）且走回退公式
+# T52: qc cache_creation 对象形态求和后仍用 input 作分母（无回退分支）
 # ============================================================
 new_box
 cat >"$BOX/tr52.jsonl" <<'EOF2'
@@ -1379,8 +1379,8 @@ cat >"$BOX/tr52.jsonl" <<'EOF2'
 EOF2
 printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/tr52.jsonl" \
     | NO_COLOR=1 WREN_CACHE_DIR="$BOX/q52" python3 "$QC_PAYLOAD" >"$BOX/q52.txt" 2>&1
-if grep -qF "CH42.86%" "$BOX/q52.txt"; then
-    pass T52 "qc cache_creation object form summed (5m+1h) in fallback"
+if grep -qF "CH100.00%" "$BOX/q52.txt"; then
+    pass T52 "qc cache_creation object form summed; input denominator, clamped"
 else
     fail T52 "l2=[$(tail -1 "$BOX/q52.txt")]"
 fi
@@ -1966,36 +1966,51 @@ else
 {"type":"assistant","timestamp":"2026-09-19T04:18:58.465Z","message":{"usage":{"input_tokens":743000,"output_tokens":117000,"cache_read_input_tokens":19560000,"cache_creation_input_tokens":0}}}
 {"type":"system","subtype":"compact_boundary","isSidechain":false,"compactMetadata":{"trigger":"manual","postTokens":284200}}
 EOF2
+    # qc 侧 input 含缓存（D3）：单独一份 qoder 形状的 transcript，保持 CH96.34%
+    T80_TR_QC="$BOX/tr80qc.jsonl"
+    cat >"$T80_TR_QC" <<'EOF2'
+{"type":"user","timestamp":"2026-09-19T04:18:46.065Z","message":{"content":"hi"}}
+{"type":"assistant","timestamp":"2026-09-19T04:18:58.465Z","message":{"usage":{"input_tokens":2030000,"output_tokens":117000,"cache_read_input_tokens":19560000,"cache_creation_input_tokens":0}}}
+{"type":"system","subtype":"compact_boundary","isSidechain":false,"compactMetadata":{"trigger":"manual","postTokens":284200}}
+EOF2
     T80_BR='[{"type":"compaction"},{"type":"message","message":{"role":"assistant","usage":{"input":743000,"output":117000,"cacheRead":19560000,"cacheWrite":0}}}]'
     t80_sig() {  # 从行2 抽签名：T=TTFT / C=CH / P=CP
         local s=""
         printf '%s' "$1" | grep -qE 'TTFT [0-9]' && s="${s}T" || s="${s}-"
-        printf '%s' "$1" | grep -qF "CH96.34%" && s="${s}C" || s="${s}-"
+        printf '%s' "$1" | grep -qE "CH[0-9]+\.[0-9]+%" && s="${s}C" || s="${s}-"
         printf '%s' "$1" | grep -qF "CP1" && s="${s}P" || s="${s}-"
         printf '%s' "$s"
     }
     t80_ok=1; t80_seen=""; t80_err=""
+    t80_qttft=0 t80_qch=0 t80_qcp=0
     for w in 90 81 80 70 65 60; do
         cc80=$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"effort":{"level":"xhigh"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T80_TR" \
             | NO_COLOR=1 COLUMNS=$w WREN_CACHE_DIR="$BOX/c80-$w" python3 "$CC_PAYLOAD" 2>/dev/null | tail -1)
-        qc80=$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"effort":"xhigh","context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T80_TR" \
+        qc80=$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"effort":"xhigh","context_window":{"context_window_size":1000000,"used_percentage":28.42},"transcript_path":"%s"}' "$T80_TR_QC" \
             | NO_COLOR=1 COLUMNS=$w WREN_CACHE_DIR="$BOX/q80-$w" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)
         pi80=$(env NO_COLOR=1 WIDTH=$w BRANCH="$T80_BR" TTFT_MS=12400 MSG_UPDATES=0 THINKING=xhigh \
             CTX_USAGE='{"tokens":284200,"contextWindow":1000000,"percent":28.42}' \
             WREN_TS="$WREN_TS" TUI_STUB="$PI_DIR/tui-stub.mjs" \
             node --import "$PI_DIR/register.mjs" "$PI_DIR/harness.mjs" 2>/dev/null | tail -1)
         t80_a="$(t80_sig "$cc80")"; t80_b="$(t80_sig "$qc80")"; t80_c="$(t80_sig "$pi80")"
-        [[ "$t80_a" == "$t80_b" && "$t80_b" == "$t80_c" ]] || { t80_ok=0; t80_err="$t80_err[W=$w cc=$t80_a qc=$t80_b pi=$t80_c]"; }
+        # qc 的 input 含缓存（D3），ledger 文本宽度与 cc/pi 不再逐字相同；
+        # 跨宿主只要求 cc==pi，qc 单钉同一条丢序（TTFT → CH → CP）。
+        [[ "$t80_a" == "$t80_c" ]] || { t80_ok=0; t80_err="$t80_err[W=$w cc=$t80_a pi=$t80_c]"; }
+        printf '%s' "$qc80" | grep -qE 'TTFT [0-9]' || { [[ $t80_qttft -eq 0 ]] && t80_qttft=$w; }
+        printf '%s' "$qc80" | grep -qE 'CH[0-9]+\.[0-9]+%' || { [[ $t80_qch -eq 0 ]] && t80_qch=$w; }
+        printf '%s' "$qc80" | grep -qF "CP1" || { [[ $t80_qcp -eq 0 ]] && t80_qcp=$w; }
         t80_seen="$t80_seen $t80_a"
     done
     # 三侧同签名之外，再钉住丢序与阀值：90/81→TCP 80/70→-CP 65/60→--P
     # （81 是「全在」的临界点：预算常量差 1 格就会在这一档暴露。
     #  ≤55 是 cc 独有的窄档短形层——CC 宿主实绘宽 ≈ COLUMNS−5 且输入框已带模型，
     #  同构断言只覆盖宽档，窄档由 T107 单钉）
-    if [[ $t80_ok -eq 1 && "$t80_seen" == " TCP TCP -CP -CP --P --P" ]]; then
-        pass T80 "3-host line2 ladder identical & ordered (w90/81/80/70/65/60:$t80_seen)"
+    if [[ $t80_ok -eq 1 && "$t80_seen" == " TCP TCP -CP -CP --P --P" ]] \
+       && [[ $t80_qttft -gt 0 && $t80_qch -gt 0 ]] \
+       && [[ $t80_qttft -gt $t80_qch ]]; then
+        pass T80 "cc/pi line2 ladder identical & ordered (w90/81/80/70/65/60:$t80_seen); qc drops TTFT($t80_qttft)->CH($t80_qch)"
     else
-        fail T80 "seen:[$t80_seen] mismatch:$t80_err"
+        fail T80 "seen:[$t80_seen] qc_drops=$t80_qttft/$t80_qch/$t80_qcp mismatch:$t80_err"
     fi
 fi
 
@@ -2221,7 +2236,7 @@ oc_render() {
 # 最小 payload：无会话、无 git、无窗口
 OC_MIN='{"width":120,"cwd":"/tmp","home":"/home/u","branch":null,"head":"","ab":"","added":0,"modified":0,"deleted":0,"herdr":"","durationMs":null,"inputTokens":0,"outputTokens":0,"cacheRead":0,"cacheWrite":0,"compactions":0,"ctxPercent":null,"ctxWindow":0,"model":"Test-Model","thinking":"","ttftMs":null}'
 # 满配 payload：git 脏 + herdr + 时长 + token/缓存/压缩 + 窗口
-OC_FULL='{"width":120,"cwd":"/home/u/Code/proj","home":"/home/u","branch":"main","head":"main","ab":" ↑1↓2","added":4,"modified":2,"deleted":1,"herdr":"w1:t2:p3","durationMs":3900000,"inputTokens":12000,"outputTokens":3000,"cacheRead":1200000,"cacheWrite":0,"compactions":2,"ctxPercent":8.4,"ctxWindow":200000,"model":"claude-opus-5","thinking":"high","ttftMs":6600}'
+OC_FULL='{"width":120,"cwd":"/home/u/Code/proj","home":"/home/u","branch":"main","head":"main","ab":" ↑1↓2","added":4,"modified":2,"deleted":1,"herdr":"w1:t2:p3","durationMs":3900000,"inputTokens":12000,"outputTokens":3000,"cacheRead":1200000,"cacheWrite":0,"compactions":2,"ctxPercent":8.4,"ctxWindow":200000,"model":"claude-opus-5","thinking":"high","ttftMs":6600,"lastInputTokens":12000,"lastCacheRead":1200000,"lastCacheWrite":0}'
 
 # ============================================================
 # T86: install oc → 两个 payload 就位 + 新建 tui.json 并写入相对 spec
@@ -2630,7 +2645,7 @@ fi
 if [[ "$TS_OK" -ne 1 ]]; then
     skip T105 "node with .ts type-stripping not available"
 else
-    OC_NOID='{"width":120,"cwd":"","home":"/home/u","branch":"main","head":"main","ab":" ↑1↓2","added":4,"modified":2,"deleted":1,"herdr":"w1:t2:p3","durationMs":3900000,"inputTokens":12000,"outputTokens":3000,"cacheRead":1200000,"cacheWrite":0,"compactions":2,"ctxPercent":8.4,"ctxWindow":200000,"model":"","thinking":"","ttftMs":6600}'
+    OC_NOID='{"width":120,"cwd":"","home":"/home/u","branch":"main","head":"main","ab":" ↑1↓2","added":4,"modified":2,"deleted":1,"herdr":"w1:t2:p3","durationMs":3900000,"inputTokens":12000,"outputTokens":3000,"cacheRead":1200000,"cacheWrite":0,"compactions":2,"ctxPercent":8.4,"ctxWindow":200000,"model":"","thinking":"","ttftMs":6600,"lastInputTokens":12000,"lastCacheRead":1200000,"lastCacheWrite":0}'
     t105="$(oc_render "$OC_NOID")"
     if printf '%s' "$t105" | grep -qxF "L1=main ↑1↓2 +4 ~1 ✱2 | w1:t2:p3 | oc · 1h5m" \
        && printf '%s' "$t105" | grep -qxF "L2=↑12K ↓3K | R1.2M CH99.01% CP2 | 8.40%/200K TTFT 6.6s" \
@@ -2652,7 +2667,7 @@ if [[ "$TS_OK" -ne 1 ]]; then
     skip T106 "node with .ts type-stripping not available"
 else
     # 行2 在 49 格内：ctx% 先换短形 `16%`（保窗口位置：CH 之后、TTFT 之前），CH/TTFT 都保住
-    OC_DUAL='{"width":49,"cwd":"/home/u/Code/proj","home":"/home/u","branch":"feat/wren_support_opencode","head":"feat/wren_support_opencode","ab":" ↑0↓0","added":0,"modified":11,"deleted":0,"herdr":"w1:t2:p3","durationMs":82900000,"inputTokens":898000,"outputTokens":14000,"cacheRead":7200000,"cacheWrite":0,"compactions":0,"ctxPercent":16.29,"ctxWindow":1000000,"model":"","thinking":"","ttftMs":3700}'
+    OC_DUAL='{"width":49,"cwd":"/home/u/Code/proj","home":"/home/u","branch":"feat/wren_support_opencode","head":"feat/wren_support_opencode","ab":" ↑0↓0","added":0,"modified":11,"deleted":0,"herdr":"w1:t2:p3","durationMs":82900000,"inputTokens":898000,"outputTokens":14000,"cacheRead":7200000,"cacheWrite":0,"compactions":0,"ctxPercent":16.29,"ctxWindow":1000000,"model":"","thinking":"","ttftMs":3700,"lastInputTokens":898000,"lastCacheRead":7200000,"lastCacheWrite":0}'
     t106="$(oc_render "$OC_DUAL")"
     # T133 后期望更新：folds 表补 4/0 档，级联按优先级（段 > 分支长度 > cwd）
     # 在 fold-4 处提前命中——cwd 存活（…/proj）、分支让位到 4 档（…ode），
@@ -2834,8 +2849,8 @@ t109_90="$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"conte
 t109_l1="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T109_TR" \
     | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 HERDR_WORKSPACE_ID=w9 HERDR_TAB_ID=w9:t1 HERDR_PANE_ID=w9:p1 WREN_CACHE_DIR="$BOX/c109-l1" python3 "$QC_PAYLOAD" 2>/dev/null | head -1)"
 t109_q12="$(t109_ctx 12)"; t109_q37="$(t109_ctx 37)"; t109_q62="$(t109_ctx 62)"; t109_q80="$(t109_ctx 80)"; t109_q96="$(t109_ctx 96)"
-if printf '%s' "$t109_55" | grep -qF "743K/117K|◈96.34%|▄28% ⏱12s|m · xh" \
-   && printf '%s' "$t109_51" | grep -qF "743K/117K|◈96.34%|▄28% ⏱12s|m · xh" \
+if printf '%s' "$t109_55" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh" \
+   && printf '%s' "$t109_51" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh" \
    && ! printf '%s' "$t109_51" | grep -qF "R19.6M" \
    && ! printf '%s' "$t109_51" | grep -qF "CP1" \
    && ! printf '%s' "$t109_51" | grep -qF "28.42%" \
@@ -2843,7 +2858,7 @@ if printf '%s' "$t109_55" | grep -qF "743K/117K|◈96.34%|▄28% ⏱12s|m · xh"
    && ! printf '%s' "$t109_42" | grep -qF "◈" \
    && printf '%s' "$t109_36" | grep -qF "743K/117K|▄28% ⏱12s|m · xh" \
    && ! printf '%s' "$t109_36" | grep -qF "◈" \
-   && printf '%s' "$t109_90" | grep -qF "R19.6M CH96.34% CP1 | 28.42%/1M TTFT 12s | claude-opus-5 · xhigh" \
+   && printf '%s' "$t109_90" | grep -qF "R19.6M CH100.00% CP1 | 28.42%/1M TTFT 12s | claude-opus-5 · xhigh" \
    && printf '%s' "$t109_l1" | grep -qF "w9:t1:p1" \
    && printf '%s' "$t109_l1" | grep -qF "| qc" \
    && ! printf '%s' "$t109_l1" | grep -qF "· " \
@@ -3174,7 +3189,7 @@ if [[ "$t121_lines_a" == "2" && "$t121_lines_d" == "2" ]] \
    && ! printf '%s' "$t121a" | grep -qi "nan" \
    && ! printf '%s' "$t121b" | grep -qF -- "-5" \
    && ! printf '%s' "$t121c" | grep -qi "inf" \
-   && printf '%s' "$t121c" | tail -1 | grep -qF "CH100.00%"; then
+   && printf '%s' "$t121c" | tail -1 | grep -qF "CH91.66%"; then
     pass T121 "native stdin fields sanitized: NaN/str/Infinity fall back, negative pct not rendered"
 else
     fail T121 "a=[$(printf '%s' "$t121a" | tr '\n' '~')] b=[$(printf '%s' "$t121b" | tr '\n' '~')] c=[$(printf '%s' "$t121c" | tr '\n' '~')] d=[$(printf '%s' "$t121d" | tr '\n' '~')]"
@@ -3424,7 +3439,7 @@ else
 import(process.env.OC_CORE).then((m) => {
   const lines = m.buildLines({width:90, cwd:"/tmp", home:"/h", branch:null, head:"", ab:"",
     added:0, modified:0, deleted:0, herdr:"", durationMs:60000,
-    inputTokens:3515, outputTokens:0, cacheRead:485, cacheWrite:0, compactions:0,
+    inputTokens:3515, outputTokens:0, cacheRead:485, cacheWrite:0, lastInputTokens:3515, lastCacheRead:485, lastCacheWrite:0, compactions:0,
     ctxPercent:0.125, ctxWindow:200000, model:"m", thinking:"high", ttftMs:null});
   const texts = lines.flat().map((s) => s.text).join("|");
   const ch = /CH[0-9.]+%/.exec(texts);
@@ -3796,7 +3811,7 @@ sys.stdout.write(out.decode("utf-8", "ignore"))
 T140PY
 )"
 t140_l2="$(printf '%s' "$t140_out" | tail -1)"
-if printf '%s' "$t140_l2" | grep -qF "743K/117K|◈96.34%|▄28% ⏱12s|m · xh"; then
+if printf '%s' "$t140_l2" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh"; then
     pass T140 "width probe chain: no COLUMNS + 51-col controlling tty triggers narrow tier"
 else
     fail T140 "l2=[$t140_l2] out=[$(printf '%s' "$t140_out" | tr '\n' '~')]"
@@ -4810,10 +4825,10 @@ t167_b="$(agy_out "$BOX/c167b" 120 none "$t167_p2" | tail -1)"
 : >"$BOX/t167-empty.jsonl"
 t167_cf="$(agy_cache_file "$BOX/c167c" "$BOX/t167-empty.jsonl")"
 mkdir -p "$BOX/c167c"
-printf '{"path":"%s","offset":0,"input_t":5.9,"output_t":1.2,"cache_r":3.7,"last_prompt_tokens":7.9,"last_cache_r":2.2}' \
+printf '{"path":"%s","offset":0,"schema_ver":1,"input_t":5.9,"output_t":1.2,"cache_r":3.7,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":7.9,"last_cache_r":2.2,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null}' \
     "$BOX/t167-empty.jsonl" >"$t167_cf"
 t167_c="$(agy_out "$BOX/c167c" 120 none "$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":200000},"transcript_path":"%s"}' "$BOX/t167-empty.jsonl")" | tail -1)"
-t167_ok=1
+t167_ok=1; t167_note=""
 [[ "$t167_a" == "↑999 ↓2 | R3 CH0.30% | 0.50%/200K | m" ]] || { t167_ok=0; t167_note="a=[$t167_a]"; }
 [[ "$t167_b" == "↑999 ↓2 | R3 CH3.69% | 0.05%/200K | m" ]] || { t167_ok=0; t167_note="$t167_note b=[$t167_b]"; }
 [[ "$t167_c" == "↑5 ↓1 | R3 CH28.57% | 0.00%/200K | m" ]] || { t167_ok=0; t167_note="$t167_note c=[$t167_c]"; }
@@ -5928,6 +5943,162 @@ if [[ -x /bin/bash ]]; then
     fi
 else
     skip T190 "/bin/bash not executable"
+fi
+
+
+# ============================================================
+# T191 (CH-07): cc 最近一次有效请求——跳过 sidechain / synthetic 条目，
+#       cr=0 时按 D2 显示 CH0.00%（会话有过缓存）。
+# ============================================================
+new_box
+cat >"$BOX/t191.jsonl" <<'EOF2'
+{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"content":"hi"}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":0}}}
+{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-01-01T00:00:03Z","message":{"id":"m3","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+EOF2
+cat >"$BOX/t191b.jsonl" <<'EOF2'
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","model":"m","usage":{"input_tokens":500,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+EOF2
+t191_a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t191.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c191a" python3 "$CC_PAYLOAD" | tail -1)"
+t191_b="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t191b.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c191b" python3 "$CC_PAYLOAD" | tail -1)"
+if [[ "$t191_a" == *"CH47.37%"* && "$t191_b" == *"CH0.00%"* ]]; then
+    pass T191 "cc last valid request: sidechain/synthetic skipped; cr=0 shows CH0.00%"
+else
+    fail T191 "a=[$t191_a] b=[$t191_b]"
+fi
+
+# ============================================================
+# T192 (CH-07): qc 无退回分支——input<cache_read 仍用 input（钳 100）；
+#       cr=0 时 D2 显示 CH0.00%。
+# ============================================================
+new_box
+printf '{"type":"assistant","message":{"usage":{"input_tokens":100,"output_tokens":5,"cache_read_input_tokens":150,"cache_creation_input_tokens":0}}}\n' >"$BOX/t192.jsonl"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n{"type":"assistant","message":{"usage":{"input_tokens":500,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n' >"$BOX/t192b.jsonl"
+t192_a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t192.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c192a" python3 "$QC_PAYLOAD" | tail -1)"
+t192_b="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t192b.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c192b" python3 "$QC_PAYLOAD" | tail -1)"
+if [[ "$t192_a" == *"CH100.00%"* && "$t192_b" == *"CH0.00%"* ]]; then
+    pass T192 "qc no fallback branch: input<cache_read clamps to 100; cr=0 shows CH0.00%"
+else
+    fail T192 "a=[$t192_a] b=[$t192_b]"
+fi
+
+# ============================================================
+# T193 (CH-07/08): agy 最近一次有效请求（跳过 input+cr==0）、cr=0 显示，
+#       以及无 schema_ver 的旧缓存不续用（重算）。
+# ============================================================
+new_box
+printf '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","input_tokens":1000,"output_tokens":10,"cache_read_tokens":900}\n{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","input_tokens":0,"output_tokens":0,"cache_read_tokens":0}\n' >"$BOX/t193.jsonl"
+printf '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","input_tokens":1000,"output_tokens":10,"cache_read_tokens":900}\n{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","input_tokens":500,"output_tokens":5,"cache_read_tokens":0}\n' >"$BOX/t193b.jsonl"
+printf '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","input_tokens":1000,"output_tokens":10,"cache_read_tokens":900}\n' >"$BOX/t193c.jsonl"
+t193_a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t193.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c193a" python3 "$AGY_PAYLOAD" | tail -1)"
+t193_b="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t193b.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c193b" python3 "$AGY_PAYLOAD" | tail -1)"
+mkdir -p "$BOX/c193c"
+t193_cf="$(agy_cache_file "$BOX/c193c" "$BOX/t193c.jsonl")"
+printf '{"path":"%s","offset":%s,"input_t":1,"cache_r":100,"last_prompt_tokens":1000,"last_cache_r":100}' "$BOX/t193c.jsonl" "$(wc -c <"$BOX/t193c.jsonl" | tr -d ' ')" >"$t193_cf"
+t193_c="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t193c.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c193c" python3 "$AGY_PAYLOAD" | tail -1)"
+if [[ "$t193_a" == *"CH47.37%"* && "$t193_b" == *"CH0.00%"* && "$t193_c" == *"CH47.37%"* ]]; then
+    pass T193 "agy last valid (skip zero prompt); cr=0 shows CH0.00%; stale cache without schema_ver recomputed"
+else
+    fail T193 "a=[$t193_a] b=[$t193_b] c=[$t193_c]"
+fi
+
+# ============================================================
+# T194 (CH-07): pi aborted 末条被跳过；cr=0 显示 CH0.00%。
+# ============================================================
+new_box
+t194_br='[{"type":"message","message":{"role":"assistant","usage":{"input":1000,"output":10,"cacheRead":900,"cacheWrite":0},"stopReason":"stop"}},{"type":"message","message":{"role":"assistant","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"stopReason":"aborted","errorMessage":"Request was aborted"}}]'
+t194_br2='[{"type":"message","message":{"role":"assistant","usage":{"input":1000,"output":10,"cacheRead":900,"cacheWrite":0},"stopReason":"stop"}},{"type":"message","message":{"role":"assistant","usage":{"input":500,"output":5,"cacheRead":0,"cacheWrite":0},"stopReason":"stop"}}]'
+run_pi "$t194_br" "$USAGE_OK"
+t194_a="$(printf '%s' "$PI_OUT" | tail -1)"
+run_pi "$t194_br2" "$USAGE_OK"
+t194_b="$(printf '%s' "$PI_OUT" | tail -1)"
+if [[ "$t194_a" == *"CH47.37%"* && "$t194_b" == *"CH0.00%"* ]]; then
+    pass T194 "pi skips aborted last; cr=0 shows CH0.00%"
+else
+    fail T194 "a=[$t194_a] b=[$t194_b]"
+fi
+
+# ============================================================
+# T195 (CH-07): oc 取末次有效请求（不是会话累计）；cr=0 显示 CH0.00%。
+# ============================================================
+new_box
+t195_a="$(oc_render '{"width":200,"cwd":"/tmp","home":"/h","branch":null,"head":"","ab":"","added":0,"modified":0,"deleted":0,"herdr":"","durationMs":null,"inputTokens":10000,"outputTokens":100,"cacheRead":5000,"cacheWrite":0,"lastInputTokens":1000,"lastCacheRead":900,"lastCacheWrite":0,"compactions":0,"ctxPercent":null,"ctxWindow":0,"model":"m","thinking":"","ttftMs":null}' | grep '^L2=')"
+t195_b="$(oc_render '{"width":200,"cwd":"/tmp","home":"/h","branch":null,"head":"","ab":"","added":0,"modified":0,"deleted":0,"herdr":"","durationMs":null,"inputTokens":10000,"outputTokens":100,"cacheRead":5000,"cacheWrite":0,"lastInputTokens":500,"lastCacheRead":0,"lastCacheWrite":0,"compactions":0,"ctxPercent":null,"ctxWindow":0,"model":"m","thinking":"","ttftMs":null}' | grep '^L2=')"
+if [[ "$t195_a" == *"CH47.37%"* && "$t195_b" == *"CH0.00%"* ]]; then
+    pass T195 "oc uses last valid request (not cumulative); cr=0 shows CH0.00%"
+else
+    fail T195 "a=[$t195_a] b=[$t195_b]"
+fi
+
+# ============================================================
+# T196 (AC9): agy transcript_path 重映射 5 类——坏路径重映射、AGY_CONFIG_DIR
+#       重定向、原路径优先、非普通文件不回退、路径穿越拒绝。
+# ============================================================
+new_box
+T196_UUID="00000000-0000-4000-8000-000000000000"
+T196_FIX="$REPO_ROOT/.test_scripts/wren-ch-fixtures/agy-path-remap"
+t196_cfg="$BOX/agycfg"
+t196_real="$t196_cfg/brain/$T196_UUID/.system_generated/logs/transcript.jsonl"
+mkdir -p "${t196_real%/*}"
+cp "$T196_FIX/transcript.jsonl" "$t196_real"
+t196_base="$(cat "$T196_FIX/payloads/payload-null-usage.json")"
+t196_mk() {  # $1=out file, $2=transcript_path
+    python3 - "$t196_base" "$2" "$1" <<'T196PY'
+import json, sys
+d = json.loads(sys.argv[1])
+d["transcript_path"] = sys.argv[2]
+open(sys.argv[3], "w").write(json.dumps(d))
+T196PY
+}
+t196_run() {  # $1=payload file, $2=cache dir, $3=AGY_CONFIG_DIR
+    env AGY_CONFIG_DIR="$3" NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$2" \
+        python3 "$AGY_PAYLOAD" <"$1" | tail -1
+}
+t196_mk "$BOX/pay-a.json" "/tmp/wren-ch-fixture-home/.gemini/antigravity/brain/$T196_UUID/.system_generated/logs/transcript.jsonl"
+t196_a="$(t196_run "$BOX/pay-a.json" "$BOX/c196a" "$t196_cfg")"
+t196_cfg2="$BOX/agycfg2"; t196_real2="$t196_cfg2/brain/$T196_UUID/.system_generated/logs/transcript.jsonl"
+mkdir -p "${t196_real2%/*}"; cp "$T196_FIX/transcript.jsonl" "$t196_real2"
+t196_b="$(t196_run "$BOX/pay-a.json" "$BOX/c196b" "$t196_cfg2")"
+printf '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","input_tokens":1000,"output_tokens":10,"cache_read_tokens":900}\n' >"$BOX/orig196.jsonl"
+t196_mk "$BOX/pay-c.json" "$BOX/orig196.jsonl"
+t196_c="$(t196_run "$BOX/pay-c.json" "$BOX/c196c" "$t196_cfg")"
+mkfifo "$BOX/fifo196" 2>/dev/null || true
+t196_mk "$BOX/pay-d.json" "$BOX/fifo196"
+t196_d="$(t196_run "$BOX/pay-d.json" "$BOX/c196d" "$t196_cfg")"
+t196_mk "$BOX/pay-e.json" "/tmp/wren-ch-fixture-home/.gemini/antigravity/brain/../../../../$T196_UUID/.system_generated/logs/transcript.jsonl"
+python3 - "$BOX/pay-e.json" <<'T196PY2'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["session_id"] = ""; d["conversation_id"] = ""
+json.dump(d, open(p, "w"))
+T196PY2
+t196_e="$(t196_run "$BOX/pay-e.json" "$BOX/c196e" "$t196_cfg")"
+if [[ "$t196_a" == *"CH48.28%"* && "$t196_b" == *"CH48.28%"* \
+   && "$t196_c" == *"CH47.37%"* && "$t196_d" != *"CH"* && "$t196_e" != *"CH"* ]]; then
+    pass T196 "agy remap: bad path+AGY_CONFIG_DIR redirection work, original wins, non-regular/traversal rejected"
+else
+    fail T196 "a=[$t196_a] b=[$t196_b] c=[$t196_c] d=[$t196_d] e=[$t196_e]"
+fi
+
+# ============================================================
+# T197 (CH-08): cc/qc 旧缓存（无 schema_ver）不续用，全量重算。
+# ============================================================
+new_box
+printf '{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t197cc.jsonl"
+mkdir -p "$BOX/c197cc"
+t197_ccf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/cc-"+hashlib.sha1(sys.argv[2].encode()).hexdigest()[:16]+".json")' "$BOX/c197cc" "$BOX/t197cc.jsonl")"
+printf '{"path":"%s","offset":%s,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null}' "$BOX/t197cc.jsonl" "$(wc -c <"$BOX/t197cc.jsonl" | tr -d ' ')" >"$t197_ccf"
+t197_cc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t197cc.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c197cc" python3 "$CC_PAYLOAD" | tail -1)"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t197qc.jsonl"
+mkdir -p "$BOX/c197qc"
+t197_qcf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/qc-"+hashlib.sha1(sys.argv[2].encode()).hexdigest()[:16]+".json")' "$BOX/c197qc" "$BOX/t197qc.jsonl")"
+printf '{"path":"%s","offset":%s,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null}' "$BOX/t197qc.jsonl" "$(wc -c <"$BOX/t197qc.jsonl" | tr -d ' ')" >"$t197_qcf"
+t197_qc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t197qc.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c197qc" python3 "$QC_PAYLOAD" | tail -1)"
+if [[ "$t197_cc" == *"CH47.37%"* && "$t197_qc" == *"CH90.00%"* ]]; then
+    pass T197 "cc/qc caches without schema_ver are not resumed (full rescan)"
+else
+    fail T197 "cc=[$t197_cc] qc=[$t197_qc]"
 fi
 
 # ---------- 汇总 ----------

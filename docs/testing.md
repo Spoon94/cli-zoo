@@ -5,14 +5,14 @@
 | 工具 | 用例数 | 运行 |
 |------|--------|------|
 | `otter` | 25 | `bash .test_scripts/otter-test.sh` |
-| `wren` | 190 | `bash .test_scripts/wren-test.sh` |
+| `wren` | 197 | `bash .test_scripts/wren-test.sh` |
 
 输出格式：
 
 ```
 PASS T01 ...
 ...
-Total: 190  Pass: 189  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
+Total: 197  Pass: 196  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 ```
 
 任一 FAIL → 退出码 1，结果文件 `.test_res/<tool>-test-res.md` 会被覆盖写。
@@ -25,7 +25,7 @@ Total: 190  Pass: 189  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 直接跑 payload 的用例另把 `WREN_CACHE_DIR` 指到沙箱，避免污染真实 `~/.cache/wren`。
 
 - **pi 侧（T27-T32、T38、T40、T43、T46、T69-T73、T77-T78、T80）**：stub 掉 `@earendil-works/pi-tui`，用 fixture 驱动 `wren-pi.ts` 的 footer 真实渲染。
-- **agy 侧（T145-T190）**：夹具全部手工脱敏构造（结构同真实 Gemini transcript，content 是占位文本），覆盖宽/窄档精确两行、
+- **agy 侧（T145-T197）**：夹具全部手工脱敏构造（结构同真实 Gemini transcript，content 是占位文本），覆盖宽/窄档精确两行、
   TTFT 语义、时长与时钟异常、payload 回退、增量缓存、transcript 故障矩阵（缺失/空/二进制/半行/截断/毒缓存/非普通文件/超长单行）、
   stdin 容灾（EOF / 管道保持打开 / 非法 UTF-8 / 超 8 MiB）、畸形 payload 矩阵（含 BOM/NaN/Infinity/bidi/ANSI/OSC 注入）、
   文本净化（模型名/effort/cwd/分支名）、token 取整、宽度链（pty 控制终端权重）、C 语言环境编码、长分支 + CJK 路径、非 git cwd、

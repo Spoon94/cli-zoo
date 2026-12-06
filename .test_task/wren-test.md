@@ -224,6 +224,13 @@
 | T188 | agy | R11 git 自带到期时间：单进程假 git 烧 CPU，等它跑起来后只 `kill -9` wren 本体（不杀进程组）；后半用 sleep 0.3 后输出 `# branch.head main` 的慢 git | 前半：被杀时 git 在跑，之后 ≤3.5s 内它**自己消失**（测试不替它收尾），清场后无存活；后半：rc0、两行、行1 含 `main`、整体 <2.5s（**alarm 跨 exec 保留兜底 + 慢 git 不被误杀**） |
 | T189 | 安装 | R12/R12b 静态守卫：遍历仓库里 shebang 含 `sh` 的文件（排除 `.git`，不依赖 `git ls-files`），两条规则：①`\$名字` 紧跟非 ASCII 字节；②`$'…'` 里出现反斜杠-u 四 hex 转义 | 两条都 0 命中；失败时列出文件、行号、规则与片段（**bash 3.2 UTF-8 locale 会把后续字节并进变量名；且其在整段脚本上下文里不解释 `$'…'` 的 `\uXXXX`**） |
 | T190 | agy 安装 | R12 系统 bash 实跑：`/bin/bash "$WREN" install agy`，`LANG/LC_ALL=en_US.UTF-8`，PATH 首位放假 shim、其后好 python3 目录（照 T181） | rc0；stdout 完整包含 `python3 是 shim（<shim>）；状态栏改用 <候选>`（证明未被截断）；`statusLine.command` 是指向好目录解释器的片段；无 `/bin/bash` 时 SKIP（**bash 3.2 线上事故回归**） |
+| T191 | CH | cc 最近一次有效请求：sidechain / `<synthetic>` / api_error 条目排在末条；另一场景末条 `cache_read=0` | 前者 CH47.37%（末条无效条目被跳过）；后者显示 `CH0.00%`（D2） |
+| T192 | CH | qc `input_tokens < cache_read`（不再回退）；另一场景末条 `cr=0` | 前者分母仍用 input、钳到 `CH100.00%`；后者 `CH0.00%` |
+| T193 | CH | agy 末条 `input+cache_read==0`；另一场景末条 `cr=0`；另加无 `schema_ver` 旧缓存 | 前者跳过无效条目 CH47.37%；后者 `CH0.00%`；旧缓存被全量重算回 47.37% |
+| T194 | CH | pi 末条 `stopReason=aborted` 零 usage；另一场景末条 `cr=0` | 前者跳过 aborted 条目 CH47.37%；后者 `CH0.00%` |
+| T195 | CH | oc 累计 cr 与末次 cr 不同；另一场景末次 `cr=0` | 前者用末次请求 CH47.37%（非累计 33.33%）；后者 `CH0.00%` |
+| T196 | CH | agy `transcript_path` 五类：坏路径重映射 / `AGY_CONFIG_DIR` 重定向 / 原路径优先 / FIFO 非普通文件 / `..` 穿越 | 前两类 CH48.28%；原路径优先 CH47.37%；FIFO 与穿越均无 CH（**AC9**） |
+| T197 | CH | cc/qc 预置无 `schema_ver` 的完整旧缓存（offset=size，毒化 CH10.00%） | 两个宿主都不续用、全量重算：cc 47.37%、qc 90.00%（**CH-08 自迁移**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 
