@@ -81,6 +81,7 @@
 - **AC8（改动受控且不碰宿主真实配置，机检）**：diff 仅含预期仓库路径，未触碰 `$HOME` 真实宿主配置。验证命令：`git status --porcelain && git diff --stat fix/wren-cache-hit-rate...HEAD`。
 - **AC9（文档、四张 SVG、AGENTS.md 与 PR 版式单列说明，人工判定）**：`README.md`、`README.zh-CN.md`、`zoo-scripts/wren/README.md` 与 `docs/wren-{preview,card}{,.zh-CN}.svg` 与代码逐字一致；新增 `AGENTS.md`（仓库结构、测试命令、性能与资源约束、贡献指南），`CLAUDE.md` 引用它；PR 描述单列「56–65 列切入窄档」的可见变化与回退方式。判官：**技术负责人 flint + 架构师 north**（门禁 **G2**），最终版式认可由**人**在 **G3** 判。
 - **AC10（性能与资源约束，机检）**：大 transcript（≥50MB）下 **cc / qc / agy 三宿主**（pi/oc 是进程内插件，无 transcript 文件冷热扫路径，豁免）的内存峰值不超过输入大小的 2 倍；有缓存时热扫 CPU 时间（user+sys）不超过冷扫的 20%；git 超时或信号打断后无僵尸进程；交付单附测量方法与数据。agy 的 `SCAN_BUDGET_S=1.0` 单帧扫不完 50MB，必须先收敛到 `offset == file_size` 再测热扫。验证命令：`python3 .test_scripts/wren-perf-bench.py`（exit 0），判官：**技术负责人 flint**。
+- **AC11（冷扫断点续扫与内存绝对上界，机检，裁定 D11）**：cc 与 qc 冷扫大 transcript（100 MiB）时，每帧限时 1 秒、每帧都被取消的条件下，若干帧内 offset 单调推进到文件末尾，中断不留进度丢失；全程峰值内存不超过 40 MiB；每帧恰好两行、rc=0、stderr 为空；遇到超过 8 MiB 的单行整行跳过、累计跳过 64 MiB 停止。跨帧去重与单帧全扫逐字一致。验证命令：`python3 .test_scripts/wren-perf-bench.py`（exit 0，含断点续扫组）与 `python3 .test_scripts/wren-ch-verify.py --live`（exit 0）。
 
 ### 风险
 
@@ -100,8 +101,8 @@
 
 | 门 | 时机 | 裁决者 | 放行条件 |
 |---|---|---|---|
-| **G1（方案门）** | 目标一提 PR 后，基于本方案拆解任务清单并提交 | 架构师 north | 任务清单全覆盖 AC1–AC10、可追溯、完成条件可执行、依赖无倒置且方案无歧义 |
-| **G2（交付门）** | 全部任务卡完成后、提 PR 前 | 技术负责人 flint 重跑验收集 + 架构师 north 终审 | 过 AC1–AC10；diff 干净、零测试回退、PR 草稿已单列 56–65 列版式变化 |
+| **G1（方案门）** | 目标一提 PR 后，基于本方案拆解任务清单并提交 | 架构师 north | 任务清单全覆盖 AC1–AC11、可追溯、完成条件可执行、依赖无倒置且方案无歧义 |
+| **G2（交付门）** | 全部任务卡完成后、提 PR 前 | 技术负责人 flint 重跑验收集 + 架构师 north 终审 | 过 AC1–AC11；diff 干净、零测试回退、PR 草稿已单列 56–65 列版式变化 |
 | **G3（PR / 真机验收门）** | 提 PR 后 | **人** | 审阅 PR（重点确认 56–65 列切入窄档的版式取舍），自行 `wren install` 后真机验收 |
 
 ## 任务清单
@@ -117,8 +118,9 @@
 | OP-07 | 文档与四张 SVG 同步，新增 AGENTS.md 与 CLAUDE.md 引用 | README.md、README.zh-CN.md、zoo-scripts/wren/README.md、docs/*.svg、AGENTS.md、CLAUDE.md、INSTALL.md | AC9 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
 | OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
 | OP-09 | 性能与资源约束验证：大 transcript 的 CPU、内存、僵尸进程 | 只跑测量并写交付单，不改 payload | AC10 | 待派 | perf/wren-optimize-round | 0 |
+| OP-10 | cc 与 qc 的冷扫断点续扫与单行上限（裁定 D11） | wren-cc.py、wren-qc.py、wren-perf-bench.py、wren-ch-verify.py、wren-test.sh | AC11 | 待派 | perf/wren-optimize-round | 0 |
 
-依赖：严格串行 OP-01 → OP-02 → … → OP-09。OP-02、OP-03、OP-04、OP-05 都改 wren-cc.py，OP-02 到 OP-06 都改 wren-test.sh，并行会互相踩。OP-09 只跑测量，放在最后。
+依赖：严格串行 OP-01 → OP-02 → … → OP-09 → OP-10。OP-10 在 OP-09 之后，它要改 OP-09 的基准脚本。OP-02、OP-03、OP-04、OP-05 都改 wren-cc.py，OP-02 到 OP-06 都改 wren-test.sh，并行会互相踩。OP-09 只跑测量，放在最后。
 所有卡的工作目录与分支：`~/Code/.worktrees/wren-optimize-round`，`perf/wren-optimize-round`。
 新增用例从 T202 起编号（T198 到 T201 已被目标一占用）；交付单里的「回执」除了分支、commit SHA、干净工作区，还要写出 AC 命令里要 grep 的标记名。
 基线：目标一完成后的分支 `fix/wren-cache-hit-rate`，套件 201 条，对拍器离线 47 例、本机 24 例。每张卡交付时对拍器的两个模式都必须仍然通过。
@@ -213,4 +215,9 @@
 | 2026-12-06 | OP-07 交付门 | 通过 | 提交 9bc77ec 改了 11 个文件（两份 README、两份 INSTALL、wren README、docs/testing.md、两张预览 SVG、wren-cc.py 的一行注释），新增 AGENTS.md（89 行）与一行的 CLAUDE.md。flint 逐句对代码：schema_ver（cc 2、qc 与 agy 1）、otter 25 例、wren 206 例、agy 硬墙钟 3.0 秒对宿主约 5.0 秒、缓存默认目录、备份文件名、原子写、WREN_PYTHON 三种取值、WREN_AGY_PYTHON=off 压过 WREN_PYTHON（沙箱实跑确认）、下一编号 T207，全部一致。四张 SVG 用 qlmanage 渲染后逐张看过：阈值 66/65、用例数 206、中英互译一致，无溢出重叠；旧阈值 grep 为空。一处不实由 flint 修正（提交见下）：AGENTS.md 把 agy 独有的单行 8 MiB 与累计 64 MiB 上限写成了所有 transcript 的通则，cc 与 qc 没有这个保护 |
 | 2026-12-06 | 派活 | 完成 | OP-08 派给工作者 anvil |
 | 2026-12-06 | OP-08 交付门 | 通过 | 提交 1e56920 只动测试脚本里 T188 的夹具（假 git 的延迟 0.3 秒降到 0.05 秒，注释与 PASS 文案同步），实现的超时常数未动，payload 未动。AC1 到 AC8 全部 exit 0；五个突变全部变红（T202 重复行放大、T205 的 60 与 65 列进宽档、T203 孙进程残留、T204 负时长、T206 未写绕行片段），与协调者逐卡所做的结果一致。T188 的结论：测试时序余量不足，不是实现的软超时逻辑有问题（高负载下 3 秒硬墙钟被启动与扫描吃掉，剩余预算落到 0.3 秒以下，假 git 被正常软超时杀掉）。隔离 worktree 复跑：套件 206/205/0/1，T188 稳定通过，AC5 的 bash -n、AC6 的用例书校验、AC7 的 Python 3.8 语法都通过。AC10 的基准脚本当时尚未交付，由 OP-09 承接 |
-| 2026-12-06 | 派活 | 进行中 | OP-09 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-09 派给工作者 anvil |
+| 2026-12-06 | OP-09 交付门 | 通过脚本，未放行 | 提交 0bcca13 只新增 .test_scripts/wren-perf-bench.py。flint 在隔离 worktree 复现：50 MiB 下 cc 冷扫 3.33 秒、热扫 0.13 秒、增量 0.20 秒，峰值内存 16 到 18 MiB，热扫与增量不到冷扫的 7%；git 超时与三种信号后的进程树 12 例全部清干净。另测四档大小：cc 冷扫 10 到 100 MiB 峰值内存始终 16.6 到 17.6 MiB，内存有界；但 CPU 线性增长，100 MiB 冷扫 CPU 8.4 秒、墙钟 10.2 秒 |
+| 2026-12-06 | 发现 | 成立，转 OP-10 | cc 与 qc 的缓存只在整份 transcript 扫完后才写，循环中途没有保存点。实测 cc 冷扫 114 MiB 在 2 秒与 5 秒处取消，缓存目录为空，进度归零；agy 有 1 秒扫描预算，53 MiB 四帧收敛。Claude Code 官方文档：更新按 300ms 去抖，新触发会取消在跑的命令。本机 46 个 cc 会话里 11 个超过 10 MiB、6 个超过 48 MiB、最大 105 MiB，所以大会话的冷扫会被反复打断，状态栏长时间空白。AC10 没拦住是因为判据只测了跑完的情形。另测超长单行：50 MiB 揉成一条巨行时 cc 与 qc 峰值内存 219 MiB（拆成正常行是 17 MiB），它们没有 agy 的单行上限；本机真实 transcript 最长单行 1.3 MiB，不是现实风险 |
+| 2026-12-06 | 裁定 D11 | 已定 | 新增 OP-10：cc 与 qc 加扫描预算，默认 1.0 秒，与 agy 一致；到点即停并落盘，下一帧从断点续扫；不升 SCHEMA_VER。收敛前 last_* 暂滞后，接受、不隐藏（与 agy 一致，真机上 CH 与 ctx% 优先读原生字段）。四处回归防护并入：跨帧 message.id 去重加守门用例；缓存临时文件名带 os.getpid() 防并发互踩，热扫无新字节时跳过写盘；补 MAX_LINE 8 MiB 与 MAX_SKIP 64 MiB；内存判据改为绝对上界 40 MiB（协调者原拟的「2 倍单帧处理量」在低预算下小于 Python 17 MiB 基线，会恒假红）。对拍器 --live 的收敛轮数由 15 放宽到 30。测试变量 WREN_CC_SCAN_BUDGET 与 WREN_QC_SCAN_BUDGET 钳 [0.01, 5.0]。架构师 north 裁定 |
+| 2026-12-06 | 记录 | 弃用 | OP-09 基准里 agy 的对照组把扫描预算设成 5 秒、硬墙钟抬到 4 秒，预算比墙钟长，帧数随负载漂移（anvil 跑出 1 帧 CPU 2.6 秒，flint 跑出 3 帧 CPU 8.0 秒）。这是协调者写卡片时的疏漏，该组数字不作结论引用。按 D11 改为预算 2.0 秒、墙钟 4.0 秒，由 OP-10 落实 |
+| 2026-12-06 | 派活 | 进行中 | OP-10 派给工作者 anvil |
