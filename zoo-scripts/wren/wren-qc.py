@@ -557,20 +557,25 @@ def main():
     input_t, output_t, cache_r = st["input_t"], st["output_t"], st["cache_r"]
     compactions = st["compactions"]
 
-    # 上下文占用: 原生 used_percentage → 压缩后 postTokens → transcript 末次请求
-    # native_pct 已过 _num 净化（Q1/Q2）：非法/非正当 None，走回落链
+    # 上下文占用（D9b）：total_input_tokens → 压缩后 postTokens → transcript
+    # 末次有效请求 → used_percentage 兜底（JSON 整数不补零，浮点两位小数）。
+    # native_pct 已过 _num 净化（Q1/Q2）；结果钳到 [0,100]。
     ctx_pct = ""
-    if native_pct is not None:
-        ctx_pct = f"{native_pct:.2f}%/{fmt(win)}"
+    if ctx_native_tokens > 0:
+        ctx_tokens = ctx_native_tokens
+    elif st["post_tokens"]:
+        ctx_tokens = st["post_tokens"]
     else:
-        if ctx_native_tokens > 0:
-            ctx_tokens = ctx_native_tokens
-        elif st["post_tokens"]:
-            ctx_tokens = st["post_tokens"]
+        ctx_tokens = st["last_prompt_tokens"]
+    if ctx_tokens > 0:
+        v = min(100.0, max(0.0, ctx_tokens / win * 100))
+        ctx_pct = f"{v:.2f}%/{fmt(win)}"
+    elif native_pct is not None:
+        if isinstance(native_pct, int) and not isinstance(native_pct, bool):
+            ctx_pct = f"{native_pct}%/{fmt(win)}"
         else:
-            ctx_tokens = st["last_prompt_tokens"]
-        if ctx_tokens > 0:
-            ctx_pct = f"{ctx_tokens / win * 100:.2f}%/{fmt(win)}"
+            v = min(100.0, max(0.0, native_pct))
+            ctx_pct = f"{v:.2f}%/{fmt(win)}"
 
     # CH: 最近一次有效请求；D3 口径 input 含 cache，分母直接用 input。
     # D2：会话有过缓存才显示；末次 cr==0 显示 CH0.00%；钳 [0,100]。

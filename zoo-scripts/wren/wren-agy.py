@@ -1157,15 +1157,17 @@ def main():
     output_t = st["output_t"] or int(_num(cw.get("total_output_tokens")))
     cache_r = st["cache_r"] or int(native_cache_r)
 
-    # 上下文占用: 原生 used_percentage → current_usage 的 in+cr+cw → transcript 末次请求。
-    # win 未知（0）时不给百分比外的 /win 后缀；tokens 路径没有 win 可除 → 该段留空。
+    # 上下文占用（D9a）：窗口已知时 current_usage 三项之和 → transcript 末次
+    # 有效请求，再除以窗口（两位小数）；窗口未知或两个量都没有时才用原生
+    # used_percentage（两位小数、不猜窗口）。结果钳到 [0,100]。
     ctx_pct = ""
-    if native_pct is not None:
-        ctx_pct = f"{native_pct:.2f}%" + (f"/{fmt(win)}" if win else "")
-    elif win:
-        ctx_tokens = native_prompt if native_prompt > 0 else st["last_prompt_tokens"]
-        if ctx_tokens > 0:
-            ctx_pct = f"{ctx_tokens / win * 100:.2f}%/{fmt(win)}"
+    ctx_tokens = native_prompt if native_prompt > 0 else st["last_prompt_tokens"]
+    if win and ctx_tokens > 0:
+        v = min(100.0, max(0.0, ctx_tokens / win * 100))
+        ctx_pct = f"{v:.2f}%/{fmt(win)}"
+    elif native_pct is not None:
+        v = min(100.0, max(0.0, native_pct))
+        ctx_pct = f"{v:.2f}%" + (f"/{fmt(win)}" if win else "")
 
     # CH: 最近一次请求的缓存效率。agy 的 current_usage 与 CC 同口径
     # （input 不含 cache，read/write 单列），故 prompt = input + read + write
