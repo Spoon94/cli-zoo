@@ -125,8 +125,8 @@
 | CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 完成 | fix/wren-cache-hit-rate | 0 2 |
 | CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-11 | 对拍器扩展：ctx% 的参考实现与场景，补「状态字段齐全」的守卫（先建，对未修代码应为红） | 只动 .test_scripts/wren-ch-verify.py | AC10（提供命令）、AC3 | 完成 | fix/wren-cache-hit-rate | 0 1 |
-| CH-12 | qc 与 agy 的 ctx% 改取精确值 | wren-qc.py、wren-agy.py | AC10、AC6 | 待派 | fix/wren-cache-hit-rate | 0 |
-| CH-13 | 测试守门：更新钉住旧优先级的断言，新增 T198 起 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5、AC10 | 待派 | fix/wren-cache-hit-rate | 0 |
+| CH-12 | qc 与 agy 的 ctx% 改取精确值 | wren-qc.py、wren-agy.py | AC10、AC6 | 完成 | fix/wren-cache-hit-rate | 0 |
+| CH-13 | 测试守门：更新钉住旧优先级的断言，新增 T198 起 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5、AC10 | 进行中 | fix/wren-cache-hit-rate | 0 |
 | CH-14 | README 的 ctx% 说明 | zoo-scripts/wren/README.md | AC7、AC10 | 待派 | fix/wren-cache-hit-rate | 0 |
 
 依赖：CH-01 到 CH-04 互不依赖，都先于 CH-05。阶段二严格串行：CH-06 → CH-07 → CH-08 → CH-09 → CH-10，全部在 G1.5 通过后才开始。阶段三（修订 2）严格串行：CH-10 → CH-11 → CH-12 → CH-13 → CH-14，CH-12 与 CH-13 都改 qc 与 agy 的行为，不能并行。
@@ -295,6 +295,9 @@
 | 2026-12-06 | CH-11 交付门 | 退回（第 1 次） | 提交 2abb462 在隔离 worktree 复跑：47 例恰好两行红，三个 missing-field 守卫通过。但 ctx-agy-no-win 是假通过：run_case 给所有场景先放了默认窗口 1000000，这个场景实际渲染 22.00%/1M，文本检查又是子串包含，所以照样通过；真正不带窗口的 payload 渲染 22.00%，这条规则无人守。另有三处要改：ctx-qc-pct-int 的文本钉是软的，应改硬（未修代码上应恰好三行红）；参考实现的不补零条件、cc 的兜底、qc 缺窗口的猜法与裁定不一致；--live 的 ctx 参考值漏了压缩后尚无新请求的状态 |
 | 2026-12-06 | 派活 | 完成 | 第 1 次退回卡派给工作者 anvil；交付提交 2d05c6b |
 | 2026-12-06 | CH-11 交付门 | 通过（第 1 次退回的处理） | 提交 2d05c6b 只改对拍器。隔离 worktree 复跑：47 例恰好三行红（ctx-qc-exact、ctx-qc-pct-int、ctx-agy-usage），missing-field 三行通过，--live 24 例 0 失败。flint 独立突变：把默认窗口加回 ctx-agy-no-win，该行变红；三个 payload 分别删掉 all(k in old …)，对应的 missing-field 各自变红。CH-09 留下的字段齐全守卫欠账至此结清 |
-| 2026-12-06 | 派活 | 进行中 | CH-12 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | CH-12 派给工作者 anvil |
+| 2026-12-06 | CH-12 交付门 | 通过 | 提交 f98436c 只改 wren-qc.py 与 wren-agy.py。隔离 worktree 复跑：对拍器离线 47 例 0 失败（三个红场景转绿），本机 24 例 0 失败；回归对拍 29 项不变、仅保留 CH-07 既定的 oc 一项差异。flint 独立突变：qc 改回原生优先，ctx-qc-exact 显示 3.00 对 2.62 变红；qc 整数兜底补零，ctx-qc-pct-int 变红；agy 改回原生优先，ctx-agy-usage 显示 2.02 对 1.41 变红。真实数据：qc 会话显示 2.62%/1M（原 3.00%），agy 真机抓取显示 1.41%/1.0M（原 2.02%），与同一行的 CH 同源。套件此时 197 / 193 / 3 / 1，红的 T49、T109、T125 都钉着旧优先级，留给 CH-13 |
+| 2026-12-06 | 记录 | 转目标二 | qc 的整数兜底分支没有钳到 100，以及 T188（agy 慢 git）在高负载下红过一次、单独复跑通过：两条都转目标二的 OP-04 与 OP-08 |
+| 2026-12-06 | 派活 | 进行中 | CH-13 派给工作者 anvil |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
