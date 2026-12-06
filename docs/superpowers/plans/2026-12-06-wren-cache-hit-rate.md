@@ -120,7 +120,7 @@
 | CH-06 | 对拍器 `.test_scripts/wren-ch-verify.py`（先建，对未修代码应为红） | 只新增对拍器与夹具 | AC3 AC4 AC9（提供命令） | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 AC9 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 完成 | fix/wren-cache-hit-rate | 0 |
-| CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 进行中 | fix/wren-cache-hit-rate | 0 |
+| CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 进行中 | fix/wren-cache-hit-rate | 0 2 |
 | CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 
 依赖：CH-01 到 CH-04 互不依赖，都先于 CH-05。阶段二严格串行：CH-06 → CH-07 → CH-08 → CH-09 → CH-10，全部在 G1.5 通过后才开始。
@@ -240,6 +240,10 @@
 | 2026-12-06 | 裁定 | 通过 | 工作者修改了对拍器的两处 harness 缺陷（用例间缓存污染、live 的 uuid 提取多一层目录），已如实报备。协调者逐行核对：参考实现、夹具、断言未动，两处修正本身正确，予以接受。flint 在 CH-06 交付门未能发现这两处，原因是「未修代码应为红」掩盖了它们 |
 | 2026-12-06 | 派活 | 完成 | CH-08 派给工作者 anvil |
 | 2026-12-06 | CH-08 交付门 | 通过 | flint 核验：提交 7f246d5 每个 payload 只加 5 行；隔离 worktree 重跑，离线 24 例 0 失败、本机 15 例 0 失败、重映射场景通过；收敛测试通过（37MB transcript、被污染的旧缓存、50ms 预算，9 次运行断点单调推进到文件尾并得到正确值）；回归对拍无新增差异；Python 3.8 语法通过 |
-| 2026-12-06 | 派活 | 进行中 | CH-09 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | CH-09 派给工作者 anvil（等待超时一次，读屏确认仍在工作后续等） |
+| 2026-12-06 | CH-09 交付门 | 退回（第 1 次） | 提交 ae4fa30：隔离重跑 197 / 196 / 0 / 1。flint 用真实套件做突变测试：T191、T196 变红；T52 在「对象形态 cache_creation 不求和」下仍绿，是死测试；T80 的 qc 一侧只断言丢序、未钉档位 |
+| 2026-12-06 | CH-09 交付门 | 通过（第 1 次退回的处理） | 提交 3d2c81c：T52 改用显示规则并带对照，T80 的 qc 六档签名钉成常量。flint 独立突变复核：未突变显示 CH0.00%，关掉对象形态求和后 CH 隐藏 |
+| 2026-12-06 | CH-09 交付门 | 退回（第 2 次） | flint 的突变测试：三个 payload 分别删掉 schema_ver 比较，对拍器的 cc、qc、agy 旧缓存场景全部仍通过，T197 也不变红。旧缓存夹具字段不全，都是被「字段不全」拒绝的，版本号比较本身没有任何用例守住 |
+| 2026-12-06 | 派活 | 进行中 | 第 2 次退回卡派给工作者 anvil |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
