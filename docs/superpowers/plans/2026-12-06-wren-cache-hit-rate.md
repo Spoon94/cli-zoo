@@ -69,6 +69,7 @@
      - `wren-pi.ts`：扫描 `getBranch()` 跳过无有效 `usage`（流式半条/abort/error）的条目，不覆盖最后有效请求；按阶段一实测校验多 provider 语义。
      - `wren-oc.tsx` + `wren-oc.ts`：按 G1.5 裁定统一数据源（若裁定末次请求，`OcInput` 拆分累计账本字段与末条有效 assistant 的 CH 字段；若裁定会话累计，与四宿主对齐），消除代码与 README 矛盾。
    - **缓存自迁移**：`wren-cc.py` / `wren-qc.py` / `wren-agy.py` 的缓存 JSON 增加整型 `schema_ver`，版本不匹配时自动全量重算并原子覆写，杜绝旧缓存毒化。
+   - **agy transcript 路径重映射（增补 #1）**：`wren-agy.py` 新增 `resolve_transcript_path(raw_path, data)`，严格 O(1)，最多 3 到 5 次 `stat`。第 1 级原路径优先：存在且是普通文件直接用；存在但不是普通文件就停止，不触发重映射。第 2 级只在原路径不存在时执行：匹配 `/.gemini/antigravity/brain/` 片段，取后半段并校验不含 `..`，依次在 `$AGY_CONFIG_DIR`、`~/.gemini/antigravity-cli`、脚本同级目录下找 `<base>/brain/<rel>`。第 3 级兜底：`session_id` 或 `conversation_id` 通过白名单 `^[A-Za-z0-9_-]{8,64}$` 后拼同一路径。`scan_transcript()` 以解析后的真实路径算缓存键。依据是协调者的真机抓取：原生 `input_tokens` 不含缓存，但 payload 路径指向不存在的 `~/.gemini/antigravity/`，真实文件在 `~/.gemini/antigravity-cli/`，wren-agy 在真机上一直走回退，`↑in` 取成了上下文占用。
    - **可复跑对拍器与文档**：新增 `.test_scripts/wren-ch-verify.py`（`--fixtures` 离线夹具模式 + `--live` 本机真实会话只读对拍模式），并在 `.test_scripts/wren-test.sh` 增补 T191+ 守门用例；同步更新 `zoo-scripts/wren/README.md` 的 CH 口径说明。
 
 ### 验收标准
@@ -81,6 +82,7 @@
 - **AC6（未改宿主真实配置且改动受控，机检）**：仅修改工作树内预期目录（`zoo-scripts/wren/`、`.test_scripts/`、`.test_task/`、`docs/`），不触碰 `$HOME` 下任何宿主配置。验证命令：`git status --porcelain && git diff --stat main...HEAD`。
 - **AC7（README 与实现逐字一致，人工判定）**：`zoo-scripts/wren/README.md` 的五宿主 CH 口径、数据源优先级、`cr == 0` 语义与代码完全一致，并如实注明 oc 缺少本机真会话验证。判官：**技术负责人 flint + 架构师 north**，门禁：**G2**。
 - **AC8（真机 pane 观感验收，人工判定）**：G2 后由人自行执行 `wren install` 刷新副本，在 cc/qc/pi/agy 真实会话中确认 CH 数值可信。判官：**人**，门禁：**G3**。
+- **AC9（agy transcript 路径失配重映射与脱敏夹具，机检）**：payload 的 `transcript_path` 指向不存在的 `…/.gemini/antigravity/brain/<id>/…` 时，`wren-agy.py` 定位到真实目录（`$AGY_CONFIG_DIR/brain/<id>/…`、`~/.gemini/antigravity-cli/brain/<id>/…` 或脚本同级目录）并正常扫描，输出真实的累计 `↑in/↓out/R`、CH、TTFT 与时长，不再落入 `total_input_tokens` 回退；原路径存在普通文件时优先；原路径存在但不是普通文件、或相对段含 `..` 时拒绝回退（守住 T171）；入库夹具不含真实邮箱与真实家目录路径。验证命令：`python3 .test_scripts/wren-ch-verify.py --fixtures --case agy-path-remap`（exit 0）。
 
 ### 风险
 
@@ -92,7 +94,7 @@
 
 ### 不做
 
-- 不修改 TTFT、时长、cost、ctx%、`↑in`/`↓out` 既有口径（仅在直接影响 CH 且经 G1.5 确认时才触及共用聚合路径）。
+- 不修改 TTFT、时长、cost、ctx%、`↑in`/`↓out` 既有口径（仅在直接影响 CH 且经 G1.5 确认时才触及共用聚合路径）；修复 agy `transcript_path` 失配只修路径解析，不改 TTFT、时长、`↑in` 的计算口径。
 - 不做宽档/窄档布局改版、不调整 60 列折叠顺序（若 G1.5 确认需改折叠，另立新目标）。
 - 不改任何宿主真实配置文件，也不在测试或脚本中自动向 `$HOME` 执行 `wren install`。
 - 不介入宿主或模型代理自身的 prompt caching 策略。
@@ -111,12 +113,12 @@
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
 | CH-01 | cc 深度核查：去重倍数、无效 usage、子代理、原生路径静态核查 | 只读 + diagnosis.md「cc」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
-| CH-02 | agy 原生 `current_usage` 的字段名与口径静态核查 | 只读 + diagnosis.md「agy 原生」 | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
-| CH-03 | pi 端到端对拍：真实会话、provider 分层、无效 usage | 只读 + 沙箱副本 + diagnosis.md「pi」 | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
-| CH-04 | qc 启发式误判统计、oc 口径确认 | 只读 + diagnosis.md「qc」「oc」 | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
+| CH-02 | agy 原生 `current_usage` 的字段名与口径静态核查 | 只读 + diagnosis.md「agy 原生」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
+| CH-03 | pi 端到端对拍：真实会话、provider 分层、无效 usage | 只读 + 沙箱副本 + diagnosis.md「pi」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
+| CH-04 | qc 启发式误判统计、oc 口径确认 | 只读 + diagnosis.md「qc」「oc」 | AC1 | 进行中 | fix/wren-cache-hit-rate | 0 |
 | CH-05 | 汇总诊断与同会话多口径对照表 | diagnosis.md | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
-| CH-06 | 对拍器 `.test_scripts/wren-ch-verify.py`（先建，对未修代码应为红） | 只新增对拍器与夹具 | AC3 AC4（提供命令） | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
-| CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+| CH-06 | 对拍器 `.test_scripts/wren-ch-verify.py`（先建，对未修代码应为红） | 只新增对拍器与夹具 | AC3 AC4 AC9（提供命令） | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+| CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 AC9 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 | CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 | CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 | CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
@@ -162,16 +164,16 @@
 - 超时：600 秒。
 
 ### CH-06 对拍器（先建）
-- 目标：新建 `.test_scripts/wren-ch-verify.py`，按 G1.5 裁定的口径实现独立参考公式。`--fixtures` 跑离线夹具（5 宿主 × 常规命中 / `cr=0` / 高 `cache_creation` / 压缩后 / `isSidechain` 与 0-usage / 原生 payload 对 transcript / 旧缓存 / `[0,100]` 钳制），`--live` 只读扫描本机 cc、qc、agy、pi 的真实会话。
+- 目标：新建 `.test_scripts/wren-ch-verify.py`，按 G1.5 裁定的口径实现独立参考公式。另含 `--case` 过滤、`agy-path-remap` 场景（夹具从真机抓包提炼，先脱敏：邮箱、家目录路径、会话 UUID 全部替换）与夹具 PII 断言。`--fixtures` 跑离线夹具（5 宿主 × 常规命中 / `cr=0` / 高 `cache_creation` / 压缩后 / `isSidechain` 与 0-usage / 原生 payload 对 transcript / 旧缓存 / `[0,100]` 钳制），`--live` 只读扫描本机 cc、qc、agy、pi 的真实会话。
 - 改动范围：只新增对拍器及其夹具数据文件，不动 payload。
-- 完成条件：两个模式都能跑完并输出逐例表；对未修正的 payload 运行 `python3 .test_scripts/wren-ch-verify.py --fixtures`，报出的失败例与阶段一诊断的已知缺陷一一对应（此时应为红，退出码非零），输出贴进交付单。
+- 完成条件：两个模式都能跑完并输出逐例表；对未修正的 payload 运行 `python3 .test_scripts/wren-ch-verify.py --fixtures`，报出的失败例与阶段一诊断的已知缺陷一一对应（此时应为红，退出码非零），输出贴进交付单。`python3 .test_scripts/wren-ch-verify.py --fixtures --case agy-path-remap` 此时也应为红。
 - 禁止：不改 `zoo-scripts/wren/`；不改宿主配置；`--live` 只读。
 - 超时：900 秒。
 
 ### CH-07 五宿主统一修正
-- 目标：按 G1.5 裁定修 cc、qc、agy、pi、oc 的 CH：公式、数据源、`cr == 0` 行为。qc 的原生路径删或改，并去掉 `inp >= cr` 启发式；cc 与 pi 跳过无效 usage；oc 对齐；agy 保持 3 秒硬墙钟、看门狗与两行容灾。
+- 目标：按 G1.5 裁定修 cc、qc、agy、pi、oc 的 CH：公式、数据源、`cr == 0` 行为。qc 的原生路径删或改，并去掉 `inp >= cr` 启发式；cc 与 pi 跳过无效 usage；oc 对齐；agy 保持 3 秒硬墙钟、看门狗与两行容灾。agy 另加 `resolve_transcript_path()`：原路径优先，原路径不存在时重映射到真实目录，非普通文件与路径穿越拒绝。
 - 改动范围：`zoo-scripts/wren/` 的五个 payload。
-- 完成条件：`python3 .test_scripts/wren-ch-verify.py --live` 退出码 0（AC4）；`--fixtures` 只剩「旧缓存 `schema_ver` 自迁移」一组失败，由 CH-08 收口；`git status --porcelain` 与 `git diff --stat main...HEAD` 只落在允许的目录（AC6）。
+- 完成条件：`python3 .test_scripts/wren-ch-verify.py --fixtures --case agy-path-remap` 退出码 0（AC9）；`python3 .test_scripts/wren-ch-verify.py --live` 退出码 0（AC4）；`--fixtures` 只剩「旧缓存 `schema_ver` 自迁移」一组失败，由 CH-08 收口；`git status --porcelain` 与 `git diff --stat main...HEAD` 只落在允许的目录（AC6）。
 - 超时：900 秒。
 
 ### CH-08 缓存 schema_ver 自迁移
@@ -180,12 +182,12 @@
 - 超时：900 秒。
 
 ### CH-09 测试守门与回归
-- 目标：`wren-test.sh` 增补 T191 起的守门用例；`.test_task/wren-test.md`、`docs/testing.md`、`INSTALL.md`、`docs/*.svg` 的用例数同步。
+- 目标：`wren-test.sh` 增补 T191 起的守门用例，含 agy 路径重映射的 5 类：坏路径重映射、`AGY_CONFIG_DIR` 重定向、原路径优先、非普通文件不回退、路径穿越拒绝；`.test_task/wren-test.md`、`docs/testing.md`、`INSTALL.md`、`docs/*.svg` 的用例数同步。
 - 完成条件：`WREN_TEST_RES_FILE=/tmp/wren-ch-test-res.md bash .test_scripts/wren-test.sh` 退出码 0 且 FAIL=0（AC5）；每条新增用例做一次突变测试，把核心条件改坏后必须变红，命令与输出贴进交付单。
 - 超时：900 秒。
 
 ### CH-10 README
-- 目标：`zoo-scripts/wren/README.md` 写清五宿主的 CH 口径、数据源优先级、`cr == 0` 语义，并注明 oc 没有本机真会话验证。
+- 目标：`zoo-scripts/wren/README.md` 写清五宿主的 CH 口径、数据源优先级、`cr == 0` 语义，并注明 oc 没有本机真会话验证。agy 侧数据源表补记 `transcript_path` 失配时的回退规则。
 - 完成条件（人工判断）：README 与代码逐字一致，由 flint 与 north 在 G2 判（AC7）。
 - 超时：600 秒。
 
@@ -207,5 +209,10 @@
 | 2026-12-06 | G1 | 退回（第 1 次） | 架构师 north：AC2 缺覆盖说明；对拍器排在 CH-08 造成依赖倒置；阶段二各卡缺完成条件；CH-04 把 qc 启发式写反 |
 | 2026-12-06 | 修订 | 完成 | 清单改为对拍器先建（CH-06）、阶段二串行并逐卡写完成条件、改正 CH-04；重新提交 G1 |
 | 2026-12-06 | G1 | 通过（第 2 次） | 架构师 north：复审五项全部满足。阶段一严格只读，未过 G1.5 不得派 CH-06 到 CH-10；CH-09 若同步根目录 `INSTALL.md` 的用例数，须在交付单明示属文档计数同步 |
+| 2026-12-06 | CH-02 交付门 | 通过 | flint 核验：提交 bb64894 只含诊断文件，无残留。静态查到字段名，但定不了 `input_tokens` 含不含缓存 |
+| 2026-12-06 | 真机抓取 | 完成 | 协调者用 `WREN_DEBUG_DUMP` 起探针 agy 抓到 23 份 payload（两次模型请求）：原生 `input_tokens` 不含缓存；但 `transcript_path` 指向不存在的 `~/.gemini/antigravity/`，真实文件在 `~/.gemini/antigravity-cli/`，wren-agy 在真机上一直走回退。探针加过一条 `trustedWorkspaces`，已还原。证据提交 2ec34e7 |
+| 2026-12-06 | 方案增补 #1 | 完成 | 架构师 north 新增 AC9（agy transcript 路径重映射与脱敏夹具），并入 CH-06、CH-07、CH-09、CH-10；另给 G1.5 三项技术建议。协调者已合入状态文件 |
+| 2026-12-06 | CH-03 交付门 | 通过 | flint 核验：提交 15dbbeb 只含诊断文件，无残留；独立复核数字逐项吻合（312 会话、6101 条、131 个会话末条为零 usage，其中 42 个本可显示 CH） |
+| 2026-12-06 | 派活 | 进行中 | CH-04 派给工作者 anvil |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
