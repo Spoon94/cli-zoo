@@ -44,6 +44,11 @@ see "Startup cost and shims" in `zoo-scripts/wren/README.md` for details). agy h
 (a leftover `false` makes the install a no-op); the user's existing sub-keys such as `padding` / `stack_with_default` are preserved. Uninstall removes only the
 `type` / `command` written by wren plus the default-equivalent `enabled:true`; `enabled:false` (turned off by the user) is preserved.
 
+`WREN_PYTHON` controls the interpreter used by the cc/qc/agy statusline commands: `off` writes the bare payload path (shebang),
+`auto` (default) bypasses a python3 pyenv shim by picking a real interpreter, and any other non-empty value is used as an absolute
+interpreter path (falling back to `auto` with a warning if unusable). `WREN_AGY_PYTHON`, when non-empty, overrides it for agy only.
+Uninstall recognizes both the fragment and the bare payload path. Test total: 206 cases (`Total: 206  Pass: 205  Fail: 0  Skip: 1` here).
+
 The oc side has a different shape (opencode has no statusline command protocol): the two payloads (`wren-oc.tsx` + `wren-oc.ts`) are copied into **`<same directory as the tui config>/plugins/`**,
 and one entry `./plugins/wren-oc.tsx` is added to the `plugin` array of `tui.json` / `tui.jsonc`. By default they land in `~/.config/opencode`;
 redirect with `OPENCODE_CONFIG_DIR` (the official redirect variable) or `OPENCODE_TUI_CONFIG` (points directly at the config file; the payload lands in the same directory).

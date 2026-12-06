@@ -710,7 +710,7 @@ def main():
         term_w = int(os.environ.get("COLUMNS") or 80)
     except ValueError:
         term_w = 80
-    # 窄档（≤55 列；移动端 herdr 会把 pane PTY 拖成 51 列）：CC 给 statusline 的
+    # 窄档（≤65 列；移动端 herdr 会把 pane PTY 拖成 51 列）：CC 给 statusline 的
     # 实绘宽 ≈ COLUMNS−5（左缩进 2 + 尾部留白/省略号），预算按实绘宽收，否则满宽
     # 输出被宿主钝刀切尾、先丢的总是行尾徽标与身份组。窄档行2 按用户裁定取舍：
     # R/CP 丢（低频里程数）、CH 两位小数原样、TTFT 换秒表图标 ⏱（计宽按 2 格

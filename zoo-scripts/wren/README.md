@@ -16,6 +16,9 @@
 | CH 数据源 | 最近一次**有效**请求；原生 `current_usage` 仅在 `native_prompt > 0` 时覆盖 transcript | 最近一次有效 assistant（跳过 prompt 0 / `aborted` / `error`） | 最近一次有效 assistant 的 `last*`（D4；不再用会话累计） |
 | 宽度来源 | `COLUMNS` 有则用、无则探测控制终端、兜底 80；窄档默认关（qoder 不给宽度通道，探针实锤）——`WREN_QC_NARROW=1` 显式开后同款窄档（图标短形、丢序同构） | `render(宽度)` 由宿主传入；同款窄档（图标短形 + 丢序同构） | `api.renderer.width`（且逐段自截，宿主 `truncate` 仅兜底）；无窄档（opencode v2 将出，裁定不做） |
 
+宽度分档：终端宽 ≥66 渲染宽档，≤65 渲染窄档（cc/pi/agy；qc 需 `WREN_QC_NARROW=1` 才开，oc 无窄档）。
+56–65 列进窄档后 CH 与 TTFT 常显（见主 README）。
+
 `ccstatusline` 用的是另一个口径 `read / (read + creation)`，只看缓存内部转换率、分母不含 input，
 属定义差异不是对错；wren 取「末次有效请求的 cache_read ÷ 总输入」，完整规则见下节。
 
@@ -36,6 +39,10 @@ CH 描述**最近一次有效请求**的缓存效率，不是会话累计：
 
 cc 与 agy 的原生 `current_usage` 只在 `native_prompt > 0` 时覆盖 transcript。
 
+**cc 累计去重**：`↑in` / `↓out` / `R` 仍是 transcript 累计，但同一 `message.id` 的重复行
+（流式重发、重试）只计一次——缓存里保留最近 64 条 id 的增量，按差值替换；无 `message.id`
+的条目照常累计（`schema_ver = 2`）。
+
 **显示规则（缓存未命中）**：有有效请求、且本会话出现过缓存活动（任一 cache_read / cache_creation > 0）时显示；
 此时若该次请求的 `cache_read == 0`，显示 `CH0.00%`；没有有效请求、或会话从未有缓存活动，则整段隐藏。
 **结果钳到 [0, 100]**，两位小数（半偶舍入）。
@@ -46,7 +53,9 @@ ctx% 的场景以 `ctx-` 开头（如 `ctx-qc-exact`、`ctx-agy-usage`），`--l
 
 ### 上下文占用（ctx%）口径
 
-cc、qc、agy 的 ctx% 是**最近一次有效请求的 prompt token 数 ÷ 窗口大小**，两位小数；
+cc、qc、agy 的 ctx% 是**最近一次有效请求的 prompt token 数 ÷ 窗口大小**，两位小数，
+**统一钳到 [0, 100]**（D10：宿主把窗口报小或缺失时，超过窗口也只显示 `100.00%/窗口`，
+与 Claude Code 宿主自身的 `used_percentage` 一致）；
 压缩后到下一次请求前用 `postTokens`；同一行里与 CH 取同一次请求。
 pi 与 oc 沿用各自宿主的口径（都含 output；pi 压缩后到下一次回复前显示 `?`）。
 
@@ -176,6 +185,9 @@ git 以**独立会话**（`start_new_session`）启动：超时与进程被 `SIG
 子进程会漏孤儿）。被打断时先清 git 进程树，再输出兜底两行并 `rc=0`，既不漏进程，
 也不以信号死亡（agy 不记一次失败）。Linux 侧另有 `PR_SET_PDEATHSIG`
 （`preexec_fn` 里 `prctl(1, SIGKILL)`）：wren 被 SIGKILL 时内核直接带走 git 本体。
+
+cc 与 qc 侧同样如此（OP-03 起）：`git status` 以独立会话启动，超时、`SIGTERM` / `SIGHUP` /
+`SIGINT` 都先 `killpg` 清掉整棵进程树再输出兜底两行，`rc=0`，不漏孤儿、不以信号死亡。
 
 **git 自带到期时间（所有 POSIX）**：`preexec_fn` 里、`exec` git 之前
 `alarm(int(软超时) + 1)`（1.5s 软超时 → 2s）。定时器跨 `exec` 保留，而被接管过的信号
@@ -327,7 +339,8 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 | `QODER_SETTINGS` | `$QODER_CONFIG_DIR/settings.json` | qc 侧要改的 settings 文件（显式设置时优先级最高） |
 | `AGY_CONFIG_DIR` | `$HOME/.gemini/antigravity-cli` | Antigravity CLI 配置目录（settings 在这里的 `settings.json`，**不是** `~/.gemini/settings.json`） |
 | `AGY_SETTINGS` | `$AGY_CONFIG_DIR/settings.json` | agy 侧要改的 settings 文件（显式设置时优先级最高）；payload 落点 = 它同目录的 `wren-agy.py` |
-| `WREN_AGY_PYTHON` | `auto` | agy 状态栏解释器：`off` = 裸脚本（走 shebang）；`auto` = 绕开 python3 shim；其它值时当作解释器绝对路径 |
+| `WREN_PYTHON` | `auto` | cc/qc/agy 状态栏解释器：`off` = 裸脚本（走 shebang）；`auto` = 绕开 python3 shim 挑真解释器；其它非空值当作解释器绝对路径（不可用则告警并按 `auto` 继续） |
+| `WREN_AGY_PYTHON` | （不设） | agy 专用覆盖：非空时优先于 `WREN_PYTHON`（取值语义同上）；设成 `off` 可让 agy 单独走裸路径 |
 | `WREN_AGY_HARD_LIMIT` | （不设，3.0s） | agy 硬墙钟覆盖（秒，钳在 `[0.2, 4.0]`），测试专用 |
 | `OPENCODE_CONFIG_DIR` | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode` | opencode 配置目录（opencode 官方同名重定向变量） |
 | `OPENCODE_TUI_CONFIG` | `$OPENCODE_CONFIG_DIR/tui.json`（存在 `tui.jsonc` 时优先接管） | oc 侧要改的 TUI 配置文件；payload 落点 = 它同目录的 `plugins/` |
@@ -357,6 +370,13 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
   宽度来源分宿主：pi 用 `render(width)`，
   CC 用 `COLUMNS` 有则用、无则 80 兜底（T42/T43/T45/T46）。整行出口再各做一次硬截断
   （pi 的 `truncateToWidth` / CC 侧等价实现），公式算偏也不会溢出。
+
+## 测试
+
+测试共 **206** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
+CH/ctx 的独立对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具）与
+`--live`（只读扫描本机真实会话）。用例清单见 `.test_task/wren-test.md`，入口汇总见
+`docs/testing.md` 与仓库根的 `AGENTS.md`。
 
 ## Dracula 主题（v5 起，五侧同款色板）
 

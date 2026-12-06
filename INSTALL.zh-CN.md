@@ -44,6 +44,10 @@ agy 侧：payload 拷到 `$AGY_CONFIG_DIR/wren-agy.py`（默认 `~/.gemini/antig
 （残留 `false` 会让安装形同没装）；用户原有的 `padding` / `stack_with_default` 等子键保留。卸载只摘 wren 写入的
 `type` / `command` 与等价缺省的 `enabled:true`，`enabled:false`（用户主动关）保留。
 
+`WREN_PYTHON` 控制 cc/qc/agy 的 statusline 解释器：`off` 写裸 payload 路径（走 shebang）；`auto`（默认）绕开 python3 pyenv shim、
+挑真解释器；其它非空值当作解释器绝对路径（不可用时告警并按 `auto` 继续）。`WREN_AGY_PYTHON` 非空时只覆盖 agy。
+卸载对片段与裸路径都认。测试总数：206 条（本机 `Total: 206  Pass: 205  Fail: 0  Skip: 1`）。
+
 oc 侧形态不同（opencode 没有 statusline 命令协议）：两个 payload（`wren-oc.tsx` + `wren-oc.ts`）拷到 **`<tui 配置同目录>/plugins/`**，
 并在 `tui.json` / `tui.jsonc` 的 `plugin` 数组里加一条 `./plugins/wren-oc.tsx`。默认落在 `~/.config/opencode`，
 可用 `OPENCODE_CONFIG_DIR`（官方重定向变量）或 `OPENCODE_TUI_CONFIG`（直接指定配置文件；payload 落点跟随它同目录）改道。
@@ -56,7 +60,7 @@ oc 侧形态不同（opencode 没有 statusline 命令协议）：两个 payload
 otter -h                                # otter 装好
 wren -h                                 # wren 本体装好
 bash .test_scripts/otter-test.sh        # expect: Total: 25  Pass: 25
-bash .test_scripts/wren-test.sh         # expect: Total: 190  Pass: 189  Fail: 0  Skip: 1（缺 node 时 23 条 SKIP，缺 opencode/tmux 时 T101 SKIP，无 <3.10 系统 python 时 T183 SKIP）
+bash .test_scripts/wren-test.sh         # expect: Total: 206  Pass: 205  Fail: 0  Skip: 1（缺 node 时 23 条 SKIP，缺 opencode/tmux 时 T101 SKIP，无 <3.10 系统 python 时 T183 SKIP）
 ```
 
 wren 装好后可再喂一份 statusline JSON 冒烟：

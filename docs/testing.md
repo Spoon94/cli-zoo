@@ -17,6 +17,12 @@ Total: 206  Pass: 205  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 
 任一 FAIL → 退出码 1，结果文件 `.test_res/<tool>-test-res.md` 会被覆盖写。
 
+## wren CH/ctx 对拍器
+
+`python3 .test_scripts/wren-ch-verify.py --fixtures` 离线跑五宿主 CH/ctx 夹具（当前 48 个场景，0 failed）；
+`--live` 只读扫描本机 cc/qc/agy/pi 真实会话（当前 24 行，0 failed）。用例清单在 `.test_task/wren-test.md`，
+新增用例的编号与计数同步位置见仓库根 `AGENTS.md`。
+
 ## wren 测试说明
 
 全程在 `mktemp -d` 沙箱里作业：`PREFIX` / `PI_EXT_DIR` / `CLAUDE_SETTINGS` / `QODER_CONFIG_DIR` / `QODER_SETTINGS` /
