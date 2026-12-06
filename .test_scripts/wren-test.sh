@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 201 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 202 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -6211,8 +6211,9 @@ for t201_h in cc qc agy; do
     fi
     t201_cache="$BOX/c201-$t201_h"; mkdir -p "$t201_cache"
     t201_cf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/"+sys.argv[2]+"-"+hashlib.sha1(sys.argv[3].encode()).hexdigest()[:16]+".json")' "$t201_cache" "$t201_h" "$t201_tr")"
-    printf '{"path":"%s","offset":%s,"schema_ver":1,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null,"turn_first_ts":null}' \
-        "$t201_tr" "$(wc -c <"$t201_tr" | tr -d ' ')" >"$t201_cf"
+    t201_ver=1; [[ "$t201_h" == "cc" ]] && t201_ver=2
+    printf '{"path":"%s","offset":%s,"schema_ver":%s,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null,"turn_first_ts":null,"seen_msgs":{}}' \
+        "$t201_tr" "$(wc -c <"$t201_tr" | tr -d ' ')" "$t201_ver" >"$t201_cf"
     t201_out="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$t201_tr" \
         | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$t201_cache" python3 "$REPO_ROOT/zoo-scripts/wren/wren-$t201_h.py" 2>/dev/null | tail -1)"
     if [[ "$t201_out" != *"$t201_want"* || "$t201_out" == *"CH10.00%"* ]]; then
@@ -6223,6 +6224,41 @@ if [[ $t201_ok -eq 1 ]]; then
     pass T201 "[cache-missing-field] cc/qc/agy recompute when only last_cache_w is absent (ver=1)"
 else
     fail T201 "$t201_note"
+fi
+
+
+# ============================================================
+# T202 [opt-cc-dedup]: cc 累计账本按 message.id 去重——重复行不放大、
+#       流式更新收敛终值、无 id 条目照常累加、旧 schema_ver 缓存重算。
+# ============================================================
+new_box
+cat >"$BOX/t202a.jsonl" <<'EOF2'
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":100,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":100,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":100,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+EOF2
+cat >"$BOX/t202b.jsonl" <<'EOF2'
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m2","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","model":"m","usage":{"input_tokens":1200,"output_tokens":10,"cache_read_input_tokens":1100,"cache_creation_input_tokens":0}}}
+EOF2
+cat >"$BOX/t202c.jsonl" <<'EOF2'
+{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}
+EOF2
+t202_a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t202a.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c202a" python3 "$CC_PAYLOAD" | tail -1)"
+t202_b="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t202b.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c202b" python3 "$CC_PAYLOAD" | tail -1)"
+t202_c="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t202c.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c202c" python3 "$CC_PAYLOAD" | tail -1)"
+# d) 旧 schema_ver=1 完整缓存（含 seen_msgs）→ 必须因版本不匹配重算
+printf '{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m3","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t202d.jsonl"
+mkdir -p "$BOX/c202d"
+t202_cf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/cc-"+hashlib.sha1(sys.argv[2].encode()).hexdigest()[:16]+".json")' "$BOX/c202d" "$BOX/t202d.jsonl")"
+printf '{"path":"%s","offset":%s,"schema_ver":1,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null,"seen_msgs":{}}' "$BOX/t202d.jsonl" "$(wc -c <"$BOX/t202d.jsonl" | tr -d ' ')" >"$t202_cf"
+t202_d="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t202d.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c202d" python3 "$CC_PAYLOAD" | tail -1)"
+if [[ "$t202_a" == *"↑1K ↓100 | R900"* && "$t202_b" == *"↑1K ↓10 | R1K CH47.83%"* \
+   && "$t202_c" == *"↑2K ↓20 | R2K"* && "$t202_d" == *"CH47.37%"* ]]; then
+    pass T202 "[opt-cc-dedup] duplicate id rows net 0; streaming converges to final; no-id rows accumulate; schema_ver=1 cache recomputed"
+else
+    fail T202 "a=[$t202_a] b=[$t202_b] c=[$t202_c] d=[$t202_d]"
 fi
 
 # ---------- 汇总 ----------

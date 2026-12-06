@@ -61,7 +61,7 @@ TTFT_BUDGET_S = "TTFT 99m59s"
 # 窄档身份组缩写（用户裁定：⏱ 升铁律后，模型名去 [1m] 后缀、思考等级缩写腾格子）
 _THINK_SHORT = {"xhigh": "xh", "high": "hi", "medium": "med", "low": "low", "max": "max"}
 
-SCHEMA_VER = 1   # 缓存格式版本：缺失/不匹配的旧缓存一律全量重算（D1/D2 字段）
+SCHEMA_VER = 2   # v2：累计账本按 message.id 去重（seen_msgs，见 accumulate）
 
 ZERO_STATE = {
     "input_t": 0, "output_t": 0, "cache_r": 0, "cache_w": 0,
@@ -70,6 +70,9 @@ ZERO_STATE = {
     "first_ts": None, "effort": "", "post_tokens": None,
     "ttft_ms": None,   # 最近一次真实 user → 首条 assistant 的落盘延迟（ms）
     "turn_user_ts": None,  # 轮窗口：真实 user 记录的时间戳（排除 tool_result）
+    # 有界滑动表：最近 64 个 message.id 的 (in, out, cr, cw) 账本；
+    # 同一 id 的重复/流式更新做差量替换（完全相同的重复行净增 0）。
+    "seen_msgs": {},
 }
 
 
@@ -315,10 +318,22 @@ def accumulate(st, d):
                 return 0
             return v if v > 0 else 0
 
-        st["input_t"] += tok("input_tokens")
-        st["output_t"] += tok("output_tokens")
-        st["cache_r"] += tok("cache_read_input_tokens")
-        st["cache_w"] += tok("cache_creation_input_tokens")
+        vals = [tok("input_tokens"), tok("output_tokens"),
+                tok("cache_read_input_tokens"), tok("cache_creation_input_tokens")]
+        mid = m.get("id")
+        seen = st.get("seen_msgs")
+        if isinstance(mid, str) and mid and isinstance(seen, dict):
+            prev = seen.pop(mid, None)
+            if prev is not None:
+                for k, i in (("input_t", 0), ("output_t", 1), ("cache_r", 2), ("cache_w", 3)):
+                    st[k] -= prev[i] if isinstance(prev, (list, tuple)) and len(prev) == 4 else 0
+            seen[mid] = list(vals)
+            while len(seen) > 64:
+                seen.pop(next(iter(seen)))
+        st["input_t"] += vals[0]
+        st["output_t"] += vals[1]
+        st["cache_r"] += vals[2]
+        st["cache_w"] += vals[3]
         # D1：只有有效请求才更新 last_*（累计账本不变，D6）。
         prompt = (tok("input_tokens") + tok("cache_read_input_tokens")
                   + tok("cache_creation_input_tokens"))
@@ -357,6 +372,7 @@ def scan_transcript(path):
     """按字节 offset 续读 transcript，聚合结果缓存到 $WREN_CACHE_DIR（默认 ~/.cache/wren）下的 <hash>.json。"""
     st = dict(ZERO_STATE)
     st["triggers"] = dict(ZERO_STATE["triggers"])
+    st["seen_msgs"] = dict(ZERO_STATE["seen_msgs"])   # 可变默认对象必须深拷贝
     try:
         size = os.path.getsize(path)
     except OSError:

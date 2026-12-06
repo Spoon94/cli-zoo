@@ -523,7 +523,7 @@ def fixtures():
             ctx_check=True, ctx_text="28.42%/1M"),
         case("cc-missing-field", "cc", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
-            stale_ver=1, stale_missing="last_cache_w"),
+            stale_ver=2, stale_missing="last_cache_w"),
         case("cc-ver-mismatch", "cc", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             stale_ver=999),
@@ -764,7 +764,7 @@ def write_stale_cache(host, transcript, cache, records, ver=None):
              "last_prompt_tokens": 1000, "last_cache_r": 100,
              "last_cache_w": 0, "first_ts": 1767225600.0, "effort": "",
              "post_tokens": None, "ttft_ms": None, "turn_user_ts": None,
-             "turn_first_ts": None}
+             "turn_first_ts": None, "seen_msgs": {}}
     if ver is not None:
         stale["schema_ver"] = ver
     with open(cache_path(cache, host, transcript), "w", encoding="utf-8") as fh:
