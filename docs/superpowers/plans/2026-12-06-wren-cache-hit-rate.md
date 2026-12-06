@@ -121,7 +121,7 @@
 | CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 AC9 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 完成 | fix/wren-cache-hit-rate | 0 2 |
-| CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 进行中 | fix/wren-cache-hit-rate | 0 |
+| CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 完成 | fix/wren-cache-hit-rate | 0 |
 
 依赖：CH-01 到 CH-04 互不依赖，都先于 CH-05。阶段二严格串行：CH-06 → CH-07 → CH-08 → CH-09 → CH-10，全部在 G1.5 通过后才开始。
 不派卡的两条：AC2 由协调者在 G1.5 把人的裁定写进「执行记录」；AC8 由人在 G3 验收。
@@ -246,6 +246,8 @@
 | 2026-12-06 | CH-09 交付门 | 退回（第 2 次） | flint 的突变测试：三个 payload 分别删掉 schema_ver 比较，对拍器的 cc、qc、agy 旧缓存场景全部仍通过，T197 也不变红。旧缓存夹具字段不全，都是被「字段不全」拒绝的，版本号比较本身没有任何用例守住 |
 | 2026-12-06 | 派活 | 完成 | 第 2 次退回卡派给工作者 anvil；交付提交 dd367a9 |
 | 2026-12-06 | CH-09 交付门 | 通过（第 2 次退回的处理） | 提交 dd367a9：隔离 worktree 重跑 197 / 196 / 0 / 1，对拍器离线 30 例 0 失败。flint 独立突变复核：三个 payload 分别删掉 schema_ver 比较，对应的 ver-mismatch 场景全部变红、退出 1。附一项欠账：旧缓存夹具改成字段齐全后，「状态字段齐全」这一闸不再有用例守着（删掉 all(k in old …) 三个 payload 都全绿），并入下一张动对拍器的卡 |
-| 2026-12-06 | 需求变更 | 进行中 | 人反馈「除了缓存命中率，上下文窗口的占用大小也不精确」。协调者取证中：逐宿主核对 ctx% 的数据源、宿主自身口径与 API 上报的末次请求量，结论写成方案修订，新增卡接在 CH-10 之后 |
+| 2026-12-06 | 派活 | 完成 | CH-10 派给工作者 anvil；交付提交 5b9fb8c |
+| 2026-12-06 | CH-10 交付门 | 通过 | 提交 5b9fb8c 只改 zoo-scripts/wren/README.md（+37/−10）。flint 逐句对代码：五宿主公式、有效请求的跳过条件、显示规则与钳制、半偶舍入（pi 与 oc 的 quantize2，cc 的 %.2f）、agy 的 transcript_path 回退顺序都与实现一致。顶层 README 与四张 SVG 只出现图标名与示例数值，不用同步。north 的复核并入终审 |
+| 2026-12-06 | 需求变更 | 取证完成，待复核 | 人反馈「除了缓存命中率，上下文窗口的占用大小也不精确」。取证写在 docs/superpowers/plans/2026-12-06-wren-cache-hit-rate-ctx.md：qc 的 used_percentage 是整数，却被格式化成两位小数（真实会话 3.00% 对精确值 2.62%）；agy 的原生百分比基于宿主自估量，与同一行的 CH 不同源（2.02% 对 1.41%）；cc、pi、oc 取精确值。拟裁定 D9 已送 north 复核，方案修订 2 待其意见后并入 |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
