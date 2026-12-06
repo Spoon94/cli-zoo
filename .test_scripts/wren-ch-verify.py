@@ -836,6 +836,17 @@ def newest(pattern, n=3):
     return fs[:n]
 
 
+def newest_stable(pattern, n=3, min_age_s=60):
+    """最近修改但已稳定（至少 min_age_s 秒没有写入）的会话文件。
+    活跃会话在读取和渲染之间会有新条目落盘，导致对拍器误报。"""
+    import time
+    fs = [f for f in glob.glob(os.path.expanduser(pattern)) if os.path.isfile(f)]
+    now = time.time()
+    fs = [f for f in fs if now - os.path.getmtime(f) >= min_age_s]
+    fs.sort(key=os.path.getmtime, reverse=True)
+    return fs[:n]
+
+
 def live_cc_qc_agy(host):
     if host == "cc":
         pat = "~/.claude/projects/*/*.jsonl"
@@ -844,7 +855,7 @@ def live_cc_qc_agy(host):
     else:
         pat = "~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl"
     rows = []
-    for path in newest(pat):
+    for path in newest_stable(pat):
         if host == "cc":
             recs = []
             events = []
@@ -952,7 +963,7 @@ def live_cc_qc_agy(host):
 
 def live_pi():
     rows = []
-    for path in newest("~/.pi/agent/sessions/*/*.jsonl"):
+    for path in newest_stable("~/.pi/agent/sessions/*/*.jsonl"):
         rows_raw = []
         for line in open(path, encoding="utf-8", errors="replace"):
             try:
