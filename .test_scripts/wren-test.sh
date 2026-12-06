@@ -6007,10 +6007,15 @@ mkdir -p "$BOX/c193c"
 t193_cf="$(agy_cache_file "$BOX/c193c" "$BOX/t193c.jsonl")"
 printf '{"path":"%s","offset":%s,"input_t":1,"cache_r":100,"last_prompt_tokens":1000,"last_cache_r":100}' "$BOX/t193c.jsonl" "$(wc -c <"$BOX/t193c.jsonl" | tr -d ' ')" >"$t193_cf"
 t193_c="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t193c.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c193c" python3 "$AGY_PAYLOAD" | tail -1)"
-if [[ "$t193_a" == *"CH47.37%"* && "$t193_b" == *"CH0.00%"* && "$t193_c" == *"CH47.37%"* ]]; then
-    pass T193 "agy last valid (skip zero prompt); cr=0 shows CH0.00%; stale cache without schema_ver recomputed"
+# 字段齐全 + schema_ver=999：必须因版本不匹配重算
+mkdir -p "$BOX/c193d"
+t193_df="$(agy_cache_file "$BOX/c193d" "$BOX/t193c.jsonl")"
+printf '{"path":"%s","offset":%s,"schema_ver":999,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null}' "$BOX/t193c.jsonl" "$(wc -c <"$BOX/t193c.jsonl" | tr -d ' ')" >"$t193_df"
+t193_d="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t193c.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c193d" python3 "$AGY_PAYLOAD" | tail -1)"
+if [[ "$t193_a" == *"CH47.37%"* && "$t193_b" == *"CH0.00%"* && "$t193_c" == *"CH47.37%"* && "$t193_d" == *"CH47.37%"* ]]; then
+    pass T193 "agy last valid; cr=0 shows CH0.00%; stale cache (no ver / ver=999) recomputed"
 else
-    fail T193 "a=[$t193_a] b=[$t193_b] c=[$t193_c]"
+    fail T193 "a=[$t193_a] b=[$t193_b] c=[$t193_c] d=[$t193_d]"
 fi
 
 # ============================================================
@@ -6104,10 +6109,18 @@ mkdir -p "$BOX/c197qc"
 t197_qcf="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/qc-"+hashlib.sha1(sys.argv[2].encode()).hexdigest()[:16]+".json")' "$BOX/c197qc" "$BOX/t197qc.jsonl")"
 printf '{"path":"%s","offset":%s,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null}' "$BOX/t197qc.jsonl" "$(wc -c <"$BOX/t197qc.jsonl" | tr -d ' ')" >"$t197_qcf"
 t197_qc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t197qc.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c197qc" python3 "$QC_PAYLOAD" | tail -1)"
-if [[ "$t197_cc" == *"CH47.37%"* && "$t197_qc" == *"CH90.00%"* ]]; then
-    pass T197 "cc/qc caches without schema_ver are not resumed (full rescan)"
+mkdir -p "$BOX/c197cc9" "$BOX/c197qc9"
+t197_ccf9="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/cc-"+hashlib.sha1(sys.argv[2].encode()).hexdigest()[:16]+".json")' "$BOX/c197cc9" "$BOX/t197cc.jsonl")"
+printf '{"path":"%s","offset":%s,"schema_ver":999,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null}' "$BOX/t197cc.jsonl" "$(wc -c <"$BOX/t197cc.jsonl" | tr -d ' ')" >"$t197_ccf9"
+t197_cc9="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t197cc.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c197cc9" python3 "$CC_PAYLOAD" | tail -1)"
+t197_qcf9="$(python3 -c 'import hashlib,sys;print(sys.argv[1]+"/qc-"+hashlib.sha1(sys.argv[2].encode()).hexdigest()[:16]+".json")' "$BOX/c197qc9" "$BOX/t197qc.jsonl")"
+printf '{"path":"%s","offset":%s,"schema_ver":999,"input_t":1,"output_t":0,"cache_r":100,"cache_w":0,"compactions":0,"triggers":{"auto":0,"manual":0,"unknown":0},"last_prompt_tokens":1000,"last_cache_r":100,"last_cache_w":0,"first_ts":null,"effort":"","post_tokens":null,"ttft_ms":null,"turn_user_ts":null}' "$BOX/t197qc.jsonl" "$(wc -c <"$BOX/t197qc.jsonl" | tr -d ' ')" >"$t197_qcf9"
+t197_qc9="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t197qc.jsonl" | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c197qc9" python3 "$QC_PAYLOAD" | tail -1)"
+if [[ "$t197_cc" == *"CH47.37%"* && "$t197_qc" == *"CH90.00%"* \
+   && "$t197_cc9" == *"CH47.37%"* && "$t197_qc9" == *"CH90.00%"* ]]; then
+    pass T197 "cc/qc caches missing schema_ver or with ver=999 are not resumed (full rescan)"
 else
-    fail T197 "cc=[$t197_cc] qc=[$t197_qc]"
+    fail T197 "cc=[$t197_cc] qc=[$t197_qc] cc9=[$t197_cc9] qc9=[$t197_qc9]"
 fi
 
 # ---------- 汇总 ----------

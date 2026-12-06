@@ -405,6 +405,12 @@ def fixtures():
         case("cc-old-cache", "cc", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             stale_cache=True),
+        case("cc-ver-mismatch", "cc", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            stale_ver=999),
+        case("cc-no-ver", "cc", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            stale_cache=True),
     ]
     # ---- qc
     cases += [
@@ -421,6 +427,12 @@ def fixtures():
         case("qc-old-cache", "qc", [
             {"input": 1000, "output": 10, "cr": 800, "cw": 0}],
             stale_cache=True),
+        case("qc-ver-mismatch", "qc", [
+            {"input": 1000, "output": 10, "cr": 800, "cw": 0}],
+            stale_ver=999),
+        case("qc-no-ver", "qc", [
+            {"input": 1000, "output": 10, "cr": 800, "cw": 0}],
+            stale_cache=True),
     ]
     # ---- agy
     cases += [
@@ -433,6 +445,12 @@ def fixtures():
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             native=True),
         case("agy-old-cache", "agy", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            stale_cache=True),
+        case("agy-ver-mismatch", "agy", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            stale_ver=999),
+        case("agy-no-ver", "agy", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             stale_cache=True),
         case("agy-path-remap", "agy", [], remap=True),
@@ -521,20 +539,28 @@ def run_case(c, workdir):
             payload["context_window"]["used_percentage"] = 1.0
         cache = os.path.join(workdir, "cache-" + host)
         os.makedirs(cache, exist_ok=True)
-        if c.get("stale_cache"):
+        if c.get("stale_ver") is not None:
+            write_stale_cache(host, transcript, cache, records, ver=c["stale_ver"])
+        elif c.get("stale_cache"):
             write_stale_cache(host, transcript, cache, records)
         stdout = run_py_host(host, payload, transcript, workdir)
         shown = displayed_ch(stdout)
     return verdict(c, shown, ref, has_ref)
 
 
-def write_stale_cache(host, transcript, cache, records):
-    last = records[-1] if records else {"input": 0, "output": 0, "cr": 0, "cw": 0}
+def write_stale_cache(host, transcript, cache, records, ver=None):
+    # 字段必须齐全（各宿主 ZERO_STATE 的并集），这样只有 schema_ver
+    # 缺失/不匹配这一条能拒绝缓存；否则测到的是「状态字段不全」。
     stale = {"path": transcript, "offset": os.path.getsize(transcript),
              "input_t": 1, "output_t": 0, "cache_r": 100, "cache_w": 0,
+             "compactions": 0,
+             "triggers": {"auto": 0, "manual": 0, "unknown": 0},
              "last_prompt_tokens": 1000, "last_cache_r": 100,
-             "first_ts": 1767225600.0, "ttft_ms": None,
-             "turn_user_ts": None, "compactions": 0, "effort": None}
+             "last_cache_w": 0, "first_ts": 1767225600.0, "effort": "",
+             "post_tokens": None, "ttft_ms": None, "turn_user_ts": None,
+             "turn_first_ts": None}
+    if ver is not None:
+        stale["schema_ver"] = ver
     with open(cache_path(cache, host, transcript), "w", encoding="utf-8") as fh:
         json.dump(stale, fh)
     return stale

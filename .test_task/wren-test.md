@@ -226,11 +226,11 @@
 | T190 | agy 安装 | R12 系统 bash 实跑：`/bin/bash "$WREN" install agy`，`LANG/LC_ALL=en_US.UTF-8`，PATH 首位放假 shim、其后好 python3 目录（照 T181） | rc0；stdout 完整包含 `python3 是 shim（<shim>）；状态栏改用 <候选>`（证明未被截断）；`statusLine.command` 是指向好目录解释器的片段；无 `/bin/bash` 时 SKIP（**bash 3.2 线上事故回归**） |
 | T191 | CH | cc 最近一次有效请求：sidechain / `<synthetic>` / api_error 条目排在末条；另一场景末条 `cache_read=0` | 前者 CH47.37%（末条无效条目被跳过）；后者显示 `CH0.00%`（D2） |
 | T192 | CH | qc `input_tokens < cache_read`（不再回退）；另一场景末条 `cr=0` | 前者分母仍用 input、钳到 `CH100.00%`；后者 `CH0.00%` |
-| T193 | CH | agy 末条 `input+cache_read==0`；另一场景末条 `cr=0`；另加无 `schema_ver` 旧缓存 | 前者跳过无效条目 CH47.37%；后者 `CH0.00%`；旧缓存被全量重算回 47.37% |
+| T193 | CH | agy 末条 `input+cache_read==0`；另一场景末条 `cr=0`；另加旧缓存：无 `schema_ver` 与 `schema_ver=999` 各一份 | 前者跳过无效条目 CH47.37%；后者 `CH0.00%`；两份旧缓存都被全量重算回 47.37% |
 | T194 | CH | pi 末条 `stopReason=aborted` 零 usage；另一场景末条 `cr=0` | 前者跳过 aborted 条目 CH47.37%；后者 `CH0.00%` |
 | T195 | CH | oc 累计 cr 与末次 cr 不同；另一场景末次 `cr=0` | 前者用末次请求 CH47.37%（非累计 33.33%）；后者 `CH0.00%` |
 | T196 | CH | agy `transcript_path` 五类：坏路径重映射 / `AGY_CONFIG_DIR` 重定向 / 原路径优先 / FIFO 非普通文件 / `..` 穿越 | 前两类 CH48.28%；原路径优先 CH47.37%；FIFO 与穿越均无 CH（**AC9**） |
-| T197 | CH | cc/qc 预置无 `schema_ver` 的完整旧缓存（offset=size，毒化 CH10.00%） | 两个宿主都不续用、全量重算：cc 47.37%、qc 90.00%（**CH-08 自迁移**） |
+| T197 | CH | cc/qc 预置字段齐全的旧缓存：无 `schema_ver` 与 `schema_ver=999` 各一份（offset=size，毒化 CH10.00%） | 两个宿主都不续用、全量重算：cc 47.37%、qc 90.00%（**CH-08 自迁移**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 
