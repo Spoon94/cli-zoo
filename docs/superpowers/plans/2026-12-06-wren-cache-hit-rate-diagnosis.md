@@ -347,3 +347,69 @@ python3 /tmp/pi_ch/analyze.py    # 按 provider/model/api 聚合 usage 形态与
 - 全部 12 组的 `totalTokens` 都等于 `input + output + cacheRead + cacheWrite`，没有例外；`reasoning` 是独立字段但不额外加到 total（它包含在 output 口径里）。这证明 `input` **不含** `cacheRead/cacheWrite`，与 wren-pi.ts 的公式一致。
 - 含 `reasoning` 字段的条目 5,269 条，不含的 832 条（多数是零 usage 的 abort 条目）；两种形态不影响 total 关系。
 - 因此 pi 侧不存在 cc/agy 那种「input 是否含缓存」的口径风险；需要修的只是 ② 的 last 覆盖（过滤零 usage / `stopReason=aborted` / `errorMessage`）与 `cacheRead=0` 的显示策略（后者是产品决策，不是数值错误）。
+
+## qc
+
+**结论先行**
+
+1. **本机全量 665 条 qoder usage 全部走「含缓存」分支，回退分支一次都没触发**：`inp >= cr` 665/665，`inp < cr` 0 条；用 `context_usage_ratio` 逐条验证的 658 条全部证明 `input_tokens` **包含缓存**（ratio × 1,000,000 == input_tokens，而不是 input+cr），其余 7 条没有 ratio 字段但也满足 `inp >= cr`。
+2. **误判数为 0**：任务定义的「口径不含缓存且命中率低于 50%」请求需要 `inp >= cr` 且真实语义为不含缓存；本机语料没有任何一条属于这种情况（ratio 全部指向含缓存）。启发式的风险仍在——若未来某个 provider/版本输出「不含缓存」的 usage 且 `inp >= cr`，会被当成含缓存，CH 从真值 `cr/(in+cr)` 被抬高到 `cr/in`；本机没有触发面。
+3. **原生路径确认是死代码**：qodercli 1.1.97 的 187.7 MB 二进制里 `current_usage` 出现 **0 次**；内嵌 payload 文档（offset ≈152,060,000）的 `context_window` 只有 `total_input_tokens`、`context_window_size`、`used_percentage`、`remaining_percentage`，没有 `current_usage`。
+
+命令与输出：
+
+```
+$ find ~/.qoder/projects -name '*.jsonl' | wc -l
+12
+$ python3 /tmp/qc_scan.py
+files 12 assistant usage entries 665 usable 665 cr>0 659 zero in+cr 0
+heuristic: inp>=cr -> includes-cache: 665   inp<cr -> fallback: 0
+ratio-verified: 658  includes: 658  excludes: 0  unknown: 0
+MISJUDGED (heuristic says includes but ratio says input excludes): 0
+reverse (heuristic says excludes but ratio says includes): 0
+examples:
+  ('9980ebb8-ba2', 25394, 20416, 0, 0.025394, 1000000, 'includes', True)
+  ('cba6d76b-729', 25633, 23488, 0, 0.025633, 1000000, 'includes', True)
+```
+
+验证口径：`context_usage_ratio` 已知等于 `input_tokens / 窗口`。样例 `in=25633, cr=23488, ratio=0.025633`：`0.025633×1e6 = 25633`（含缓存），不是 `25633+23488=49121`（不含缓存）。全量 658 条同向，0 条反向。
+
+**误判样例（条件构造，非本机数据）**：若某条 usage 为 `input=1000, cache_read=800, cache_creation=0` 且真实语义是不含缓存（真值 CH = 800/1800 = 44.44%，命中率 <50%），`inp >= cr` 会判成含缓存，显示 `CH80.00%`。本机 0 条此类记录。
+
+qodercli 原生路径取证：
+
+```
+$ Q=/usr/local/Caskroom/qodercli/1.1.97/qodercli
+$ grep -abo 'current_usage' "$Q" | wc -l
+0
+$ dd if="$Q" bs=1 skip=152060000 count=1600 | strings -n 4     # 内嵌 payload 文档
+     "context_window": {
+       "total_input_tokens": number,   // Input tokens of the most recent request, i.e. how much context is currently in use (NOT a session total)
+       "context_window_size": number,
+       "used_percentage": number | null,
+       "remaining_percentage": number | null
+     },
+```
+
+因此 `wren-qc.py` 的原生 `current_usage` 分支在 1.1.97 上不可达；它把 `input+read+write` 当分母且优先于 transcript 的反向公式（证据文件 §4.1）目前只是死代码风险，不是现网偏差。
+
+## oc
+
+**结论先行**
+
+1. **`session.tokens` 是会话累计，不是末条 assistant**：研究文档明确写 `api.state.session.get(id).tokens`（会话聚合）；真机录屏样本 `↑390K ↓12K | R5.5M CH93.41%` 里的 `R5.5M` 只可能是会话累计（单条请求的 cache read 不会到 5.5M）。
+2. **wren-oc 的 CH 直接拿会话累计算**：适配层把 `session.tokens.input / output / cache.read / cache.write` 原样传给排版核心；核心用 `cacheRead/(input+cacheRead+cacheWrite)` 计算。这与 cc/qc/pi/agy 的「末次请求」口径不一致，也与仓库 README 的 oc 行「末条 assistant」矛盾。
+3. 影响：oc 显示的是**会话累计命中率**；会话越长、历史缓存越多，它与「当前请求命中率」的差可能越大（与另外四宿主不可直接横向比较）。本机没有 opencode 真实会话数据，无法给出数值对照，只能以代码与实录样本定性。
+
+取数位置：
+
+| 文件:行 | 内容 |
+|---|---|
+| `zoo-scripts/wren/wren-oc.tsx:238-241` | `inputTokens: session?.tokens?.input ?? 0`；`outputTokens: session?.tokens?.output ?? 0`；`cacheRead: session?.tokens?.cache?.read ?? 0`；`cacheWrite: session?.tokens?.cache?.write ?? 0` |
+| `zoo-scripts/wren/wren-oc.tsx:254` | `return buildLines(snapshot());`（把上述累计值送进纯函数） |
+| `zoo-scripts/wren/wren-oc.ts:299-304` | `const inTok = _n(i.inputTokens), outTok = _n(i.outputTokens), rcTok = _n(i.cacheRead); … rcTok / (inTok + rcTok + _n(i.cacheWrite))` → `CHxx.xx%` |
+| `.ai_task/wren/wren-opencode-research.md:50-51` | 数据源表：`↑in ↓out` = `session.get(id).tokens`（会话聚合）；`R / CH` = 同 `tokens.cache.read/write` |
+| `.ai_task/wren/wren-opencode-research.md:61` | 真实库字段：`tokens:{total,input,output,reasoning,cache:{read,write}}` |
+| `.ai_task/wren/wren-opencode-research.md:134` | 真机渲染样本：`↑390K ↓12K | R5.5M CH93.41%` |
+
+结论：oc 的 CH 口径是**会话累计**，与其余四宿主的末次请求口径不同；修复方向要么改取末条有效 assistant（与四宿主统一），要么在 README/UI 明确标注 oc 是累计口径。本机无 opencode 会话，端到端数值对拍留待有数据时补。
