@@ -16,6 +16,10 @@
 | CH 数据源 | 最近一次**有效**请求；原生 `current_usage` 仅在 `native_prompt > 0` 时覆盖 transcript | 最近一次有效 assistant（跳过 prompt 0 / `aborted` / `error`） | 最近一次有效 assistant 的 `last*`（D4；不再用会话累计） |
 | 宽度来源 | `COLUMNS` 有则用、无则探测控制终端、兜底 80；窄档默认关（qoder 不给宽度通道，探针实锤）——`WREN_QC_NARROW=1` 显式开后同款窄档（图标短形、丢序同构） | `render(宽度)` 由宿主传入；同款窄档（图标短形 + 丢序同构） | `api.renderer.width`（且逐段自截，宿主 `truncate` 仅兜底）；无窄档（opencode v2 将出，裁定不做） |
 
+**扫描预算**：读 transcript 的 cc / qc / agy 都有单帧扫描预算——cc 与 qc 默认 0.3s，agy 默认 1.0s。
+到点即停，把已读到的完整行 offset 落盘，下一帧从断点续扫；冷扫大 transcript 会分多帧收敛，
+收敛之前累计值与 `last_*` 是断点处的值（裁定接受）。pi / oc 是进程内插件，没有 transcript 冷扫路径。
+
 宽度分档：终端宽 ≥66 渲染宽档，≤65 渲染窄档（cc/pi/agy；qc 需 `WREN_QC_NARROW=1` 才开，oc 无窄档）。
 56–65 列进窄档后 CH 与 TTFT 常显（见主 README）。
 
@@ -118,6 +122,7 @@ transcript 是 JSONL，只有 5 种记录：`USER_INPUT`（source=`USER_EXPLICIT
 - **读取纪律**：缓存键 `agy-<sha1(path)[:16]>.json`，按字节 offset 增量读，与 cc/qc 共用 `$WREN_CACHE_DIR` 也不串味。
   只接受普通文件，目录 / 设备 / FIFO / socket 按空 transcript 处理（`/dev/zero` 不会挂死、FIFO 不会阻塞）。
   单行超过 **8 MiB** 整行跳过、后续行照常聚合；跳过上限 64 MiB，超过则本次停止、offset 不前进。
+  同一机制也适用于 `wren-cc.py` 与 `wren-qc.py`（D11 起三宿主一致）。
 
 宽度链（真机三通道实测）：
 
@@ -157,7 +162,7 @@ pyenv shim 那 0.7–1.0s 也计入。进程创建时刻从内核读：
 | `HARD_LIMIT_S` | 3.0s | 自进程创建起算的硬墙钟；宿主约 5.0s SIGKILL，留 ~2s 余量 |
 | `STDIN_TIMEOUT_S` | 1.0s | stdin 软上限（实际取 `min(1.0, 剩余)`；预算耗尽时不进 select） |
 | `GIT_TIMEOUT_S` | 1.5s | 单次 `git status` 软上限（cc/qc 用 3s；agy 的硬杀不允许） |
-| `SCAN_BUDGET_S` | 1.0s | transcript 增量扫描软上限；超时 break，offset 只记到完整行尾，下次续读收敛 |
+| `SCAN_BUDGET_S` | agy 1.0s（cc/qc 0.3s） | transcript 增量扫描软上限；到点 break，offset 只记到完整行尾，下次续读收敛 |
 | `REAP_TIMEOUT_S` | 1.0s | 杀 git 整棵树后的回收等待上限（取 `min(1.0, max(0.05, 剩余))`） |
 | git 子进程 `alarm` | `int(软超时) + 1`，实际 ≤2s | `_git_child_setup()` 在 exec 前设；父进程被 SIGKILL 后 git 到点自灭（所有 POSIX；Linux 另有 `PR_SET_PDEATHSIG` 更快） |
 
@@ -171,7 +176,8 @@ pyenv shim 那 0.7–1.0s 也计入。进程创建时刻从内核读：
 信号再输出，`os._exit(0)` 不走解释器收尾——避免 pend 的 SIGALRM 再触发一次兜底。
 
 `WREN_AGY_HARD_LIMIT`（秒）可覆盖硬墙钟并钳在 `[0.2, 4.0]`，非法值回落 3.0；
-`WREN_AGY_SCAN_BUDGET`（秒）可覆盖扫描预算并钳在 `[0.01, 5.0]`，非法值回落 1.0（都属测试专用）。
+`WREN_AGY_SCAN_BUDGET` / `WREN_CC_SCAN_BUDGET` / `WREN_QC_SCAN_BUDGET`（秒）分别覆盖 agy / cc / qc
+的扫描预算并钳在 `[0.01, 5.0]`，非法值分别回落 1.0 / 0.3 / 0.3（都属测试专用）。
 实测最坏路径（管道不关 + git 挂起）约 2.6s；慢启动（shim 2.6s + stdin 不关）在 ≈3.0s 由看门狗收口，
 不会再被宿主 SIGKILL。
 
@@ -342,6 +348,9 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 | `WREN_PYTHON` | `auto` | cc/qc/agy 状态栏解释器：`off` = 裸脚本（走 shebang）；`auto` = 绕开 python3 shim 挑真解释器；其它非空值当作解释器绝对路径（不可用则告警并按 `auto` 继续） |
 | `WREN_AGY_PYTHON` | （不设） | agy 专用覆盖：非空时优先于 `WREN_PYTHON`（取值语义同上）；设成 `off` 可让 agy 单独走裸路径 |
 | `WREN_AGY_HARD_LIMIT` | （不设，3.0s） | agy 硬墙钟覆盖（秒，钳在 `[0.2, 4.0]`），测试专用 |
+| `WREN_AGY_SCAN_BUDGET` | （不设，1.0s） | agy 单帧扫描预算覆盖（秒，钳在 `[0.01, 5.0]`，非法回落 1.0），测试专用 |
+| `WREN_CC_SCAN_BUDGET` | （不设，0.3s） | cc 单帧扫描预算覆盖（秒，钳在 `[0.01, 5.0]`，非法回落 0.3），测试专用 |
+| `WREN_QC_SCAN_BUDGET` | （不设，0.3s） | qc 单帧扫描预算覆盖（秒，钳在 `[0.01, 5.0]`，非法回落 0.3），测试专用 |
 | `OPENCODE_CONFIG_DIR` | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode` | opencode 配置目录（opencode 官方同名重定向变量） |
 | `OPENCODE_TUI_CONFIG` | `$OPENCODE_CONFIG_DIR/tui.json`（存在 `tui.jsonc` 时优先接管） | oc 侧要改的 TUI 配置文件；payload 落点 = 它同目录的 `plugins/` |
 

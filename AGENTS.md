@@ -54,7 +54,14 @@ bash .test_scripts/wren-test.sh                       # 207 cases; expect Total:
 bash .test_scripts/otter-test.sh                      # 25 cases
 python3 .test_scripts/wren-ch-verify.py --fixtures    # independent CH/ctx reference (currently 48 scenarios)
 python3 .test_scripts/wren-ch-verify.py --live        # read-only scan of real local sessions (24 rows)
+python3 .test_scripts/wren-perf-bench.py              # performance/resource bench (exit 0 = all criteria met)
 ```
+
+The perf bench writes 50 MiB synthetic transcripts (100 MiB for the resume group) and measures cold,
+hot and +1 MiB incremental scans for cc/qc/agy, looping agy until its cache offset reaches EOF. It
+checks hot/incremental CPU <= 20% of cold, peak RSS <= 40 MiB, exactly two lines with rc=0, no
+orphan zombies, and re-runs the git-tree cleanup check on timeout and TERM/HUP/INT. It also verifies
+that cc/qc checkpoint under a 1s host cancel and that a 50 MiB single line is skipped whole.
 
 - Case catalog: `.test_task/wren-test.md`.
 - **When adding a case**: take the next number (`T207` onwards), append a row to the catalog, and sync
@@ -65,12 +72,19 @@ python3 .test_scripts/wren-ch-verify.py --live        # read-only scan of real l
 
 ## Performance and resource constraints
 
-- wren must never take down a host frame: two-line output, `rc=0`, empty stderr.
+- wren must never take down a host frame: two-line output, `rc=0`, empty stderr. This includes a
+  host signal interrupting the process (SIGTERM/SIGHUP/SIGINT): the handler emits the two-line
+  fallback before exiting.
 - agy's statusline runner SIGKILLs after ~5.0s from **process creation**; wren's own hard wall clock
   is 3.0s from process creation (pyenv shim time included), enforced with `setitimer` + `killpg`.
 - Transcripts are read incrementally, line by line from the cached byte offset, so memory does not
-  grow with transcript size. Only `wren-agy.py` additionally guards the line size (skip any single
-  line over 8 MiB, stop after 64 MiB of skipped data); `wren-cc.py` and `wren-qc.py` have no such cap.
+  grow with transcript size. All three transcript-reading payloads (`wren-cc.py`, `wren-qc.py`,
+  `wren-agy.py`) skip any single line over 8 MiB and stop the current scan after 64 MiB of skipped
+  data (the offset does not advance past an over-limit line).
+- **Scan budget**: cc, qc and agy stop a frame when their scan budget expires (default 0.3s for
+  cc/qc, 1.0s for agy), persist the offset already read, and resume from it on the next frame. A
+  large cold transcript therefore converges over several frames; until it does, cumulative counters
+  and `last_*` reflect the breakpoint, not the file tail.
 - git runs in its own session; reap the whole process tree with `killpg` on timeout and on
   `SIGTERM`/`SIGHUP`/`SIGINT`, and give the child its own expiry (`alarm`) so a SIGKILLed parent
   leaves no orphan.

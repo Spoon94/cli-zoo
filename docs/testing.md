@@ -23,6 +23,13 @@ Total: 207  Pass: 206  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 `--live` 只读扫描本机 cc/qc/agy/pi 真实会话（当前 24 行，0 failed）。用例清单在 `.test_task/wren-test.md`，
 新增用例的编号与计数同步位置见仓库根 `AGENTS.md`。
 
+## wren 性能基准
+
+`python3 .test_scripts/wren-perf-bench.py`（exit 0 = 全部判据满足）生成 50 MiB 合成 transcript，
+对 cc/qc/agy 测冷扫、热扫与追加 1 MiB 的增量扫；agy 按 1 秒预算循环到 `offset == file_size`，
+另跑 2 秒预算对照。判据：热扫/增量 CPU ≤ 冷扫 20%、每次运行峰值内存 ≤ 40 MiB、恰好两行 rc=0、
+无孤儿僵尸；另含 cc/qc 100 MiB 断点续扫（1 秒外部取消）与 50 MiB 巨行跳过两组。
+
 ## wren 测试说明
 
 全程在 `mktemp -d` 沙箱里作业：`PREFIX` / `PI_EXT_DIR` / `CLAUDE_SETTINGS` / `QODER_CONFIG_DIR` / `QODER_SETTINGS` /
