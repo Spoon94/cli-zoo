@@ -234,14 +234,19 @@ def displayed_ch(stdout):
 CTX_RE = re.compile(r"(?<!CH)(?<![0-9.])([0-9]+(?:\.[0-9]+)?)%(?:/[^ |]+)?")
 
 
-def displayed_ctx(stdout):
-    """行2 的 ctx% 数值（宽档文本，如 2.62%/1M 或无窗口的 22.00%）。"""
-    line = line2_of(stdout)
+def ctx_token(line):
+    """行2 的 ctx 记号原文（数值 + 可选 /窗口），如 2.62%/1M 或 22.00%。"""
     for m in CTX_RE.finditer(line):
         if m.start() >= 2 and line[m.start() - 2:m.start()] == "CH":
             continue
-        return float(m.group(1))
+        return m.group(0)
     return None
+
+
+def displayed_ctx(stdout):
+    """行2 的 ctx% 数值（宽档文本，如 2.62%/1M 或无窗口的 22.00%）。"""
+    tok = ctx_token(line2_of(stdout))
+    return float(CTX_RE.match(tok).group(1)) if tok else None
 
 
 def _pos(v):
@@ -282,6 +287,8 @@ def ref_ctx(host, records, native, post_tokens):
     window = _pos(native.get("context_window_size"))
     if host == "cc":
         prompt = prompt3 or _pos(post_tokens) or last_prompt("cc", records)
+        if not prompt:
+            return None, False          # cc 不读 used_percentage：无 token 即隐藏
         fallback = False
     elif host == "qc":
         prompt = (_pos(native.get("total_input_tokens")) or _pos(post_tokens)
@@ -289,6 +296,9 @@ def ref_ctx(host, records, native, post_tokens):
         fallback = False
         if not prompt and pct is not None:
             return clamp(q2(pct)), True
+        if window <= 0:
+            # wren-qc.py 495：无窗口时按模型名猜（[1m] → 1M，否则 200K）
+            window = 1_000_000 if "[1m]" in str(native.get("model_name", "m")) else 200_000
     else:  # agy
         prompt = prompt3 or last_prompt("agy", records)
         fallback = False
@@ -306,8 +316,8 @@ def ref_ctx_text(value, fallback, pct, window):
         return ""
     if _pos(window) <= 0:
         return "%.2f%%" % value
-    if fallback and isinstance(pct, (int, float)) and float(pct).is_integer():
-        return "%d%%/%s" % (int(pct), fmt_win(window))
+    if fallback and isinstance(pct, int) and not isinstance(pct, bool):
+        return "%d%%/%s" % (pct, fmt_win(window))
     return "%.2f%%/%s" % (value, fmt_win(window))
 
 
@@ -380,7 +390,7 @@ mod.default(pi);
 const branch = JSON.parse(readFileSync(process.env.BRANCH_FILE, "utf8"));
 const ctx = { sessionManager: { getBranch: () => branch },
   model: { name: "m", contextWindow: 1000000 }, thinkingLevel: "high",
-  getContextUsage: () => JSON.parse(process.env.CTX_USAGE || "null"), ui };
+  getContextUsage: () => (process.env.CTX_USAGE ? JSON.parse(process.env.CTX_USAGE) : { tokens: 1000, contextWindow: 1000000, percent: 0.5 }), ui };
 await handlers.find((h) => h[0] === "session_start")[1]({}, ctx);
 const theme = { fg: (_c, s) => s, getColorMode: () => "none" };
 const footer = footerFactory({ requestRender: () => {} }, theme,
@@ -598,7 +608,7 @@ def fixtures():
                          "context_window_size": 1048576},
              ctx_check=True, ctx_text="2.02%/1.0M"),
         case("ctx-agy-no-win", "agy", [],
-             native_ctx={"used_percentage": 22},
+             native_ctx={"used_percentage": 22}, no_default_window=True,
              ctx_check=True, ctx_text="22.00%"),
         case("agy-missing-field", "agy", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
@@ -708,7 +718,7 @@ def run_case(c, workdir):
         transcript = os.path.join(workdir, "transcript-%s.jsonl" % host)
         write_lines(transcript, {"cc": build_cc, "qc": build_qc,
                                  "agy": build_agy}[host](records))
-        cw = {"context_window_size": 1000000}
+        cw = {} if c.get("no_default_window") else {"context_window_size": 1000000}
         cw.update(native)
         payload = {"cwd": "/tmp", "model": {"display_name": "m"},
                    "transcript_path": transcript,
@@ -805,13 +815,9 @@ def verdict(c, shown, ref, has_ref, ctx_shown=None, ctx_ref=None,
         else:
             ctx_ok = ctx_shown is not None and abs(ctx_shown - ctx_ref) <= TOL + 1e-9
         if ctx_ok and ctx_text:
-            if ctx_text in ctx_line:
-                pass
-            elif c.get("ctx_text_soft"):
-                # 未修的 qc 会把整数 used_percentage 补成 23.00%；文本钉在 CH-12
-                # 修复后由 CH-13 转硬。数值参考不放宽。
-                note = (note + " ctx-text-soft:want %r" % ctx_text).strip()
-            else:
+            # 整段相等：从行2 取出 ctx 这一个记号（数值 + 可选斜杠窗口），
+            # 必须与期望文本完全相同（能分辨 22.00% 与 22.00%/1M）。
+            if ctx_token(ctx_line) != ctx_text:
                 ctx_ok = False
         if not ctx_ok:
             ok = False
@@ -841,12 +847,17 @@ def live_cc_qc_agy(host):
     for path in newest(pat):
         if host == "cc":
             recs = []
+            events = []
             for line in open(path, encoding="utf-8", errors="replace"):
-                if '"assistant"' not in line:
+                if '"assistant"' not in line and "compact_boundary" not in line:
                     continue
                 try:
                     d = json.loads(line)
                 except Exception:
+                    continue
+                if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+                    post = (d.get("compactMetadata") or {}).get("postTokens")
+                    events.append(("c", post if isinstance(post, int) else 0))
                     continue
                 m = d.get("message")
                 if d.get("type") != "assistant" or not isinstance(m, dict):
@@ -865,12 +876,18 @@ def live_cc_qc_agy(host):
                                           or text == "No response requested.",
                              "api_error": d.get("isApiErrorMessage") is True,
                              "unmetered": d.get("isUnmetered") is True})
+                events.append(("a", 0))
         elif host == "qc":
             recs = []
+            events = []
             for line in open(path, encoding="utf-8", errors="replace"):
                 try:
                     d = json.loads(line)
                 except Exception:
+                    continue
+                if d.get("type") == "system" and d.get("subtype") == "compact_boundary":
+                    post = (d.get("compactMetadata") or {}).get("postTokens")
+                    events.append(("c", post if isinstance(post, int) else 0))
                     continue
                 m = d.get("message") or {}
                 if m.get("role") != "assistant":
@@ -880,6 +897,7 @@ def live_cc_qc_agy(host):
                              "output": u.get("output_tokens") or 0,
                              "cr": u.get("cache_read_input_tokens") or 0,
                              "cw": u.get("cache_creation_input_tokens") or 0})
+                events.append(("a", 0))
         else:
             recs = []
             for line in open(path, encoding="utf-8", errors="replace"):
@@ -902,7 +920,10 @@ def live_cc_qc_agy(host):
         row = verdict({"name": os.path.basename(path)[:48], "host": host},
                       shown, ref, has_ref)
         if host in ("cc", "qc", "agy"):
-            ctx_ref_v, _fb = ref_ctx(host, recs, {"context_window_size": 1000000}, None)
+            post_tokens = None
+            if host in ("cc", "qc") and events and events[-1][0] == "c":
+                post_tokens = events[-1][1]   # 压缩后还没有新请求：用 postTokens
+            ctx_ref_v, _fb = ref_ctx(host, recs, {"context_window_size": 1000000}, post_tokens)
             payload_ctx = {"cwd": "/tmp", "model": {"display_name": "m"},
                            "transcript_path": path,
                            "context_window": {"context_window_size": 1000000}}
