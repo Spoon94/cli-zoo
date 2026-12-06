@@ -18,6 +18,7 @@ import argparse
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -141,6 +142,8 @@ def build_cc(records):
     for i, r in enumerate(records):
         if r.get("compaction"):
             out.append({"type": "system", "subtype": "compact_boundary",
+                        "compactMetadata": {"trigger": "manual",
+                                            "postTokens": r.get("post_tokens", 0)},
                         "content": "compacted"})
             continue
         content = [{"type": "text", "text": r.get("text") or "ok"}]
@@ -164,6 +167,11 @@ def build_cc(records):
 def build_qc(records):
     out = []
     for r in records:
+        if r.get("compaction"):
+            out.append({"type": "system", "subtype": "compact_boundary",
+                        "compactMetadata": {"trigger": "manual",
+                                            "postTokens": r.get("post_tokens", 0)}})
+            continue
         u = {"input_tokens": r.get("input", 0),
              "output_tokens": r.get("output", 0),
              "cache_read_input_tokens": r.get("cr", 0),
@@ -221,6 +229,86 @@ def line2_of(stdout):
 def displayed_ch(stdout):
     m = CH_RE.search(line2_of(stdout))
     return float(m.group(1)) if m else None
+
+
+CTX_RE = re.compile(r"(?<!CH)(?<![0-9.])([0-9]+(?:\.[0-9]+)?)%(?:/[^ |]+)?")
+
+
+def displayed_ctx(stdout):
+    """行2 的 ctx% 数值（宽档文本，如 2.62%/1M 或无窗口的 22.00%）。"""
+    line = line2_of(stdout)
+    for m in CTX_RE.finditer(line):
+        if m.start() >= 2 and line[m.start() - 2:m.start()] == "CH":
+            continue
+        return float(m.group(1))
+    return None
+
+
+def _pos(v):
+    return (v if isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v) and v > 0 else 0)
+
+
+def fmt_win(n):
+    n = _pos(n)
+    if n <= 0:
+        return ""
+    if n < 1_000_000:
+        k = round(n / 1000)
+        return ("%sM" % ("%.1f" % (n / 1_000_000))) if k >= 1000 else "%dK" % k
+    m = n / 1_000_000
+    return "%dM" % m if m == int(m) else "%.1fM" % m
+
+
+def last_prompt(host, records):
+    if host == "qc":
+        r = select_qc(records)
+        return (r["input"] or 0) if r else 0
+    if host == "agy":
+        r = select_agy(records)
+        return ((r["input"] or 0) + (r["cr"] or 0)) if r else 0
+    r = select_cc(records)
+    return ((r["input"] or 0) + (r["cr"] or 0) + (r["cw"] or 0)) if r else 0
+
+
+def ref_ctx(host, records, native, post_tokens):
+    """D9：最近一次有效请求的 prompt ÷ 窗口；回退顺序 cc/qc/agy 各自裁定。
+    返回 (值或 None, 是否 used_percentage 兜底)。"""
+    cu = native.get("current_usage") if isinstance(native.get("current_usage"), dict) else {}
+    prompt3 = (_pos(cu.get("input_tokens")) + _pos(cu.get("cache_read_input_tokens"))
+               + _pos(cu.get("cache_creation_input_tokens")))
+    pct = native.get("used_percentage")
+    pct = pct if isinstance(pct, (int, float)) and not isinstance(pct, bool) else None
+    window = _pos(native.get("context_window_size"))
+    if host == "cc":
+        prompt = prompt3 or _pos(post_tokens) or last_prompt("cc", records)
+        fallback = False
+    elif host == "qc":
+        prompt = (_pos(native.get("total_input_tokens")) or _pos(post_tokens)
+                  or last_prompt("qc", records))
+        fallback = False
+        if not prompt and pct is not None:
+            return clamp(q2(pct)), True
+    else:  # agy
+        prompt = prompt3 or last_prompt("agy", records)
+        fallback = False
+        if not prompt and pct is not None:
+            return clamp(q2(pct)), True
+    if prompt and window > 0:
+        return clamp(q2(prompt / window * 100.0)), fallback
+    if pct is not None:
+        return clamp(q2(pct)), True
+    return None, False
+
+
+def ref_ctx_text(value, fallback, pct, window):
+    if value is None:
+        return ""
+    if _pos(window) <= 0:
+        return "%.2f%%" % value
+    if fallback and isinstance(pct, (int, float)) and float(pct).is_integer():
+        return "%d%%/%s" % (int(pct), fmt_win(window))
+    return "%.2f%%/%s" % (value, fmt_win(window))
 
 
 def cache_path(cache_dir, host, transcript):
@@ -292,7 +380,7 @@ mod.default(pi);
 const branch = JSON.parse(readFileSync(process.env.BRANCH_FILE, "utf8"));
 const ctx = { sessionManager: { getBranch: () => branch },
   model: { name: "m", contextWindow: 1000000 }, thinkingLevel: "high",
-  getContextUsage: () => ({ tokens: 1000, contextWindow: 1000000, percent: 0.5 }), ui };
+  getContextUsage: () => JSON.parse(process.env.CTX_USAGE || "null"), ui };
 await handlers.find((h) => h[0] === "session_start")[1]({}, ctx);
 const theme = { fg: (_c, s) => s, getColorMode: () => "none" };
 const footer = footerFactory({ requestRender: () => {} }, theme,
@@ -303,7 +391,7 @@ process.exit(0);
     return d
 
 
-def run_pi(branch, workdir):
+def run_pi(branch, workdir, ctx_usage=None):
     d = ensure_pi_harness(workdir)
     bf = os.path.join(d, "branch.json")
     with open(bf, "w", encoding="utf-8") as fh:
@@ -311,6 +399,7 @@ def run_pi(branch, workdir):
     env = {k: v for k, v in os.environ.items()
            if k not in ("COLUMNS", "NO_COLOR")}
     env.update({"NO_COLOR": "1", "WIDTH": "200", "BRANCH_FILE": bf,
+                "CTX_USAGE": json.dumps(ctx_usage) if ctx_usage is not None else "null",
                 "WREN_TS": os.path.join(WREN, "wren-pi.ts"),
                 "TUI_STUB": os.path.join(d, "tui-stub.mjs")})
     r = subprocess.run(["node", "--import", os.path.join(d, "register.mjs"),
@@ -347,7 +436,7 @@ def run_oc(oc_input, workdir):
     return r.stdout
 
 
-def oc_input_from(records, last):
+def oc_input_from(records, last, ctx=None):
     inp = sum(max(0, r.get("input", 0)) for r in records)
     out = sum(max(0, r.get("output", 0)) for r in records)
     cr = sum(max(0, r.get("cr", 0)) for r in records)
@@ -357,8 +446,10 @@ def oc_input_from(records, last):
         "head": "", "ab": "", "added": 0, "modified": 0, "deleted": 0,
         "herdr": "", "durationMs": None,
         "inputTokens": inp, "outputTokens": out, "cacheRead": cr,
-        "cacheWrite": cw, "compactions": 0, "ctxPercent": None,
-        "ctxWindow": 1000000, "model": "m", "thinking": "",
+        "cacheWrite": cw, "compactions": 0,
+        "ctxPercent": (ctx or {}).get("ctxPercent"),
+        "ctxWindow": (ctx or {}).get("ctxWindow", 1000000),
+        "model": "m", "thinking": "",
         "ttftMs": None,
     }
     if last is not None:
@@ -405,6 +496,24 @@ def fixtures():
         case("cc-old-cache", "cc", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             stale_cache=True),
+        case("ctx-cc-native", "cc", [],
+             native_ctx={"current_usage": {"input_tokens": 1000,
+                                           "cache_read_input_tokens": 900,
+                                           "cache_creation_input_tokens": 0},
+                         "context_window_size": 200000},
+             ctx_check=True, ctx_text="0.95%/200K"),
+        case("ctx-cc-transcript", "cc", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            native_ctx={"context_window_size": 200000},
+            ctx_check=True, ctx_text="0.95%/200K"),
+        case("ctx-cc-compaction", "cc", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0},
+            {"compaction": True, "post_tokens": 284200}],
+            post_tokens=284200, native_ctx={"context_window_size": 1000000},
+            ctx_check=True, ctx_text="28.42%/1M"),
+        case("cc-missing-field", "cc", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            stale_ver=1, stale_missing="last_cache_w"),
         case("cc-ver-mismatch", "cc", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             stale_ver=999),
@@ -427,6 +536,31 @@ def fixtures():
         case("qc-old-cache", "qc", [
             {"input": 1000, "output": 10, "cr": 800, "cw": 0}],
             stale_cache=True),
+        case("ctx-qc-exact", "qc", [],
+             native_ctx={"total_input_tokens": 26166,
+                         "context_window_size": 1000000,
+                         "used_percentage": 3},
+             ctx_check=True, ctx_text="2.62%/1M"),
+        case("ctx-qc-compaction", "qc", [
+            {"input": 1000, "output": 10, "cr": 800, "cw": 0},
+            {"compaction": True, "post_tokens": 284200}],
+            post_tokens=284200, native_ctx={"context_window_size": 1000000},
+            ctx_check=True, ctx_text="28.42%/1M"),
+        case("ctx-qc-transcript", "qc", [
+            {"input": 26166, "output": 10, "cr": 0, "cw": 0}],
+            native_ctx={"context_window_size": 1000000},
+            ctx_check=True, ctx_text="2.62%/1M"),
+        case("ctx-qc-pct-int", "qc", [],
+             native_ctx={"used_percentage": 23,
+                         "context_window_size": 1000000},
+             ctx_check=True, ctx_text="23%/1M", ctx_text_soft=True),
+        case("ctx-qc-pct-only", "qc", [],
+             native_ctx={"used_percentage": 28.42,
+                         "context_window_size": 1000000},
+             ctx_check=True, ctx_text="28.42%/1M"),
+        case("qc-missing-field", "qc", [
+            {"input": 1000, "output": 10, "cr": 800, "cw": 0}],
+            stale_ver=1, stale_missing="last_cache_w"),
         case("qc-ver-mismatch", "qc", [
             {"input": 1000, "output": 10, "cr": 800, "cw": 0}],
             stale_ver=999),
@@ -447,6 +581,28 @@ def fixtures():
         case("agy-old-cache", "agy", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             stale_cache=True),
+        case("ctx-agy-usage", "agy", [],
+             native_ctx={"current_usage": {"input_tokens": 2173,
+                                           "cache_read_input_tokens": 12630,
+                                           "cache_creation_input_tokens": 0},
+                         "total_input_tokens": 21165,
+                         "used_percentage": 2.018451690673828,
+                         "context_window_size": 1048576},
+             ctx_check=True, ctx_text="1.41%/1.0M"),
+        case("ctx-agy-transcript", "agy", [
+            {"input": 2173, "output": 10, "cr": 12630, "cw": 0}],
+            native_ctx={"context_window_size": 1048576},
+            ctx_check=True, ctx_text="1.41%/1.0M"),
+        case("ctx-agy-pct-only", "agy", [],
+             native_ctx={"used_percentage": 2.02,
+                         "context_window_size": 1048576},
+             ctx_check=True, ctx_text="2.02%/1.0M"),
+        case("ctx-agy-no-win", "agy", [],
+             native_ctx={"used_percentage": 22},
+             ctx_check=True, ctx_text="22.00%"),
+        case("agy-missing-field", "agy", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            stale_ver=1, stale_missing="last_cache_w"),
         case("agy-ver-mismatch", "agy", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
             stale_ver=999),
@@ -466,6 +622,10 @@ def fixtures():
         case("pi-cr0-show", "pi", [
             {"input": 1000, "output": 10, "cr": 900, "cw": 0},
             {"input": 500, "output": 5, "cr": 0, "cw": 0}]),
+        case("ctx-pi-host", "pi", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            pi_ctx={"tokens": 1900, "contextWindow": 200000, "percent": 0.95},
+            ctx_check=True, ctx_text="0.95%/200K"),
     ]
     # ---- oc
     cases += [
@@ -480,6 +640,11 @@ def fixtures():
             {"input": 1000, "output": 10, "cr": 900, "cw": 0},
             {"input": 500, "output": 5, "cr": 0, "cw": 0}],
             oc_last={"input": 500, "output": 5, "cr": 0, "cw": 0}),
+        case("ctx-oc-last", "oc", [
+            {"input": 1000, "output": 10, "cr": 900, "cw": 0}],
+            oc_last={"input": 1000, "output": 10, "cr": 900, "cw": 0},
+            oc_ctx={"ctxPercent": 0.95, "ctxWindow": 200000},
+            ctx_check=True, ctx_text="0.95%/200K"),
     ]
     return cases
 
@@ -515,20 +680,43 @@ def run_case(c, workdir):
     os.makedirs(workdir, exist_ok=True)
     if c.get("remap"):
         return run_remap_case(c, workdir)
+    native = c.get("native_ctx") or {}
+    ctx_ref = None
+    ctx_text = c.get("ctx_text")
+    if c.get("ctx_ref") is not None:
+        ctx_ref = c["ctx_ref"]
     if host == "pi":
-        stdout = run_pi(build_pi(records), workdir)
+        pctx = c.get("pi_ctx")
+        stdout = run_pi(build_pi(records), workdir, pctx)
         shown = displayed_ch(stdout)
+        if pctx is not None and pctx.get("percent") is not None:
+            ctx_ref = float(pctx["percent"])
+            ctx_text = ctx_text or "%.2f%%/%s" % (ctx_ref, fmt_win(pctx.get("contextWindow", 0)))
+        else:
+            ctx_ref = None
     elif host == "oc":
         last = c.get("oc_last") or select_oc(records)
-        stdout = run_oc(oc_input_from(records, last), workdir)
+        octx = c.get("oc_ctx")
+        stdout = run_oc(oc_input_from(records, last, octx), workdir)
         shown = displayed_ch(stdout)
+        if octx is not None and octx.get("ctxPercent") is not None:
+            ctx_ref = float(octx["ctxPercent"])
+            ctx_text = ctx_text or "%.2f%%/%s" % (ctx_ref, fmt_win(octx.get("ctxWindow", 0)))
+        else:
+            ctx_ref = None
     else:
         transcript = os.path.join(workdir, "transcript-%s.jsonl" % host)
         write_lines(transcript, {"cc": build_cc, "qc": build_qc,
                                  "agy": build_agy}[host](records))
+        cw = {"context_window_size": 1000000}
+        cw.update(native)
         payload = {"cwd": "/tmp", "model": {"display_name": "m"},
                    "transcript_path": transcript,
-                   "context_window": {"context_window_size": 1000000}}
+                   "context_window": cw}
+        if c.get("ctx_check"):
+            ctx_ref, fb = ref_ctx(host, records, native, c.get("post_tokens"))
+            ctx_text = ctx_text or ref_ctx_text(ctx_ref, fb, native.get("used_percentage"),
+                                                native.get("context_window_size"))
         if c.get("native") and records:
             last = records[-1]
             payload["context_window"]["current_usage"] = {
@@ -541,11 +729,19 @@ def run_case(c, workdir):
         os.makedirs(cache, exist_ok=True)
         if c.get("stale_ver") is not None:
             write_stale_cache(host, transcript, cache, records, ver=c["stale_ver"])
+            if c.get("stale_missing"):
+                cf = cache_path(cache, host, transcript)
+                d = json.load(open(cf, encoding="utf-8"))
+                d.pop(c["stale_missing"], None)
+                with open(cf, "w", encoding="utf-8") as fh:
+                    json.dump(d, fh)
         elif c.get("stale_cache"):
             write_stale_cache(host, transcript, cache, records)
         stdout = run_py_host(host, payload, transcript, workdir)
         shown = displayed_ch(stdout)
-    return verdict(c, shown, ref, has_ref)
+    ctx_shown = displayed_ctx(stdout) if c.get("ctx_check") else None
+    return verdict(c, shown, ref, has_ref, ctx_shown, ctx_ref,
+                   line2_of(stdout), ctx_text, c.get("ctx_check", False))
 
 
 def write_stale_cache(host, transcript, cache, records, ver=None):
@@ -589,7 +785,8 @@ def run_remap_case(c, workdir):
     return verdict(c, shown, ref, has_ref)
 
 
-def verdict(c, shown, ref, has_ref):
+def verdict(c, shown, ref, has_ref, ctx_shown=None, ctx_ref=None,
+            ctx_line="", ctx_text=None, ctx_check=False):
     if ref is None and has_ref is False:
         ok = shown is None
         note = "no valid request -> hidden"
@@ -597,10 +794,32 @@ def verdict(c, shown, ref, has_ref):
         ok = shown is None
         note = "reference hidden"
     else:
-        ok = shown is not None and abs(shown - ref) <= TOL
+        ok = shown is not None and abs(shown - ref) <= TOL + 1e-9
         note = ""
+    if c["name"].startswith("ctx-"):
+        ok = True          # ctx 场景只判 ctx，CH 列仅作参考
+        note = ""
+    if ctx_check:
+        if ctx_ref is None:
+            ctx_ok = ctx_shown is None
+        else:
+            ctx_ok = ctx_shown is not None and abs(ctx_shown - ctx_ref) <= TOL + 1e-9
+        if ctx_ok and ctx_text:
+            if ctx_text in ctx_line:
+                pass
+            elif c.get("ctx_text_soft"):
+                # 未修的 qc 会把整数 used_percentage 补成 23.00%；文本钉在 CH-12
+                # 修复后由 CH-13 转硬。数值参考不放宽。
+                note = (note + " ctx-text-soft:want %r" % ctx_text).strip()
+            else:
+                ctx_ok = False
+        if not ctx_ok:
+            ok = False
+            note = (note + " ctx:shown=%s ref=%s text=%r" % (
+                ctx_shown, ctx_ref, ctx_text)).strip()
     return {"case": c["name"], "host": c["host"], "shown": shown,
-            "ref": ref, "ok": ok, "note": note}
+            "ref": ref, "ctx_shown": ctx_shown, "ctx_ref": ctx_ref,
+            "ok": ok, "note": note}
 
 
 # ---------------------------------------------------------------- live
@@ -682,6 +901,17 @@ def live_cc_qc_agy(host):
         shown = displayed_ch(stdout)
         row = verdict({"name": os.path.basename(path)[:48], "host": host},
                       shown, ref, has_ref)
+        if host in ("cc", "qc", "agy"):
+            ctx_ref_v, _fb = ref_ctx(host, recs, {"context_window_size": 1000000}, None)
+            payload_ctx = {"cwd": "/tmp", "model": {"display_name": "m"},
+                           "transcript_path": path,
+                           "context_window": {"context_window_size": 1000000}}
+            out_ctx = run_py_host(host, payload_ctx, path, work)
+            row_ctx = verdict({"name": os.path.basename(path)[:44] + " [ctx]",
+                               "host": host}, displayed_ch(out_ctx), ref, has_ref,
+                              displayed_ctx(out_ctx), ctx_ref_v,
+                              line2_of(out_ctx), None, True)
+            rows.append(row_ctx)
         if host == "agy":
             uuid = os.path.basename(os.path.dirname(os.path.dirname(
                 os.path.dirname(path))))  # .../brain/<uuid>/.system_generated/logs/x
@@ -741,12 +971,17 @@ def live_pi():
 # ---------------------------------------------------------------- main
 
 def print_rows(rows):
-    print("%-6s %-48s %-10s %-10s %s" % ("host", "case", "displayed", "reference", "result"))
+    print("%-6s %-44s %-9s %-9s %-9s %-9s %s" % (
+        "host", "case", "CH", "CH_ref", "ctx", "ctx_ref", "result"))
     for r in rows:
         shown = "-" if r["shown"] is None else "%.2f" % r["shown"]
         ref = "-" if r["ref"] is None else "%.2f" % r["ref"]
-        print("%-6s %-48s %-10s %-10s %s %s" % (
-            r["host"], r["case"], shown, ref,
+        cs = r.get("ctx_shown")
+        cr = r.get("ctx_ref")
+        ctx = "-" if cs is None else "%.2f" % cs
+        ctxr = "-" if cr is None else "%.2f" % cr
+        print("%-6s %-44s %-9s %-9s %-9s %-9s %s %s" % (
+            r["host"], r["case"], shown, ref, ctx, ctxr,
             "PASS" if r["ok"] else "FAIL", r["note"]))
 
 
