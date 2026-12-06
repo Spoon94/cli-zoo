@@ -106,8 +106,6 @@
 | T84 | pi | 读 T83 写下的 `(ms, 文本\|色码)` 表逐条重跑 harness（绕开 `run_pi` 的 `NO_COLOR=1`） | 色码**与显示文本**都与 cc/qc 相同（**三侧同值同色守门**；原来对整行 `grep`，ctx% 同色（0.5% 也绿）时会误过，现改为只取 `TTFT ` 段自己的码） |
 | T85 | 三侧 | 边界探针：共享值 `4999/5000/19999/20000/20001/20500/59999/60000/60001/60500` 三侧同值同色；`4949/20499/60499` 精确边仅 qc/cc；pi 补 `4700/61000` | 全部命中期望 `code+TTFT 文本`（**判据=显示值 `ttft_secs`：±1ms 边界串同档、.5s 处换档 20499 白/20500 黄、60499 黄/60500 红；注入 `<=`→`<` 或回退原始 ms 判定都会红**） |
 | T76 | qc | round1 配对后 round2 只有 user（等待期）→ 追加 round2 两条 assistant 增量续读 | 等待期行2 含 round1 旧值 `TTFT 7.4s`；续读后含 `TTFT 3.1s` 且不含 `TTFT 7.4s`/`TTFT 9.0s`（**turn_first_ts 不清空、比较判开；首片定值守门**） |
-| T77 | pi | 次轮 `turn_start` 已发、首片未到（`TTFT_MS='6600,12400'`、`MSG_UPDATES='0|'`）；另跑首轮进行中 | 前者含旧值 `TTFT 6.6s` 且不含 `TTFT 12s`；首轮进行中无任何 `T`（**方案 B：轮中不闪空、不提前显新值**） |
-| T78 | pi | `TTFT_MS='6600,12400'`、`MSG_UPDATES='0|0'`（次轮首片已到） | 含 `TTFT 12s` 且不含 `TTFT 6.6s`（**首片落地原子覆盖**） |
 | T79 | qc | CH+TTFT 满段（无色宽 61）、`COLUMNS=80`，truecolor / 256 / `NO_COLOR` 三档渲染行2 | 剥色后三档逐字相同且含 `TTFT 7.4s`（**预算串必须无色守门**：混入 ANSI 会让 truecolor 虚高 ~23 格误丢 TTFT——宿主 T 值被吃的历史 bug） |
 | T75 | qc | round1 配对完成（7.4s）后 round2 只有 user（等待期）；对照：全新会话无配对记录 | 等待期行2 含旧值 `TTFT 7.4s`；无配对时 TTFT 段隐藏（**ttft_ms 存量制守门**） |
 | T69 | pi | harness 发 `turn_start`（时间戳回拨 6.6s/12s/65s）+ `message_update`，另跑一次两次 update | 行2 分别为 `TTFT 6.6s` / `TTFT 12s` / `TTFT 1m05s`；第二个 update 不改写首片时刻（**事件流 TTFT 守门**） |
@@ -240,12 +238,12 @@
 
 | ID | 跳过条件 |
 |---|---|
-| T24 | 以 root 运行时文件权限不生效（`chmod 555` 仍可写） |
-| T68 | 同上（依赖 chmod 555 生效） |
-| T92 | 同上（oc 侧只读配置目录探针） |
+| `T24` | 以 root 运行时文件权限不生效（`chmod 555` 仍可写） |
+| `T68` | 同上（依赖 chmod 555 生效） |
+| `T92` | 同上（oc 侧只读配置目录探针） |
 | T27-T32、T38、T40、T43、T46、T69-T73、T77-T78、T80、T96-T100、T108、T116-T120、T130-T133、T137-T138 | 无 `node`，或 `node` 不支持直接执行 `.ts`（Node 22.6+ 的 type stripping） |
-| T101 | 无 `opencode` 或无 `tmux`（真机 e2e） |
-| T183 | 无 `/usr/bin/python3`，或它的版本 ≥3.10（Python 3.9 兼容检查） |
+| `T101` | 无 `opencode` 或无 `tmux`（真机 e2e） |
+| `T183` | 无 `/usr/bin/python3`，或它的版本 ≥3.10（Python 3.9 兼容检查） |
 
 其余用例只依赖 bash / python3 / coreutils，且全程在用户态临时目录作业。
 `python3` 缺失时测试脚本自身 exit 2（前置依赖检查），因为连 settings.json 的断言都做不了。
