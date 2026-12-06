@@ -68,8 +68,9 @@ python3 .test_scripts/wren-ch-verify.py --live        # read-only scan of real l
 - wren must never take down a host frame: two-line output, `rc=0`, empty stderr.
 - agy's statusline runner SIGKILLs after ~5.0s from **process creation**; wren's own hard wall clock
   is 3.0s from process creation (pyenv shim time included), enforced with `setitimer` + `killpg`.
-- Transcripts are read incrementally with bounded memory: skip any single line over 8 MiB, stop after
-  64 MiB of skipped data, resume from the last complete line.
+- Transcripts are read incrementally, line by line from the cached byte offset, so memory does not
+  grow with transcript size. Only `wren-agy.py` additionally guards the line size (skip any single
+  line over 8 MiB, stop after 64 MiB of skipped data); `wren-cc.py` and `wren-qc.py` have no such cap.
 - git runs in its own session; reap the whole process tree with `killpg` on timeout and on
   `SIGTERM`/`SIGHUP`/`SIGINT`, and give the child its own expiry (`alarm`) so a SIGKILLed parent
   leaves no orphan.
