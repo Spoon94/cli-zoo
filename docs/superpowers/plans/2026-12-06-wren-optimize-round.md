@@ -1,0 +1,191 @@
+# wren 整体优化一轮（2026-12-06）
+
+## 需求说明
+<!-- 协调者写。人于 2026-12-06 下达：「除了修复完问题，还需要整体对wren进行一轮优化，完成后切分支，提交PR」，以此为准。 -->
+- 目标：在不改变两行输出契约、不回退运行时预算的前提下，修掉 wren 已核实的数值与健壮性问题，并让 CH 在用户常用的 60 列左右的 pane 里可见。
+- 范围内：(1) cc 的累计账本按 `message.id` 去重；(2) 56 到 65 列区间里 CH 被折叠掉的问题，方案由架构师定；(3) cc 与 qc 的 git 子进程整树回收与到期兜底；(4) 性能、可扩展性、僵尸进程、CPU 与内存约束：修复不回退运行时预算，大 transcript 不引发 CPU 或内存异常增长；(5) cc 与 qc 的负时长守卫与缓存字段校验；(6) 安装器为 cc 与 qc 提供 pyenv shim 绕行；(7) 用例书表格的竖线转义，以及 T77、T78 的重复定义；(8) 更新 README、INSTALL 等文档，新增仓库的 AGENTS.md，CLAUDE.md 引用它。
+- 范围外：CH 自身的口径（目标一已裁定）；启动耗时微优化（实测已近地板）；宿主或模型代理自身的行为；宽窄两档以外的版式改版。
+- 约束：payload 保持 Python 3.8 以上兼容，安装器保持 bash 3.2 可用；版式阈值是用户此前裁定的，第 (2) 项若有可见变化，必须在 PR 描述里单列；README 文字改动要同步 `docs/` 下的四张 SVG；性能与资源约束须可验证（大 transcript 的 CPU 时间、内存峰值、僵尸进程计数）。
+- 已定事项：证据文件 `/tmp/hao-handoff/goal2-evidence.md`（开工时移到状态文件同目录）；目标一的 G1.5 裁定，即 CH 取最近一次有效请求，缓存未命中的显示规则见目标一状态文件。
+- 工作目录与分支：目标一提 PR 之后，从 `fix/wren-cache-hit-rate` 拉出 `perf/wren-optimize-round`，worktree `~/Code/.worktrees/wren-optimize-round`；状态文件 `docs/superpowers/plans/2026-12-06-wren-optimize-round.md`。
+
+## 协作规则
+<!-- 开工后不改。hao 的调用方式、团队名单、等待方式、各角色的补充规则，见下文“等待与超时” -->
+
+编队 `compact`：协调者兼技术负责人 flint（`wC:p6`），架构师 north（`wC:p1J`，agy），工作者 anvil（`wC:pF`）。
+`hao` 指 `python3 ~/.claude/skills/hao/scripts/hao`。
+
+```text
+等待（所有要等别人的角色都适用）：
+1. 派活：hao ask <对方pane> "<任务>" --mode file --max-lines <N> --timeout <T> --json，记下返回的 shortid。
+2. 紧接着在后台运行：hao wait <对方pane> --token <shortid> --mode file --timeout <T> --json，然后结束本轮；
+   后台命令返回后再继续（Claude Code 里用 Bash 工具的 run_in_background）。
+3. 返回里 status=done 时，对方的答复全文在 tail。exit 4 是超时：用 herdr pane read <对方pane>
+   看对方屏幕，再决定下一步，不要直接重派。
+4. 不要在前台等待超过 100 秒；不要用 --wake。
+5. 对端上报用 hao done --summary，不需要 token：done 会按 HERDR_PANE_ID 找该 pane 上最新的 running 任务。
+给技术负责人：派给工作者用 --max-lines 20，超时用任务卡上写的秒数；交付门禁要在工作目录里自己重跑
+   验收命令，看 git status --porcelain 和 git diff --stat，不采信交付单里的自我评价；不通过就写一张新任务卡
+   退回，写明哪条标准没过、观察到的与期望的各是什么；同一个任务退回两次，停下来向协调者报告；
+   全部通过后把任务表的状态改为 done，回复协调者“清单执行完毕”，附送审单（结论 / 证据 / 风险 /
+   拿不准，12 行以内）。
+给架构师和评审角色：所有回复不超过 15 行，结论先行；裁决只有两种：通过，或退回 + 缺口清单
+   （引用验收标准的编号）。
+```
+
+## 方案与验收标准
+<!-- 架构师 north 写；协调者 flint 按目标一执行中的新发现补了两条，见任务清单 OP-04 与 OP-08 -->
+### 设计
+
+在基于目标一分支 `fix/wren-cache-hit-rate` 拉出的 `perf/wren-optimize-round` 上，分六项做定向优化，不改 CH 口径、不破两行契约与运行时预算：
+
+#### 1. 56–65 列区间 CH 可见（重点设计 #1）
+
+**方案比选**（以实测 60–61 列真机 pane `wC:p6`/`wC:pF`/`wG:p1` 为基准，宽档不含 TTFT 含 CH 需 63–67 格，T80 在 65/60 列均已丢掉 CH）：
+
+| 候选方案 | 60–61 列实测效果 | 结论与理由 |
+|---|---|---|
+| **A. 提高窄档阈值至 `≤ 65`（宽 ≥ 66 / 窄 ≤ 65）** | 60 列落入窄档（预算 55 格），典型行 2 宽 46–52 格，**CH (`◈`) 与 TTFT (`⏱`) 同时可见** | **选定**。严守「不做宽窄以外版式改版」约束；cc/qc/agy/pi 各改 1 个常量，零新排版分支与维护负担 |
+| B. 紧凑数字格式（`≥1000M` 用 `B`） | `R2800.2M→R2.8B` 最多省 3 格，对 `R938.7M`/`R253.8M` 省 0 格 | **不选**。缺口 5–10 格，无法救回 CH |
+| C. 调整宽档折叠顺序（先缩模型名再丢 CH） | `GLM-5.4 · glm · max` 缩思考省 0 格；56–59 列左段已占 49 格，强截模型名破铁律 | **不选**。破坏「模型·思考不可丢」与宽档 `TTFT→CH→CP` 梯子契约 |
+| D. 宽档内加一档紧凑形态（实质中档） | 可保 `R` 与 CH | **不选**。违反范围外约束，并在 Python/TS 四侧引入第三套排版与双倍测试成本 |
+
+**落地与同步清单**：
+- **代码**：`wren-cc.py:568`、`wren-qc.py:620`、`wren-agy.py:1186`、`wren-pi.ts:305` 统一将 `<= 55` 改为 `<= 65`（`wren-qc.py` 仍受 `WREN_QC_NARROW=1` 开关控制）。
+- **测试（`.test_scripts/wren-test.sh` + `.test_task/wren-test.md`）**：更新既有宽窄边界断言 `T73`、`T80`（宽档同构段改为 `90/81/80/70/66`）、`T107`、`T108`（宽边界 `56→66`）、`T109`（`55→65`）、`T146`、`T157`，并新增 `[opt-narrow-65]` 守门用例（覆盖 60/65 列进窄档保 CH、66 列进宽档）。
+- **文档与四张 SVG**：同步 `README.md`（L70）、`README.zh-CN.md`（L70）、`zoo-scripts/wren/README.md` 阈值说明；同步 `docs/wren-preview.svg`、`docs/wren-preview.zh-CN.svg`（`56/55 → 66/65` 并补充 60 列多 pane 说明），并逐张核对 `docs/wren-card.svg`、`docs/wren-card.zh-CN.svg` 文案一致性。
+
+#### 2. 安装器将 pyenv shim 绕行推广到 cc 与 qc（重点设计 #2）
+
+- **函数复用与泛化（bash 3.2 兼容，遵守 T189 `${var}` 规则）**：直接复用 `shq()`、`resolve_target()`；将 `agy_is_binary`、`agy_py_sane`、`agy_pick_python`、`agy_sl_cmd` 泛化为 `py_is_binary()`、`py_sane <cand> <need_setitimer>`（仅 `agy` 校验 `hasattr(signal, "setitimer")`，`cc`/`qc` 只校验 Python ≥ 3.8 + 标准库）、`pick_python <label> <want> <need_setitimer>` 与 `build_sl_cmd <py> <script>`。`cmd_install()` 预检阶段对 cc/qc/agy 先算 `SL_CMD` 再 `write_statusline check`，保持零半装副作用。
+- **环境变量**：新增统一变量 `WREN_PYTHON`（默认 `auto`；`off` 用裸路径；绝对路径指定解释器）。向后兼容 `WREN_AGY_PYTHON`：仅 `agy` 侧优先级 `WREN_AGY_PYTHON`（非空） ＞ `WREN_PYTHON` ＞ `auto`；`cc`/`qc` 读 `WREN_PYTHON`。不新增分宿主变量。
+- **卸载匹配放宽**：`clear_statusline()` 拆清两层语义——**`command` 匹配放宽**（全等 `cur == cmd` 或单引号完整路径串 `quoted in cur`）对 cc/qc/agy 三宿主统一启用；**`enabled: true` 清理**仍严格限定在 `agy_mode` 下，用户自定义命令（T18/T64/T161）保持 `left alone`。
+- **需改显式关闭的既有用例**：11 条直接断言裸路径的既有用例显式加 `WREN_PYTHON=off`——cc 侧 `T06 / T09 / T33 / T37 / T81 / T102 / T110 / T112`，qc 侧 `T60 / T65 / T66 / T102 / T110 / T112`（agy 侧 `T160 / T163 / T182` 保留 `WREN_AGY_PYTHON=off` 守向后兼容）；新增 `[opt-shim-bypass]` 用例在假 shim PATH 下覆盖 cc/qc 的 `auto`/`off`/指定路径/坏路径回落/片段卸载及 `WREN_AGY_PYTHON` 优先覆盖。
+
+#### 3. 其余四项定向修复
+
+- **cc 累计账本按 `message.id` 去重**：在 `wren-cc.py` 的 `st` 中维护有界滑动表 `seen_msgs`（最近 64 个 `msg_id -> [in, out, cr, cw]`）。遇同 `msg_id` 做**差量替换**（先减旧值再加新值），全等重复行净增 0，流式半条后补完整 usage 时自动收敛最终值；无 `message.id` 的合成条目照常累加保既有测试兼容；递增 `wren-cc.py` 的 `schema_ver` 触发旧缓存自动全量重算。
+- **cc 与 qc 的 git 整树回收与到期兜底**：移植 `wren-agy.py` 的 `_GIT` / `_kill_git()`（`killpg` + reap）/ `_git_child_setup(timeout)`（`alarm(int(timeout)+1)` + Linux `PR_SET_PDEATHSIG`）/ `sh(args, timeout=3)`（`Popen` + `start_new_session=True`）及顶层 `SIGTERM`/`SIGHUP`/`SIGINT` 清树退出（屏蔽重入、不留孤儿）；保留 `timeout=3`，不加 agy 的 3s 看门狗。
+- **cc 与 qc 的负时长守卫与缓存字段净化**：`first_ts` 推算时长仅在有限且 `age >= 0` 时渲染（对齐 `wren-agy.py:1118-1122`）；移植 `_sanitize_state()` 净化 token 整数与有限时间戳，防毒缓存崩溃或渲染 `2.0`。
+- **用例书清理**：修 `.test_task/wren-test.md` 中 T47/T54/T56/T70/T77/T78/T83/T84 等未转义 `|` 为 `\|`，合并消除第 109–110 行与第 118–119 行重复的 `T77`/`T78` 定义，并同步新用例条目与总数。
+
+### 验收标准
+
+- **AC1（cc 累计去重与缓存自迁移，机检）**：同 `message.id` 重复行不放大、流式更新收敛终值、无 id 条目兼容、旧 `schema_ver` 缓存自动重算。验证命令：`WREN_TEST_RES_FILE=/tmp/wren-opt-res.md bash .test_scripts/wren-test.sh && grep -qE '^\| T[0-9]+ \| PASS \|.*\[opt-cc-dedup\]' /tmp/wren-opt-res.md`（exit 0）。
+- **AC2（56–65 列 CH 可见与阈值同步，机检）**：cc/pi/agy（及 `WREN_QC_NARROW=1` 的 qc）在 60/65 列进窄档显示 CH，66 列进宽档；T73/T80/T107–T109/T146/T157 同步通过。验证命令：`WREN_TEST_RES_FILE=/tmp/wren-opt-res.md bash .test_scripts/wren-test.sh && grep -qE '^\| T[0-9]+ \| PASS \|.*\[opt-narrow-65\]' /tmp/wren-opt-res.md`（exit 0）。
+- **AC3（cc/qc git 整树回收与到期兜底，机检）**：假 git fork 孙进程在 3s 超时与 `SIGTERM`/`SIGHUP`/`SIGINT` 打断后整树清零、无孤儿，且子进程设 `alarm`。验证命令：`WREN_TEST_RES_FILE=/tmp/wren-opt-res.md bash .test_scripts/wren-test.sh && grep -qE '^\| T[0-9]+ \| PASS \|.*\[opt-git-reap\]' /tmp/wren-opt-res.md`（exit 0）。
+- **AC4（cc/qc 负时长守卫与缓存净化，机检）**：未来 `first_ts` 不出负时长；毒缓存（NaN/Inf/负值/float/bool/非数）安全净化为整数且 2 行输出 rc=0。验证命令：`WREN_TEST_RES_FILE=/tmp/wren-opt-res.md bash .test_scripts/wren-test.sh && grep -qE '^\| T[0-9]+ \| PASS \|.*\[opt-cc-qc-defense\]' /tmp/wren-opt-res.md`（exit 0）。
+- **AC5（cc/qc shim 绕行、放宽卸载与 bash 3.2 兼容，机检）**：假 shim 下 cc/qc 写入绕行片段、`WREN_PYTHON=off` 退裸路径、`WREN_AGY_PYTHON` 优先覆盖、片段卸载干净且不误删第三方配置、`/bin/bash -n` 与 T189 通过。验证命令：`/bin/bash -n zoo-scripts/wren/wren && WREN_TEST_RES_FILE=/tmp/wren-opt-res.md bash .test_scripts/wren-test.sh && grep -qE '^\| T[0-9]+ \| PASS \|.*\[opt-shim-bypass\]' /tmp/wren-opt-res.md`（exit 0）。
+- **AC6（用例书格式与编号唯一性，机检）**：`.test_task/wren-test.md` 全部 `| T<n> |` 行非转义竖线恰为 5 且无重复编号。验证命令：`python3 -c 'import re,pathlib; rows=[l for l in pathlib.Path(".test_task/wren-test.md").read_text().splitlines() if re.match(r"^\| T\d+ \|",l)]; bad=[l[:16] for l in rows if len(re.findall(r"(?<!\\)\|",l))!=5]; ids=[re.match(r"^\| (T\d+) \|",l).group(1) for l in rows]; dup=[x for x in set(ids) if ids.count(x)>1]; assert not bad and not dup, (bad,dup); print("OK",len(rows))'`（exit 0）。
+- **AC7（全套回归、Python 3.8 兼容与 CH 对拍零回退，机检）**：全量测试、目标一对拍器均全绿，payload 保持 Python 3.8 语法兼容、两行契约与 agy 3s 墙钟零回退。验证命令：`python3 -c 'import ast,pathlib; [ast.parse(p.read_text(),feature_version=(3,8)) for p in pathlib.Path("zoo-scripts/wren").glob("*.py")]' && WREN_TEST_RES_FILE=/tmp/wren-opt-res.md bash .test_scripts/wren-test.sh && python3 .test_scripts/wren-ch-verify.py --fixtures && python3 .test_scripts/wren-ch-verify.py --live`（exit 0，FAIL=0）。
+- **AC8（改动受控且不碰宿主真实配置，机检）**：diff 仅含预期仓库路径，未触碰 `$HOME` 真实宿主配置。验证命令：`git status --porcelain && git diff --stat fix/wren-cache-hit-rate...HEAD`。
+- **AC9（文档、四张 SVG、AGENTS.md 与 PR 版式单列说明，人工判定）**：`README.md`、`README.zh-CN.md`、`zoo-scripts/wren/README.md` 与 `docs/wren-{preview,card}{,.zh-CN}.svg` 与代码逐字一致；新增 `AGENTS.md`（仓库结构、测试命令、性能与资源约束、贡献指南），`CLAUDE.md` 引用它；PR 描述单列「56–65 列切入窄档」的可见变化与回退方式。判官：**技术负责人 flint + 架构师 north**（门禁 **G2**），最终版式认可由**人**在 **G3** 判。
+- **AC10（性能与资源约束，机检）**：大 transcript（≥50MB）下五宿主的内存峰值不超过输入大小的 2 倍；有缓存时热扫 CPU 时间不超过冷扫的 20%；git 超时或信号打断后无僵尸进程；交付单附测量方法与数据。验证命令：由 OP-09 的测量脚本提供，判官：**技术负责人 flint**。
+
+### 风险
+
+1. **【可见版式变化 · PR 单列】窄档阈值由 `≤ 55` 提高到 `≤ 65`**：56–65 列（含用户常用的 60–61 列 pane）将由宽档切入窄档——获得 `◈CH` 与 `⏱TTFT` 常显，代价是不再显示 `R`（缓存读取量）、`CP`、行 1 时长，且 `ctx%` 换为四分位图标+整数；极长模型名+思考（≥24 格）在 60 列（实绘 55 格）仍可能触发窄档丢 CH；`qc` 因宿主无宽度通道默认不切窄档。**必须在 PR 描述中单列对比截图/示例与回退方式（改回 1 行常量即可恢复 55）**，由人在 G3 决定是否采纳。
+2. **cc 去重后数字骤降的观感变化**：本会话 `↑in` 将从 ~81M 降至 ~38M（去重真实值），PR 描述需明示为修复 2.16× 重复累加而非丢数据；滑动表容量 64 对乱序超过 64 条的重复 `message.id` 不再回溯（本机实测 100% 连续，风险极低）。
+3. **cc/qc 信号处理与 `preexec_fn`**：`cc`/`qc` 为单线程脚本，`preexec_fn` 安全；需确保 `SIGTERM`/`SIGHUP` 兜底不破坏 `BrokenPipeError` 静默退出（T119 等断管守门）。
+4. **shim 绕行片段对非标准 shell/宿主的风险**：Claude Code 与 qodercli 经 `sh -c` 执行 `statusLine.command`，`[ -x '...' ] && exec ...` 为 POSIX 内建，但若某版本宿主不再经 shell 执行而直接 `execve` 会失效；须用 `WREN_PYTHON=off` 作为逃生通道并在 README 说明。
+
+### 不做
+
+- 不修改目标一已裁定的 CH 计算公式、`cr == 0` 规则与 agy `transcript_path` 映射。
+- 不做宽/窄两档以外的第三档（中档）版式改版，不修改宽档既有 `TTFT → CH → CP` 折叠顺序，不引入 `B` 单位改写全局数字格式。
+- 不做 3–5ms 级别的启动微优化（证据 §7 实测已近地板），不补 opencode 真机数据。
+- 不改任何宿主真实配置，不在脚本或测试中自动向 `$HOME` 执行 `wren install`。
+
+### 门禁计划
+
+| 门 | 时机 | 裁决者 | 放行条件 |
+|---|---|---|---|
+| **G1（方案门）** | 目标一提 PR 后，基于本方案拆解任务清单并提交 | 架构师 north | 任务清单全覆盖 AC1–AC9、可追溯、完成条件可执行、依赖无倒置且方案无歧义 |
+| **G2（交付门）** | 全部任务卡完成后、提 PR 前 | 技术负责人 flint 重跑验收集 + 架构师 north 终审 | 过 AC1–AC9；diff 干净、零测试回退、PR 草稿已单列 56–65 列版式变化 |
+| **G3（PR / 真机验收门）** | 提 PR 后 | **人** | 审阅 PR（重点确认 56–65 列切入窄档的版式取舍），自行 `wren install` 后真机验收 |
+
+## 任务清单
+<!-- 技术负责人写。不超过 12 张卡，每张 20 行以内 -->
+| 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
+|---|---|---|---|---|---|---|
+| OP-01 | 用例书清理：竖线转义、T77 与 T78 的重复定义 | .test_task/wren-test.md | AC6 | 待派 | perf/wren-optimize-round | 0 |
+| OP-02 | cc 累计账本按 message.id 去重，并递增缓存版本 | wren-cc.py、wren-test.sh | AC1 | 待派 | perf/wren-optimize-round | 0 |
+| OP-03 | cc 与 qc 的 git 子进程整树回收与到期兜底 | wren-cc.py、wren-qc.py、wren-test.sh | AC3 | 待派 | perf/wren-optimize-round | 0 |
+| OP-04 | cc 与 qc 的负时长守卫与缓存字段净化 | wren-cc.py、wren-qc.py、wren-test.sh | AC4 | 待派 | perf/wren-optimize-round | 0 |
+| OP-05 | 窄档阈值由 ≤55 提到 ≤65 | 四个 payload、wren-test.sh | AC2 | 待派 | perf/wren-optimize-round | 0 |
+| OP-06 | 安装器把 pyenv shim 绕行推广到 cc 与 qc | zoo-scripts/wren/wren、wren-test.sh | AC5 | 待派 | perf/wren-optimize-round | 0 |
+| OP-07 | 文档与四张 SVG 同步，新增 AGENTS.md 与 CLAUDE.md 引用 | README.md、README.zh-CN.md、zoo-scripts/wren/README.md、docs/*.svg、AGENTS.md、CLAUDE.md、INSTALL.md | AC9 | 待派 | perf/wren-optimize-round | 0 |
+| OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 0 |
+| OP-09 | 性能与资源约束验证：大 transcript 的 CPU、内存、僵尸进程 | 只跑测量并写交付单，不改 payload | AC10 | 待派 | perf/wren-optimize-round | 0 |
+
+依赖：严格串行 OP-01 → OP-02 → … → OP-09。OP-02、OP-03、OP-04、OP-05 都改 wren-cc.py，OP-02 到 OP-06 都改 wren-test.sh，并行会互相踩。OP-09 只跑测量，放在最后。
+所有卡的工作目录与分支：`~/Code/.worktrees/wren-optimize-round`，`perf/wren-optimize-round`。
+新增用例从 T202 起编号（T198 到 T201 已被目标一占用）；交付单里的「回执」除了分支、commit SHA、干净工作区，还要写出 AC 命令里要 grep 的标记名。
+基线：目标一完成后的分支 `fix/wren-cache-hit-rate`，套件 201 条，对拍器离线 47 例、本机 24 例。每张卡交付时对拍器的两个模式都必须仍然通过。
+
+### OP-01 用例书清理
+- 目标：`.test_task/wren-test.md` 的表格能正确渲染，用例编号唯一。
+- 要做的：① 把 T47、T54、T56、T70、T77、T78、T83、T84 等行里未转义的 `|` 改成 `\|`，以 AC6 的命令找出全部，不止这 8 行；② T77 与 T78 各有两份定义（第 109 与 118 行附近），对照 `wren-test.sh` 里这两条用例的真实行为，各保留一份准确的，删掉另一份。
+- 完成条件：AC6 的命令 exit 0。
+- 禁止：不改测试脚本、payload 与用例总数。
+- 超时：600 秒。
+
+### OP-02 cc 累计账本去重
+- 目标：`wren-cc.py` 的 `↑in ↓out R` 不再被同一条 assistant 消息的重复落盘放大。
+- 要做的：在 `scan_transcript` 的状态里维护一张有界滑动表（最近 64 个 `message.id` 对应的 in、out、cr、cw）。遇到同一个 `message.id` 时做差量替换：先减去旧值再加上新值。完全相同的重复行净增 0；流式半条之后补全 usage 时自动收敛到最终值。没有 `message.id` 的合成条目照常累加，保持既有用例通过。递增 `wren-cc.py` 的 `SCHEMA_VER`，旧缓存自动全量重算。`last_*` 的更新规则不变。
+- 完成条件：AC1 的命令 exit 0，即整套测试通过，且结果文件里有带 `[opt-cc-dedup]` 标记的 PASS 用例。新用例覆盖：重复行不放大；流式更新收敛终值；无 id 条目照常累加；旧 `schema_ver` 缓存自动重算。
+- 禁止：不改其它 payload；`agy` 与 `qc` 没有这个问题，不要动它们。
+- 超时：1800 秒。
+
+### OP-03 cc 与 qc 的 git 整树回收
+- 目标：git 超时或被信号打断后不留孤儿进程。
+- 要做的：把 `wren-agy.py` 的 `_GIT`、`_kill_git()`、`_git_child_setup(timeout)`、`sh(args, timeout=3)` 移植到 `wren-cc.py` 与 `wren-qc.py`，并加上顶层的 SIGTERM、SIGHUP、SIGINT 处理：屏蔽重入、清树、静默退出。保留 `timeout=3`，不加 agy 的 3 秒看门狗。
+- 完成条件：AC3 的命令 exit 0。新用例 `[opt-git-reap]`：假 git fork 出带标记的孙进程，在超时与三种信号打断后整树清零、无孤儿，且子进程设了 alarm。
+- 约束：`BrokenPipeError` 的静默退出不能被破坏，T119 等断管用例必须保持通过；保持 Python 3.8 语法兼容；bash 3.2 规则照旧。
+- 超时：1800 秒。
+
+### OP-04 cc 与 qc 的负时长守卫与缓存净化
+- 目标：对未来时间戳不渲染负时长；毒缓存不崩溃、不渲染 `2.0` 这种小数 token。
+- 要做的：时长只在有限且 `age >= 0` 时渲染，对齐 `wren-agy.py` 的做法；移植 `_sanitize_state()`。`wren-cc.py` 与 `wren-qc.py` 里窗口判定 `isinstance(_win, int)` 补上排除 bool（`wren-agy.py` 已排，目标一的裁定 D9e 转来）。`wren-qc.py` 的 ctx% 整数兜底分支补上钳到 100（目标一 CH-12 的门禁记录转来）。两者的改动会让旧缓存的状态字段被重新净化，若需要则递增 `SCHEMA_VER`。
+- 完成条件：AC4 的命令 exit 0。新用例 `[opt-cc-qc-defense]`：未来 `first_ts` 不出负时长；毒缓存（NaN、Infinity、负值、float、bool、非数）被净化为整数，两行输出 rc=0；`context_window_size` 为 `true` 时不当作窗口；qc 的 `used_percentage` 为 150 时 ctx% 不超过 100%。
+- 超时：1800 秒。
+
+### OP-05 窄档阈值由 ≤55 提到 ≤65
+- 目标：56 到 65 列的 pane 进入窄档，CH 与 TTFT 常显。
+- 要做的：① `wren-cc.py`、`wren-qc.py`、`wren-agy.py`、`wren-pi.ts` 里的窄档判定由 `<= 55` 改为 `<= 65`；qc 仍受 `WREN_QC_NARROW=1` 开关控制。② 同步既有边界用例：T73、T80（宽档的同构段改用 90、81、80、70、66 列）、T107、T108（宽边界由 56 改为 66）、T109（由 55 改为 65）、T146、T157。③ 新增 `[opt-narrow-65]`：cc、pi、agy 以及开了开关的 qc 在 60 列与 65 列进窄档并显示 CH，66 列进宽档。
+- 完成条件：AC2 的命令 exit 0。
+- 约束：这是可见的版式变化，只改阈值这一个常量，不要顺带改折叠顺序或数字格式；文档与 SVG 由 OP-07 处理，本卡不碰。
+- 超时：1800 秒。
+
+### OP-06 安装器把 shim 绕行推广到 cc 与 qc
+- 目标：pyenv 机器上 cc 与 qc 的状态栏不再为 shim 多付 0.7 到 1.0 秒。
+- 要做的：① 把 `agy_is_binary`、`agy_py_sane`、`agy_pick_python`、`agy_sl_cmd` 泛化为 `py_is_binary()`、`py_sane <cand> <need_setitimer>`（只有 agy 校验 `setitimer`，cc 与 qc 只校验 Python 3.8 以上与标准库）、`pick_python <label> <want> <need_setitimer>`、`build_sl_cmd <py> <script>`，继续复用 `shq()` 与 `resolve_target()`。② 新增统一环境变量 `WREN_PYTHON`：默认 `auto`，`off` 用裸路径，绝对路径指定解释器。agy 侧 `WREN_AGY_PYTHON` 非空时优先于 `WREN_PYTHON`，保持向后兼容；cc 与 qc 读 `WREN_PYTHON`。③ `cmd_install` 对 cc、qc、agy 都先算出 command 再做预检，保持没有半装状态。④ `clear_statusline` 的 `command` 匹配对 cc、qc、agy 三宿主统一放宽（全等，或单引号完整路径串出现）；`enabled: true` 的清理仍只在 agy 模式下做，用户自定义命令保持 `left alone`。⑤ 11 条断言裸路径的既有用例显式加 `WREN_PYTHON=off`：cc 侧 T06、T09、T33、T37、T81、T102、T110、T112，qc 侧 T60、T65、T66、T102、T110、T112。⑥ 新增 `[opt-shim-bypass]`：假 shim 的 PATH 下 cc 与 qc 写入绕行片段；`WREN_PYTHON=off` 退回裸路径；`WREN_AGY_PYTHON` 优先覆盖；片段能被卸载干净且不误删第三方配置；坏路径回落。
+- 完成条件：AC5 的命令 exit 0，含 `/bin/bash -n zoo-scripts/wren/wren` 与 T189。
+- 约束：bash 3.2 可用；遵守 T189（变量后紧跟非 ASCII 字符时写 `${var}`，不在 `$'…'` 里用 `\u`）；不改任何宿主真实配置；usage 文本补上 `WREN_PYTHON`。
+- 超时：1800 秒。
+
+### OP-07 文档、四张 SVG 与 AGENTS.md
+- 目标：文档与代码逐字一致，仓库新增 AGENTS.md 并由 CLAUDE.md 引用。
+- 要做的：① `README.md` 与 `README.zh-CN.md` 里的阈值说明由「宽 ≥56、窄 ≤55」改为「宽 ≥66、窄 ≤65」，两份保持互译；`zoo-scripts/wren/README.md` 同步。② `docs/wren-preview.svg` 与 `docs/wren-preview.zh-CN.svg` 里的 56 与 55 改为 66 与 65，并补一句 60 列多 pane 的说明；逐张核对 `docs/wren-card.svg` 与 `docs/wren-card.zh-CN.svg` 的文案。③ `zoo-scripts/wren/README.md` 另补三处：cc 的 `↑in ↓out R` 现在按 `message.id` 去重；cc 与 qc 的 git 子进程整树回收与信号清树；环境变量表加 `WREN_PYTHON`。④ 新增 `AGENTS.md`：仓库结构、wren 五宿主架构、测试命令、性能与资源约束（大 transcript 的预算、僵尸进程回收、CPU 与内存上限）、贡献指南。⑤ 新增 `CLAUDE.md`，内容只有一行「本仓库的代理指南见 [AGENTS.md](AGENTS.md)。」⑥ `INSTALL.md` 补记 `WREN_PYTHON` 与测试总数。
+- 完成条件（人工判断）：四张 SVG 用 `qlmanage -t -s 1600` 渲染成 PNG 看过，无溢出与重叠；文档没有残留的旧阈值与旧说法；AGENTS.md 与 CLAUDE.md 存在且内容正确。由 flint 与 north 在 G2 判。
+- 禁止：不改代码与测试。
+- 超时：1800 秒。
+
+### OP-08 全量回归与突变测试
+- 目标：把目标二的全部验收命令跑一遍并留下证据。
+- 要做的：① 按 AC1 到 AC8 的命令逐条运行，贴出每条的退出码与关键行。② 突变测试：对每个新增用例族各做一次，改坏对应 payload 的核心条件，整套跑下来对应用例必须 FAIL，然后还原。至少覆盖 `[opt-cc-dedup]`（去掉差量替换）、`[opt-narrow-65]`（阈值改回 55）、`[opt-git-reap]`（去掉 `killpg`）、`[opt-cc-qc-defense]`（去掉 `age >= 0`）、`[opt-shim-bypass]`（不写片段）。③ `python3 .test_scripts/wren-ch-verify.py` 的两个模式也要通过，证明 CH 与 ctx% 的口径零回退。④ 排查 T188（agy 慢 git 0.3s）的抖动：目标一执行中它在高负载下红过一次（dt=1.58，git 被 1.5s 软超时杀掉），单独复跑通过。分清是测试的时序余量不足，还是 `wren-agy.py` 的软超时逻辑有问题；只改测试侧的余量或等待方式，不动实现的超时常数，结论与证据写进交付单。
+- 完成条件：AC7 的命令 exit 0；AC8 的 diff 只落在预期目录；交付单列出每条 AC 命令的退出码与突变结果，以及 T188 的处置。
+- 禁止：不得为了让突变通过而改 payload 的非核心逻辑；还原后 `git status --porcelain` 为空。
+- 超时：1800 秒。
+
+### OP-09 性能与资源约束验证
+- 目标：证明修复后的 wren 在大 transcript 下不引发 CPU 猛增、内存异常增长或僵尸进程。
+- 要做的：① 构造一个 50MB 以上的合成 cc transcript（含大量重复 `message.id`），测量 `wren-cc.py` 的冷扫与热扫（有缓存）的 CPU 时间、内存峰值（`resource.getrusage` 或 `/usr/bin/time -l`）、以及结束后是否有子进程残留。② 对 qc、agy 做同样测量。③ 测量增量扫描：第一次运行后追加 1MB，第二次运行的 CPU 时间应远小于冷扫。④ 验证 git 超时后的进程树清零（OP-03 的用例已覆盖，这里再独立测一次）。⑤ 把测量方法与结果写进交付单，作为 AC10 的证据。
+- 完成条件：交付单包含五宿主（或至少 cc、qc、agy）的冷扫/热扫 CPU 时间、内存峰值、僵尸进程计数；大 transcript 下内存峰值不超过输入大小的 2 倍；热扫 CPU 时间不超过冷扫的 20%。
+- 禁止：不改 payload；测量脚本放在 /tmp 下，不进仓库。
+- 超时：1800 秒。
+
+## 执行记录
+<!-- 谁裁决谁追加一行 -->
+| 时间 | 门 | 结论 | 原因 |
+|---|---|---|---|
