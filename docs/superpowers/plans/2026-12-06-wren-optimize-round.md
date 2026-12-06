@@ -111,7 +111,7 @@
 | OP-01 | 用例书清理：竖线转义、T77 与 T78 的重复定义 | .test_task/wren-test.md | AC6 | 完成 | perf/wren-optimize-round | 0 |
 | OP-02 | cc 累计账本按 message.id 去重，并递增缓存版本 | wren-cc.py、wren-test.sh | AC1 | 完成 | perf/wren-optimize-round | 0 |
 | OP-03 | cc 与 qc 的 git 子进程整树回收与到期兜底 | wren-cc.py、wren-qc.py、wren-test.sh | AC3 | 完成 | perf/wren-optimize-round | 0 |
-| OP-04 | cc 与 qc 的负时长守卫与缓存字段净化 | wren-cc.py、wren-qc.py、wren-test.sh | AC4 | 待派 | perf/wren-optimize-round | 0 |
+| OP-04 | cc 与 qc 的负时长守卫与缓存字段净化 | wren-cc.py、wren-qc.py、wren-test.sh | AC4 | 完成 | perf/wren-optimize-round | 0 |
 | OP-05 | 窄档阈值由 ≤55 提到 ≤65 | 四个 payload、wren-test.sh | AC2 | 待派 | perf/wren-optimize-round | 0 |
 | OP-06 | 安装器把 pyenv shim 绕行推广到 cc 与 qc | zoo-scripts/wren/wren、wren-test.sh | AC5 | 待派 | perf/wren-optimize-round | 0 |
 | OP-07 | 文档与四张 SVG 同步，新增 AGENTS.md 与 CLAUDE.md 引用 | README.md、README.zh-CN.md、zoo-scripts/wren/README.md、docs/*.svg、AGENTS.md、CLAUDE.md、INSTALL.md | AC9 | 待派 | perf/wren-optimize-round | 0 |
@@ -197,4 +197,6 @@
 | 2026-12-06 | OP-02 交付门 | 通过 | 提交 0fe7322 改了 9 个文件（wren-cc.py、对拍器夹具、测试脚本、用例书、INSTALL、testing.md、两张 SVG、README T 范围），用例总数 201→202。隔离 worktree 复跑：套件 202/201/0/1，AC1 标记用例 T202 通过，对拍器离线 47 例 0 失败、本机 24 例 0 失败。flint 独立突变：去掉差量替换的减速旧值后，重复 3 行显示 ↑3K ↓300 | R3K（真值 ↑1K ↓100 | R900），T202 变红。SCHEMA_VER 1→2 后 T201 与对拍器 cc missing-field 夹具已同步升级，守卫未变死测试 |
 | 2026-12-06 | 派活 | 完成 | OP-03 派给工作者 anvil |
 | 2026-12-06 | OP-03 交付门 | 通过 | 提交 0888fb8 改了 9 个文件（wren-cc.py、wren-qc.py 各 +96 行、测试脚本、用例书、INSTALL、testing.md、两张 SVG、README T 范围），用例总数 202→203。隔离 worktree 复跑：套件 203/202/0/1，AC3 标记用例 T203 通过，对拍器离线 47 例 0 失败。flint 独立突变：_kill_git 里去掉 killpg（只杀直接子进程），T203 变红（超时路径 dt=4.09、信号路径仍有残留）。断管验证：cc/qc 的 | true 与 >&- 都是 rc=0、stderr 空 |
-| 2026-12-06 | 派活 | 进行中 | OP-04 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-04 派给工作者 anvil |
+| 2026-12-06 | OP-04 交付门 | 通过 | 提交 0198e1e 改了 9 个文件，用例总数 203→204。隔离 worktree 复跑：套件 204/203/0/1，AC4 标记用例 T204 通过，对拍器离线 47 例、本机 24 例都 0 失败，Python 3.8 语法通过。flint 独立突变四个全部确认：去掉 age >= 0，未来 first_ts 渲染出 -1615045m；去掉 _sanitize_state，毒缓存让账本变成 ↑0 ↓0（未突变时是 ↑5 ↓1）；qc 整数兜底不钳，显示 150%/200K；窗口判定不排 bool，显示 100.00%/True。未递增 SCHEMA_VER（读时净化）。post_tokens、compactions、triggers 的毒值没有净化，不参与 CH，异常时走兜底渲染 |
+| 2026-12-06 | 派活 | 进行中 | OP-05 派给工作者 anvil |
