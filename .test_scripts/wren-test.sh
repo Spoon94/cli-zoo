@@ -6402,12 +6402,19 @@ T204PY
         t204_ok=0; t204_note="$t204_note [$t204_h rc=$t204_rc n=$t204_n err=$t204_err out=$t204_out]"
     fi
 done
-# c) context_window_size=true 不当作窗口；used_percentage=150 兜底钳 100
+# c) cc ctx% 钳 100：末次 1,011,990 token / 1M 窗口 → 100.00%/1M，不是 101.20%
+printf '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m9","model":"m","usage":{"input_tokens":1011990,"output_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n' >"$BOX/t204c.jsonl"
+t204_clamp="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s","context_window":{"context_window_size":1000000}}' "$BOX/t204c.jsonl" \
+    | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204clamp" python3 "$CC_PAYLOAD" | tail -1)"
+if [[ "$t204_clamp" != *"100.00%/1M"* || "$t204_clamp" == *"101.20%"* ]]; then
+    t204_ok=0; t204_note="$t204_note [cc-clamp:$t204_clamp]"
+fi
+# d) context_window_size=true 不当作窗口；used_percentage=150 兜底钳 100
 t204_win="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":true,"used_percentage":150}}' \
     | NO_COLOR=1 COLUMNS=200 WREN_CACHE_DIR="$BOX/c204w" python3 "$QC_PAYLOAD" | tail -1)"
 [[ "$t204_win" == *"100%/200K"* && "$t204_win" != *"100%/1"* ]] || t204_ok=0
 if [[ "$t204_fcc" != *" · "* && "$t204_fqc" != *" · "* && $t204_ok -eq 1 ]]; then
-    pass T204 "[opt-cc-qc-defense] future first_ts hides duration; poison cache sanitized to ints; bool window ignored; qc pct clamp 100"
+    pass T204 "[opt-cc-qc-defense] future first_ts hides duration; poison cache sanitized to ints; bool window ignored; qc/cc pct clamp 100"
 else
     fail T204 "fcc=[$t204_fcc] fqc=[$t204_fqc] win=[$t204_win]$t204_note"
 fi

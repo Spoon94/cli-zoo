@@ -655,7 +655,7 @@ def main():
 
     ctx_pct = ""
     if ctx_tokens > 0:
-        ctx_pct = f"{ctx_tokens / ctx_window * 100:.2f}%/{fmt(ctx_window)}"
+        ctx_pct = f"{min(100.0, max(0.0, ctx_tokens / ctx_window * 100)):.2f}%/{fmt(ctx_window)}"
 
     # CH 与 ctx% 的数据源脱钩：CH 永远取「最近一次请求」的缓存效率 ——
     # native 优先，否则 transcript 末次（压缩后就是压缩前那次，显示旧值而非消失；
