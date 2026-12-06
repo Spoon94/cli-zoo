@@ -126,7 +126,7 @@
 | CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-11 | 对拍器扩展：ctx% 的参考实现与场景，补「状态字段齐全」的守卫（先建，对未修代码应为红） | 只动 .test_scripts/wren-ch-verify.py | AC10（提供命令）、AC3 | 完成 | fix/wren-cache-hit-rate | 0 1 |
 | CH-12 | qc 与 agy 的 ctx% 改取精确值 | wren-qc.py、wren-agy.py | AC10、AC6 | 完成 | fix/wren-cache-hit-rate | 0 |
-| CH-13 | 测试守门：更新钉住旧优先级的断言，新增 T198 起 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5、AC10 | 进行中 | fix/wren-cache-hit-rate | 0 |
+| CH-13 | 测试守门：更新钉住旧优先级的断言，新增 T198 起 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5、AC10 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-14 | README 的 ctx% 说明 | zoo-scripts/wren/README.md | AC7、AC10 | 待派 | fix/wren-cache-hit-rate | 0 |
 
 依赖：CH-01 到 CH-04 互不依赖，都先于 CH-05。阶段二严格串行：CH-06 → CH-07 → CH-08 → CH-09 → CH-10，全部在 G1.5 通过后才开始。阶段三（修订 2）严格串行：CH-10 → CH-11 → CH-12 → CH-13 → CH-14，CH-12 与 CH-13 都改 qc 与 agy 的行为，不能并行。
@@ -298,6 +298,8 @@
 | 2026-12-06 | 派活 | 完成 | CH-12 派给工作者 anvil |
 | 2026-12-06 | CH-12 交付门 | 通过 | 提交 f98436c 只改 wren-qc.py 与 wren-agy.py。隔离 worktree 复跑：对拍器离线 47 例 0 失败（三个红场景转绿），本机 24 例 0 失败；回归对拍 29 项不变、仅保留 CH-07 既定的 oc 一项差异。flint 独立突变：qc 改回原生优先，ctx-qc-exact 显示 3.00 对 2.62 变红；qc 整数兜底补零，ctx-qc-pct-int 变红；agy 改回原生优先，ctx-agy-usage 显示 2.02 对 1.41 变红。真实数据：qc 会话显示 2.62%/1M（原 3.00%），agy 真机抓取显示 1.41%/1.0M（原 2.02%），与同一行的 CH 同源。套件此时 197 / 193 / 3 / 1，红的 T49、T109、T125 都钉着旧优先级，留给 CH-13 |
 | 2026-12-06 | 记录 | 转目标二 | qc 的整数兜底分支没有钳到 100，以及 T188（agy 慢 git）在高负载下红过一次、单独复跑通过：两条都转目标二的 OP-04 与 OP-08 |
-| 2026-12-06 | 派活 | 进行中 | CH-13 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | CH-13 派给工作者 anvil |
+| 2026-12-06 | CH-13 交付门 | 通过 | 提交 c102553 改了 7 个文件（测试脚本、用例书、INSTALL、testing.md、两张 SVG、README 的 T 范围），用例总数 197→201。隔离 worktree 复跑：套件 201/200/0/1，对拍器离线 47 例 0 失败、本机 24 例 0 失败。flint 独立突变复核：qc 改回原生优先 → T198 显示 3%/1M 而非 2.62%；qc 整数兜底补零 → T199 显示 23.00%/1M；qc 去掉 used_percentage 净化 → T121 纯兜底 NaN 显示 0.00%；agy 改回原生优先 → T200 显示 2.02%/1.0M；cc 删掉 all(k in old …) → T201 显示 CH10.00%。五行 FAIL 全部确认，还原后干净 |
+| 2026-12-06 | 派活 | 进行中 | CH-14 派给工作者 anvil |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
