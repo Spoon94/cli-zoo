@@ -1,0 +1,211 @@
+# wren 缓存命中率（CH）口径核查与修正（2026-12-06）
+
+## 需求说明
+<!-- 协调者写，人确认。10 行以内：目标 / 范围内 / 范围外 / 约束 / 已定事项 / 工作目录与分支 -->
+- 目标：wren 的缓存命中率（CH）在五个宿主上数值可信：每个宿主的公式都与该宿主 token 字段的真实语义一致，并有可复跑的真实数据对拍。
+- 范围内：cc / qc / pi / oc / agy 五个 payload 的 CH 计算；CH 的口径定义（最近一次请求 / 会话累计，以人确认为准）；仅在影响 CH 时触及与它共用的数据路径；用真实会话数据验证口径的方法；README 里 CH 口径的说明。
+- 范围外：TTFT、时长、cost 等其它指标；宽档 / 窄档的布局改版；宿主自身的缓存策略。
+- 约束：两行输出契约与运行时预算不回退；不改任何宿主的真实配置；方案超过 150 行就拆目标。
+- 已核实（协调者 2026-12-06 只读核查，证据见同目录 `2026-12-06-wren-cache-hit-rate-evidence.md`）：cc、pi、agy 的 `input_tokens` 不含缓存，qc 的含缓存；部署中的 cc / qc / agy payload 读真实 transcript 的显示值与独立算出的真值一致（99.75% / 99.52% / 98.09%）。qc 的原生路径公式与其口径相反，但 qodercli 1.1.97 的 payload 没有该字段，是死代码。
+- 未核实：pi 的端到端显示值；agy 与 cc 的原生 payload 路径在真实会话里的取值。
+- 人确认（2026-12-06）：在 cc / qc / pi / agy 四个宿主上「数值明显不对」，未给出具体的显示值与预期值。这与上一条的核查结果有出入，查明出处是本目标要解决的核心问题。
+- 工作目录与分支：`/Users/spoon/Code/.worktrees/wren-cache-hit-rate`，`fix/wren-cache-hit-rate`（基于 main `4f207cf`）；状态文件即本文件。
+
+## 协作规则
+<!-- 开工后不改。hao 的调用方式、团队名单、等待方式、各角色的补充规则，见下文“等待与超时” -->
+
+编队 `compact`：协调者兼技术负责人 flint（`wC:p6`），架构师 north（`wC:p1J`，agy），工作者 anvil（`wC:pF`）。
+`hao` 指 `python3 /Users/spoon/.claude/skills/hao/scripts/hao`。
+
+```text
+等待（所有要等别人的角色都适用）：
+1. 派活：hao ask <对方pane> "<任务>" --mode file --max-lines <N> --timeout <T> --json，记下返回的 shortid。
+2. 紧接着在后台运行：hao wait <对方pane> --token <shortid> --mode file --timeout <T> --json，然后结束本轮；
+   后台命令返回后再继续（Claude Code 里用 Bash 工具的 run_in_background）。
+3. 返回里 status=done 时，对方的答复全文在 tail。exit 4 是超时：用 herdr pane read <对方pane>
+   看对方屏幕，再决定下一步，不要直接重派。
+4. 不要在前台等待超过 100 秒；不要用 --wake。
+5. 对端上报用 hao done --summary，不需要 token：done 会按 HERDR_PANE_ID 找该 pane 上最新的 running 任务。
+给技术负责人：派给工作者用 --max-lines 20，超时用任务卡上写的秒数；交付门禁要在工作目录里自己重跑
+   验收命令，看 git status --porcelain 和 git diff --stat，不采信交付单里的自我评价；不通过就写一张新任务卡
+   退回，写明哪条标准没过、观察到的与期望的各是什么；同一个任务退回两次，停下来向协调者报告；
+   全部通过后把任务表的状态改为 done，回复协调者“清单执行完毕”，附送审单（结论 / 证据 / 风险 /
+   拿不准，12 行以内）。
+给架构师和评审角色：所有回复不超过 15 行，结论先行；裁决只有两种：通过，或退回 + 缺口清单
+   （引用验收标准的编号）。
+```
+
+## 方案与验收标准
+<!-- 架构师写。150 行以内：设计 / 验收标准（编号；可机检的带命令，人工判断的写明由谁判）/ 风险 / 不做 / 门禁计划 -->
+
+### 设计
+
+**核心矛盾拆解**：协调者只读核查只覆盖了 cc/qc/agy 的「transcript 回退 + 末次请求」路径，与人确认的「四宿主数值明显不对」之间存在两处已静态实锤的代码缺陷和四层未核查的根因面：
+
+- **已静态实锤的缺陷**：
+  1. `wren-oc.tsx:238-241` + `wren-oc.ts:302-305`：实际把 `session.tokens`（**会话累计**）直接拿来算 CH，与 `README.md:228` 声明的「末条 assistant」以及另四个宿主（末次请求）自相矛盾。
+  2. `wren-qc.py:500-503`：原生 `current_usage` 路径把 `input+read+write` 当分母且优先于 transcript，与 qoder `input_tokens` 含缓存的语义相反（宿主若输出该字段会把 ~99% 腰斩成 ~49%）；且 `accumulate:349` 的 `inp >= cr` 启发式会在低命中率（<50%）的不含缓存语料上误判。
+- **四层待证根因面（阶段一先查清，不靠猜改公式）**：
+  - **L1 口径定义分歧**：行 2 左侧 `↑in ↓out | R` 全是**会话累计**，紧邻的 `CH` 却是**末次请求**（常驻 `99.xx%`）且不显示 `W(cache_write)`；同时 `cr == 0`（冷启动/缓存失效首请求）被 `ch_cache > 0` 守卫静默隐藏，屏幕只剩「高命中或消失」。
+  - **L2 原生 payload 优先路径未测**：`wren-cc.py:448-453,526` 与 `wren-agy.py:1001-1005,1111` 在 `native_prompt > 0` 时覆盖 transcript；尤其 `wren-agy.py` transcript 读 `cache_read_tokens`（且无 `cache_creation`）、原生路径却读 `cache_read_input_tokens`，真机 `current_usage` 的实际字段名与 `input_tokens` 是否含缓存（Gemini `promptTokenCount` 语义）均未实测。
+  - **L3 异常条目与多 provider 语义漂移**：`wren-cc.py:301` 不过滤 `isSidechain`（并行/子代理）、不按 `message.id` 去重（流式多块会重复累计，空 `usage`/报错条目会覆盖 `last_*`）；`wren-pi.ts:418-427` 取 `getBranch()` 末条 assistant，流式进行中/abort/error 的 0-usage 条目直接覆盖 `last`；代理模型（GLM/DeepSeek/`openai-compat`）与原生 API 的 `input` 口径是否一致尚未分层抽样。
+  - **L4 部署副本与增量缓存陈旧**：`wren install` 拷副本而非软链，已部署脚本（`~/.claude/wren-cc`、`~/.qoder/wren-qc.py`、`~/.gemini/antigravity-cli/wren-agy.py`、`~/.pi/agent/extensions/wren-pi.ts`）是否落后仓库、`~/.cache/wren/*.json` 是否残留旧口径状态，均未核对。
+
+**两阶段实施架构**：
+
+1. **阶段一 · 只读取证与口径定夺（不改业务代码）**：
+   - 核对四宿主已部署文件与仓库 `HEAD` 的差异及 `~/.cache/wren/` 缓存样本；产出诊断报告 `docs/superpowers/plans/2026-12-06-wren-cache-hit-rate-diagnosis.md`。
+   - 对本机真实语料按「宿主 × provider/模型 × 场景（常规命中 / `cr=0` 失效首请求 / 高 `cache_creation` / 压缩后 / 并行与子代理 `isSidechain` / 流式进行中与报错条目）」分层抽样：
+     - `cc` / `agy`：在不改宿主真实配置的前提下，优先只读静态核查程序包/文档中的 `context_window.current_usage` 字段名与取值，与同会话 transcript 末条对账；确需消耗额度的登录态真机抓取须在 G1.5 经人批准，阶段一不擅自启动宿主会话；
+     - `pi`：复用 `.test_scripts/wren-test.sh` 同款 harness 喂真实 `~/.pi/agent/sessions/*/*.jsonl` 跑端到端渲染对拍；
+     - `oc`：核对 `.ai_task/wren/wren-opencode-research.md` 实录样本与 `wren-oc.tsx`/`wren-oc.ts` 口径差异。
+   - 生成「**同会话多口径对照表**」（cc/qc/pi/agy 各抽 2–3 个真实样本，并排给出：现行显示 / 末次有效请求 / 会话累计去重 / `cr/(cr+cw)`，以及 `cr=0` 显 `CH0.00%` vs 隐藏），提交 **G1.5 口径定夺门**由人一次性拍板。
+2. **阶段二 · 五宿主统一修正、缓存自迁移与可复跑对拍（G1.5 通过后执行）**：
+   - **统一公式契约**：五个宿主严格执行 G1.5 裁定的单一主口径与 `cr == 0` 行为；各自按实测字段语义构造总输入分母（不含缓存用 `in+cr+cw`，含缓存用 `in`，严禁混算或依赖易误伤低命中率的 `inp >= cr` 启发式），统一钳制 `[0, 100]` 与两位小数半偶舍入。
+   - **逐宿主修正点**：
+     - `wren-cc.py`：过滤 `isSidechain` 与无有效 `usage` 的占位/报错条目；若 G1.5 裁定末次请求，则不动范围外的 `↑in/↓out/R` 重复累计（仅留后续项）；若裁定会话累计，CH 必须按 `message.id` 去重，且由 G1.5 决定共用账本是否同步去重；按阶段一实测修正或收紧原生 `current_usage` 优先条件。
+     - `wren-qc.py`：按阶段一结论处理原生 `current_usage` 死代码（默认删除；若实测有宿主版本输出则改为含缓存口径，绝不保留反向公式）；按 qoder 实测语义替代脆弱启发式。
+     - `wren-agy.py`：按阶段一实测对齐原生 `current_usage` 字段名、含/不含缓存语义及 `cache_creation`（如有）；严格保持 `HARD_LIMIT_S=3.0`、看门狗、两行容灾与 `rc=0`。
+     - `wren-pi.ts`：扫描 `getBranch()` 跳过无有效 `usage`（流式半条/abort/error）的条目，不覆盖最后有效请求；按阶段一实测校验多 provider 语义。
+     - `wren-oc.tsx` + `wren-oc.ts`：按 G1.5 裁定统一数据源（若裁定末次请求，`OcInput` 拆分累计账本字段与末条有效 assistant 的 CH 字段；若裁定会话累计，与四宿主对齐），消除代码与 README 矛盾。
+   - **缓存自迁移**：`wren-cc.py` / `wren-qc.py` / `wren-agy.py` 的缓存 JSON 增加整型 `schema_ver`，版本不匹配时自动全量重算并原子覆写，杜绝旧缓存毒化。
+   - **可复跑对拍器与文档**：新增 `.test_scripts/wren-ch-verify.py`（`--fixtures` 离线夹具模式 + `--live` 本机真实会话只读对拍模式），并在 `.test_scripts/wren-test.sh` 增补 T191+ 守门用例；同步更新 `zoo-scripts/wren/README.md` 的 CH 口径说明。
+
+### 验收标准
+
+- **AC1（阶段一诊断闭环，人工判定）**：`docs/superpowers/plans/2026-12-06-wren-cache-hit-rate-diagnosis.md` 完整回答证据文件 §6 四个问题（A/B/C/D），含四宿主部署 diff、cc/agy 原生路径核查、pi 端到端对拍及「同会话多口径对照表」，明确「数值明显不对」的出处。判官：**人 + 架构师 north**，门禁：**G1.5**。
+- **AC2（口径与边界裁定落盘，人工判定）**：G1.5 裁定（CH 主口径、`cr == 0` 显示或隐藏、qc 原生路径删或改、60 列折叠维持范围外与否；若采累计口径则含共用 `↑in/↓out/R` 是否同步去重）写入状态文件「执行记录」。判官：**人**，门禁：**G1.5**。
+- **AC3（五宿主离线夹具守门，机检）**：离线夹具覆盖 5 宿主 ×（常规命中 / `cr=0` / 高 `cache_creation` / 压缩后 / `isSidechain` 与 0-usage 流式报错 / 原生 payload vs transcript / 旧缓存 `schema_ver` 自迁移 / `[0,100]` 钳制），显示值与独立参考公式误差 `<= 0.01%`。验证命令：`python3 .test_scripts/wren-ch-verify.py --fixtures`（exit 0）。
+- **AC4（本机真实会话可复跑对拍，机检）**：只读扫描本机真实 cc/qc/agy/pi 会话，各宿主 payload 实渲染 CH 与独立参考实现误差 `<= 0.01%` 且零未知偏差（oc 无本机真会话时在输出明示跳过并由 AC3 兜底）。验证命令：`python3 .test_scripts/wren-ch-verify.py --live`（exit 0）。
+- **AC5（既有契约与运行时预算零回退，机检）**：两行输出、色档、折叠、agy 3s 硬墙钟/容灾及全部既有 + 新增 T191+ 用例全绿。验证命令：`WREN_TEST_RES_FILE=/tmp/wren-ch-test-res.md bash .test_scripts/wren-test.sh`（exit 0，FAIL=0）。
+- **AC6（未改宿主真实配置且改动受控，机检）**：仅修改工作树内预期目录（`zoo-scripts/wren/`、`.test_scripts/`、`.test_task/`、`docs/`），不触碰 `$HOME` 下任何宿主配置。验证命令：`git status --porcelain && git diff --stat main...HEAD`。
+- **AC7（README 与实现逐字一致，人工判定）**：`zoo-scripts/wren/README.md` 的五宿主 CH 口径、数据源优先级、`cr == 0` 语义与代码完全一致，并如实注明 oc 缺少本机真会话验证。判官：**技术负责人 flint + 架构师 north**，门禁：**G2**。
+- **AC8（真机 pane 观感验收，人工判定）**：G2 后由人自行执行 `wren install` 刷新副本，在 cc/qc/pi/agy 真实会话中确认 CH 数值可信。判官：**人**，门禁：**G3**。
+
+### 风险
+
+1. **同宿主多 provider 口径不一致**：cc/pi 切不同代理或模型（如 GLM/DeepSeek vs Anthropic）时 `input_tokens` 是否含缓存可能翻转；阶段一必须按 provider 分层抽样，避免单一模型误导。
+2. **原生 `current_usage` 取样受限**：cc/agy 的实时 stdin payload 无法靠纯离线 transcript 复现；须在不改真实配置的前提下通过文档/二进制 schema 核对或一次性只读抓取验证，禁止凭猜写死字段名。
+3. **若改「会话累计」带来的去重与预算风险**：cc/qc 流式多块共享 `message.id`，增量扫描需持久化去重状态；须确保 agy 的 `SCAN_BUDGET_S=1.0` 与流式低内存不退化。
+4. **部署副本漂移**：`wren install` 拷副本而非软链，本目标不改真实配置；若 G3 前未重装，真机仍跑旧脚本，交付单须显式提醒由人执行 `wren install`。
+5. **opencode 无本机真会话**：oc 只能依据代码、`.ai_task/wren/wren-opencode-research.md` 实录样本与离线夹具验证，真机存在残余风险，须在 README 与送审单标注。
+
+### 不做
+
+- 不修改 TTFT、时长、cost、ctx%、`↑in`/`↓out` 既有口径（仅在直接影响 CH 且经 G1.5 确认时才触及共用聚合路径）。
+- 不做宽档/窄档布局改版、不调整 60 列折叠顺序（若 G1.5 确认需改折叠，另立新目标）。
+- 不改任何宿主真实配置文件，也不在测试或脚本中自动向 `$HOME` 执行 `wren install`。
+- 不介入宿主或模型代理自身的 prompt caching 策略。
+
+### 门禁计划
+
+| 门 | 时机 | 裁决者 | 放行条件 |
+|---|---|---|---|
+| **G1（方案门）** | 方案落盘且技术负责人拆解任务清单后 | 架构师 north | 清单覆盖全部 AC、可追溯、完成条件可执行、依赖无倒置且方案无歧义 |
+| **G1.5（口径定夺门）** | 阶段一诊断与多口径对照表完成后、改代码前 | **人**（架构师 north 复核技术完整性） | 过 AC1、AC2；锁定「数值不对」出处与 CH 口径，未过不得改业务代码 |
+| **G2（交付门）** | 阶段二代码/测试/文档完成后 | 技术负责人 flint 重跑验收集 + 架构师 north 终审 | 过 AC3–AC7；diff 干净、零越界改动、零测试回退 |
+| **G3（真机验收门）** | G2 通过、人执行 `wren install` 后 | **人** | 过 AC8；cc/qc/pi/agy 真实会话显示值与预期一致 |
+
+## 任务清单
+<!-- 技术负责人写。不超过 12 张卡，每张 20 行以内 -->
+| 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
+|---|---|---|---|---|---|---|
+| CH-01 | cc 深度核查：去重倍数、无效 usage、子代理、原生路径静态核查 | 只读 + diagnosis.md「cc」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
+| CH-02 | agy 原生 `current_usage` 的字段名与口径静态核查 | 只读 + diagnosis.md「agy 原生」 | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
+| CH-03 | pi 端到端对拍：真实会话、provider 分层、无效 usage | 只读 + 沙箱副本 + diagnosis.md「pi」 | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
+| CH-04 | qc 启发式误判统计、oc 口径确认 | 只读 + diagnosis.md「qc」「oc」 | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
+| CH-05 | 汇总诊断与同会话多口径对照表 | diagnosis.md | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
+| CH-06 | 对拍器 `.test_scripts/wren-ch-verify.py`（先建，对未修代码应为红） | 只新增对拍器与夹具 | AC3 AC4（提供命令） | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+| CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+| CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+| CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+| CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+
+依赖：CH-01 到 CH-04 互不依赖，都先于 CH-05。阶段二严格串行：CH-06 → CH-07 → CH-08 → CH-09 → CH-10，全部在 G1.5 通过后才开始。
+不派卡的两条：AC2 由协调者在 G1.5 把人的裁定写进「执行记录」；AC8 由人在 G3 验收。
+诊断文件：`/Users/spoon/Code/.worktrees/wren-cache-hit-rate/docs/superpowers/plans/2026-12-06-wren-cache-hit-rate-diagnosis.md`（CH-01 到 CH-04 只追加自己的一节）。
+所有卡的工作目录与分支：`/Users/spoon/Code/.worktrees/wren-cache-hit-rate`，`fix/wren-cache-hit-rate`。
+
+### CH-01 cc 深度核查
+- 目标：用真实 transcript 查清 cc 侧与 CH 有关的全部偏差来源，写入诊断文件的「cc」一节。
+- 要做的：① `↑in ↓out R` 逐行累计与按 `message.id` 去重的倍数（本会话已知 2.16 倍），CH 是否受影响；② usage 为空或为 0 的 assistant 条目覆盖末次值的次数与场景；③ 在 `~/.claude/projects/**/*.jsonl` 全量里找 `isSidechain` 条目，统计 CH 取自子代理请求的频率；④ 在 Claude Code 程序包里静态查 `context_window.current_usage` 的构造：字段名、取自哪条 usage、含不含缓存，给出文件与代码位置。
+- 完成条件：「cc」一节写完，四项各有命令与输出。由 CH-05 汇总，供人与架构师在 G1.5 判（AC1）。
+- 禁止：不改 `zoo-scripts/`；不改宿主配置；不启动 Claude Code 会话。
+- 超时：600 秒。
+
+### CH-02 agy 原生路径静态核查
+- 目标：查清 agy payload `context_window.current_usage` 的真实字段名与口径，写入诊断文件的「agy 原生」一节。
+- 要做的：① 在 agy 程序包里静态查 statusline payload 的构造：字段名、`input_tokens` 是否含缓存、有无 `cache_creation_input_tokens`；② 与 transcript 的 `cache_read_tokens` 对照；③ 静态查不到时，写明一次登录态真实抓取的做法与代价。
+- 完成条件：「agy 原生」一节写完，附命令与输出；抓取是否执行留到 G1.5 由人批准。由 CH-05 汇总（AC1）。
+- 禁止：不启动 agy；不改配置；不自行抓取。
+- 超时：600 秒。
+
+### CH-03 pi 端到端对拍
+- 目标：用真实 pi 会话验证 `wren-pi.ts` 实渲染的 CH，写入诊断文件的「pi」一节。
+- 要做的：① 参照 `.test_scripts/wren-test.sh` 驱动 `wren-pi.ts` 的 harness，把最近 3 个 `~/.pi/agent/sessions/*/*.jsonl` 复制到沙箱后喂进去，记录显示的 CH 与按最后一条 assistant 独立算出的值；② 统计末条 usage 为 0 或缺失（流式、abort、error）的情况；③ 按 provider 与 model 分层列出 `input` 是否含缓存。
+- 完成条件：「pi」一节写完，命令与输出在内。由 CH-05 汇总（AC1）。
+- 禁止：只复制真实 session 文件，不读写原件；不改代码。
+- 超时：900 秒。
+
+### CH-04 qc 与 oc
+- 目标：qc 启发式的误判统计，oc 的口径确认，写入诊断文件的「qc」「oc」两节。
+- 要做的：① qc：在 `~/.qoder/projects/*/*.jsonl` 全量上，统计 `inp >= cr` 被判为「含缓存」的请求数，以及 `inp < cr` 走回退公式的请求数；用 `context_usage_ratio`（等于 `input_tokens` 除以窗口大小）逐条验证「含缓存」的判定是否成立，列出被误判的请求（口径不含缓存且命中率低于 50% 时会被误判为含缓存）的数量与样例；② oc：读 `.ai_task/wren/wren-opencode-research.md` 的实录样本，确认 `session.tokens` 是会话累计还是末条，列出 `wren-oc.tsx` 与 `wren-oc.ts` 的取数位置。
+- 完成条件：「qc」「oc」两节写完，附命令与输出。由 CH-05 汇总（AC1）。
+- 禁止：不改代码；不改配置。
+- 超时：600 秒。
+
+### CH-05 汇总诊断与对照表
+- 目标：把 CH-01 到 CH-04 的结果汇成「同会话多口径对照表」，逐条回答证据文件第 6 节的 A、B、C、D。
+- 要做的：每宿主抽 2 到 3 个真实会话，并排给出：现行显示 / 末次有效请求 / 会话累计（cc 给出去重前后）/ `cr/(cr+cw)` / `cr=0` 时显示 `CH0.00%` 还是隐藏；记入已核实的四宿主部署 diff（cc、qc、agy、pi 与仓库 HEAD 逐字节相同）；记录 `~/.cache/wren` 样本的结构（字段、时间、是否含旧口径状态）。
+- 完成条件：诊断文件含对照表并回答完 A、B、C、D。供人与架构师在 G1.5 判（AC1）。
+- 禁止：不改代码。
+- 超时：600 秒。
+
+### CH-06 对拍器（先建）
+- 目标：新建 `.test_scripts/wren-ch-verify.py`，按 G1.5 裁定的口径实现独立参考公式。`--fixtures` 跑离线夹具（5 宿主 × 常规命中 / `cr=0` / 高 `cache_creation` / 压缩后 / `isSidechain` 与 0-usage / 原生 payload 对 transcript / 旧缓存 / `[0,100]` 钳制），`--live` 只读扫描本机 cc、qc、agy、pi 的真实会话。
+- 改动范围：只新增对拍器及其夹具数据文件，不动 payload。
+- 完成条件：两个模式都能跑完并输出逐例表；对未修正的 payload 运行 `python3 .test_scripts/wren-ch-verify.py --fixtures`，报出的失败例与阶段一诊断的已知缺陷一一对应（此时应为红，退出码非零），输出贴进交付单。
+- 禁止：不改 `zoo-scripts/wren/`；不改宿主配置；`--live` 只读。
+- 超时：900 秒。
+
+### CH-07 五宿主统一修正
+- 目标：按 G1.5 裁定修 cc、qc、agy、pi、oc 的 CH：公式、数据源、`cr == 0` 行为。qc 的原生路径删或改，并去掉 `inp >= cr` 启发式；cc 与 pi 跳过无效 usage；oc 对齐；agy 保持 3 秒硬墙钟、看门狗与两行容灾。
+- 改动范围：`zoo-scripts/wren/` 的五个 payload。
+- 完成条件：`python3 .test_scripts/wren-ch-verify.py --live` 退出码 0（AC4）；`--fixtures` 只剩「旧缓存 `schema_ver` 自迁移」一组失败，由 CH-08 收口；`git status --porcelain` 与 `git diff --stat main...HEAD` 只落在允许的目录（AC6）。
+- 超时：900 秒。
+
+### CH-08 缓存 schema_ver 自迁移
+- 目标：`wren-cc.py`、`wren-qc.py`、`wren-agy.py` 的缓存 JSON 增加整型 `schema_ver`，版本不匹配或缺失时全量重算并原子覆写。
+- 完成条件：`python3 .test_scripts/wren-ch-verify.py --fixtures` 退出码 0（AC3），`--live` 仍为 0；diff 只落在允许的目录（AC6）。
+- 超时：900 秒。
+
+### CH-09 测试守门与回归
+- 目标：`wren-test.sh` 增补 T191 起的守门用例；`.test_task/wren-test.md`、`docs/testing.md`、`INSTALL.md`、`docs/*.svg` 的用例数同步。
+- 完成条件：`WREN_TEST_RES_FILE=/tmp/wren-ch-test-res.md bash .test_scripts/wren-test.sh` 退出码 0 且 FAIL=0（AC5）；每条新增用例做一次突变测试，把核心条件改坏后必须变红，命令与输出贴进交付单。
+- 超时：900 秒。
+
+### CH-10 README
+- 目标：`zoo-scripts/wren/README.md` 写清五宿主的 CH 口径、数据源优先级、`cr == 0` 语义，并注明 oc 没有本机真会话验证。
+- 完成条件（人工判断）：README 与代码逐字一致，由 flint 与 north 在 G2 判（AC7）。
+- 超时：600 秒。
+
+### 拆解中发现的问题（G1 退回后已处理）
+1. **cc 的累计账本虚高 2.16 倍**：方案已改。末次请求口径下不动范围外的 `↑in ↓out R`，留作后续项；仅当 G1.5 裁定会话累计时才按 `message.id` 去重，并由 G1.5 决定共用账本是否同步去重（已写进 AC2）。
+2. **部署副本无漂移**：已核实，由 CH-05 记入诊断文件。
+3. **`isSidechain` 尚未在真实数据上证实**：由 CH-01 在全量里找。
+4. **G1 的定义**：方案已改为架构师裁决任务清单。
+5. **agy 的登录态抓取**：方案已改为须经 G1.5 人批准，CH-02 只做静态核查。
+6. **G1 第一次退回的四条缺口**已在本版修订：AC2 注明不派卡；对拍器提到 CH-06 并写明串行依赖；阶段二每张卡补了完成条件；CH-04 的口径描述已改正，并加上 `inp < cr` 回退次数的统计。
+
+## 执行记录
+<!-- 谁裁决谁追加一行 -->
+| 时间 | 门 | 结论 | 原因 |
+|---|---|---|---|
+| 2026-12-06 | G0 | 通过 | 人确认需求说明；补充：cc / qc / pi / agy 四个宿主上数值明显不对，未给具体数值 |
+| 2026-12-06 | 方案 | 完成 | 架构师 north 写入方案与验收标准（71 行，AC1–AC8，两阶段）；协调者转交 |
+| 2026-12-06 | 拆解 | 完成 | 技术负责人 flint 拆成 10 张卡（CH-01 到 CH-05 只读取证，CH-06 到 CH-10 待 G1.5）；提交 G1 |
+| 2026-12-06 | G1 | 退回（第 1 次） | 架构师 north：AC2 缺覆盖说明；对拍器排在 CH-08 造成依赖倒置；阶段二各卡缺完成条件；CH-04 把 qc 启发式写反 |
+| 2026-12-06 | 修订 | 完成 | 清单改为对拍器先建（CH-06）、阶段二串行并逐卡写完成条件、改正 CH-04；重新提交 G1 |
+| 2026-12-06 | G1 | 通过（第 2 次） | 架构师 north：复审五项全部满足。阶段一严格只读，未过 G1.5 不得派 CH-06 到 CH-10；CH-09 若同步根目录 `INSTALL.md` 的用例数，须在交付单明示属文档计数同步 |
+| 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
+| 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
