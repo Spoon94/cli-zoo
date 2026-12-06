@@ -119,8 +119,8 @@
 | CH-05 | 汇总诊断与同会话多口径对照表 | diagnosis.md | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-06 | 对拍器 `.test_scripts/wren-ch-verify.py`（先建，对未修代码应为红） | 只新增对拍器与夹具 | AC3 AC4 AC9（提供命令） | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 AC9 | 完成 | fix/wren-cache-hit-rate | 0 |
-| CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 进行中 | fix/wren-cache-hit-rate | 0 |
-| CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+| CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 完成 | fix/wren-cache-hit-rate | 0 |
+| CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 进行中 | fix/wren-cache-hit-rate | 0 |
 | CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 
 依赖：CH-01 到 CH-04 互不依赖，都先于 CH-05。阶段二严格串行：CH-06 → CH-07 → CH-08 → CH-09 → CH-10，全部在 G1.5 通过后才开始。
@@ -238,6 +238,8 @@
 | 2026-12-06 | 派活 | 完成 | CH-07 派给工作者 anvil |
 | 2026-12-06 | CH-07 交付门 | 通过 | flint 核验：提交 04995f7 只含五个 payload 与对拍器的 6 行 harness 修正；隔离 worktree 重跑，离线 24 例只剩 3 个旧缓存例失败、重映射场景通过、本机 15 例 0 失败；回归对拍 20 个不变场景逐字节相同、10 个缺陷场景按裁定改变；真实条件（不带 AGY_CONFIG_DIR）下坏路径重映射成功；路径穿越、FIFO 被拒绝；Python 3.8 语法与 3.9.6 实跑通过；启动耗时 +1.1ms |
 | 2026-12-06 | 裁定 | 通过 | 工作者修改了对拍器的两处 harness 缺陷（用例间缓存污染、live 的 uuid 提取多一层目录），已如实报备。协调者逐行核对：参考实现、夹具、断言未动，两处修正本身正确，予以接受。flint 在 CH-06 交付门未能发现这两处，原因是「未修代码应为红」掩盖了它们 |
-| 2026-12-06 | 派活 | 进行中 | CH-08 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | CH-08 派给工作者 anvil |
+| 2026-12-06 | CH-08 交付门 | 通过 | flint 核验：提交 7f246d5 每个 payload 只加 5 行；隔离 worktree 重跑，离线 24 例 0 失败、本机 15 例 0 失败、重映射场景通过；收敛测试通过（37MB transcript、被污染的旧缓存、50ms 预算，9 次运行断点单调推进到文件尾并得到正确值）；回归对拍无新增差异；Python 3.8 语法通过 |
+| 2026-12-06 | 派活 | 进行中 | CH-09 派给工作者 anvil |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
