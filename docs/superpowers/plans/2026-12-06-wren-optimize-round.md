@@ -80,7 +80,7 @@
 - **AC7（全套回归、Python 3.8 兼容与 CH 对拍零回退，机检）**：全量测试、目标一对拍器均全绿，payload 保持 Python 3.8 语法兼容、两行契约与 agy 3s 墙钟零回退。验证命令：`python3 -c 'import ast,pathlib; [ast.parse(p.read_text(),feature_version=(3,8)) for p in pathlib.Path("zoo-scripts/wren").glob("*.py")]' && WREN_TEST_RES_FILE=/tmp/wren-opt-res.md bash .test_scripts/wren-test.sh && python3 .test_scripts/wren-ch-verify.py --fixtures && python3 .test_scripts/wren-ch-verify.py --live`（exit 0，FAIL=0）。
 - **AC8（改动受控且不碰宿主真实配置，机检）**：diff 仅含预期仓库路径，未触碰 `$HOME` 真实宿主配置。验证命令：`git status --porcelain && git diff --stat fix/wren-cache-hit-rate...HEAD`。
 - **AC9（文档、四张 SVG、AGENTS.md 与 PR 版式单列说明，人工判定）**：`README.md`、`README.zh-CN.md`、`zoo-scripts/wren/README.md` 与 `docs/wren-{preview,card}{,.zh-CN}.svg` 与代码逐字一致；新增 `AGENTS.md`（仓库结构、测试命令、性能与资源约束、贡献指南），`CLAUDE.md` 引用它；PR 描述单列「56–65 列切入窄档」的可见变化与回退方式。判官：**技术负责人 flint + 架构师 north**（门禁 **G2**），最终版式认可由**人**在 **G3** 判。
-- **AC10（性能与资源约束，机检）**：大 transcript（≥50MB）下五宿主的内存峰值不超过输入大小的 2 倍；有缓存时热扫 CPU 时间不超过冷扫的 20%；git 超时或信号打断后无僵尸进程；交付单附测量方法与数据。验证命令：由 OP-09 的测量脚本提供，判官：**技术负责人 flint**。
+- **AC10（性能与资源约束，机检）**：大 transcript（≥50MB）下 **cc / qc / agy 三宿主**（pi/oc 是进程内插件，无 transcript 文件冷热扫路径，豁免）的内存峰值不超过输入大小的 2 倍；有缓存时热扫 CPU 时间（user+sys）不超过冷扫的 20%；git 超时或信号打断后无僵尸进程；交付单附测量方法与数据。agy 的 `SCAN_BUDGET_S=1.0` 单帧扫不完 50MB，必须先收敛到 `offset == file_size` 再测热扫。验证命令：`python3 .test_scripts/wren-perf-bench.py`（exit 0），判官：**技术负责人 flint**。
 
 ### 风险
 
@@ -100,8 +100,8 @@
 
 | 门 | 时机 | 裁决者 | 放行条件 |
 |---|---|---|---|
-| **G1（方案门）** | 目标一提 PR 后，基于本方案拆解任务清单并提交 | 架构师 north | 任务清单全覆盖 AC1–AC9、可追溯、完成条件可执行、依赖无倒置且方案无歧义 |
-| **G2（交付门）** | 全部任务卡完成后、提 PR 前 | 技术负责人 flint 重跑验收集 + 架构师 north 终审 | 过 AC1–AC9；diff 干净、零测试回退、PR 草稿已单列 56–65 列版式变化 |
+| **G1（方案门）** | 目标一提 PR 后，基于本方案拆解任务清单并提交 | 架构师 north | 任务清单全覆盖 AC1–AC10、可追溯、完成条件可执行、依赖无倒置且方案无歧义 |
+| **G2（交付门）** | 全部任务卡完成后、提 PR 前 | 技术负责人 flint 重跑验收集 + 架构师 north 终审 | 过 AC1–AC10；diff 干净、零测试回退、PR 草稿已单列 56–65 列版式变化 |
 | **G3（PR / 真机验收门）** | 提 PR 后 | **人** | 审阅 PR（重点确认 56–65 列切入窄档的版式取舍），自行 `wren install` 后真机验收 |
 
 ## 任务清单
@@ -132,7 +132,7 @@
 
 ### OP-02 cc 累计账本去重
 - 目标：`wren-cc.py` 的 `↑in ↓out R` 不再被同一条 assistant 消息的重复落盘放大。
-- 要做的：在 `scan_transcript` 的状态里维护一张有界滑动表（最近 64 个 `message.id` 对应的 in、out、cr、cw）。遇到同一个 `message.id` 时做差量替换：先减去旧值再加上新值。完全相同的重复行净增 0；流式半条之后补全 usage 时自动收敛到最终值。没有 `message.id` 的合成条目照常累加，保持既有用例通过。递增 `wren-cc.py` 的 `SCHEMA_VER`，旧缓存自动全量重算。`last_*` 的更新规则不变。
+- 要做的：在 `scan_transcript` 的状态里维护一张有界滑动表（最近 64 个 `message.id` 对应的 in、out、cr、cw）。遇到同一个 `message.id` 时做差量替换：先减去旧值再加上新值。完全相同的重复行净增 0；流式半条之后补全 usage 时自动收敛到最终值。没有 `message.id` 的合成条目照常累加，保持既有用例通过。递增 `wren-cc.py` 的 `SCHEMA_VER`（1→2），旧缓存自动全量重算。`last_*` 的更新规则不变。`seen_msgs` 加入 `ZERO_STATE` 时必须深拷贝（`dict(ZERO_STATE)` 会共享可变默认对象）。**同步更新 T201 与对拍器的 cc `missing-field` 夹具**：`schema_ver` 升为 2，并补全 `seen_msgs` 字段（只缺 `last_cache_w`），否则版本不匹配会拦截、守卫变死测试。
 - 完成条件：AC1 的命令 exit 0，即整套测试通过，且结果文件里有带 `[opt-cc-dedup]` 标记的 PASS 用例。新用例覆盖：重复行不放大；流式更新收敛终值；无 id 条目照常累加；旧 `schema_ver` 缓存自动重算。
 - 禁止：不改其它 payload；`agy` 与 `qc` 没有这个问题，不要动它们。
 - 超时：1800 秒。
@@ -141,7 +141,7 @@
 - 目标：git 超时或被信号打断后不留孤儿进程。
 - 要做的：把 `wren-agy.py` 的 `_GIT`、`_kill_git()`、`_git_child_setup(timeout)`、`sh(args, timeout=3)` 移植到 `wren-cc.py` 与 `wren-qc.py`，并加上顶层的 SIGTERM、SIGHUP、SIGINT 处理：屏蔽重入、清树、静默退出。保留 `timeout=3`，不加 agy 的 3 秒看门狗。
 - 完成条件：AC3 的命令 exit 0。新用例 `[opt-git-reap]`：假 git fork 出带标记的孙进程，在超时与三种信号打断后整树清零、无孤儿，且子进程设了 alarm。
-- 约束：`BrokenPipeError` 的静默退出不能被破坏，T119 等断管用例必须保持通过；保持 Python 3.8 语法兼容；bash 3.2 规则照旧。
+- 约束：`BrokenPipeError` 的静默退出不能被破坏：直接验证 cc/qc 断管静默退出（`| true` / `>&-`，rc=0、stderr 空）；`_on_signal` 必须 `_block_signals() → _kill_git() → os._exit(0)`，不接管 `SIGPIPE`。保持 Python 3.8 语法兼容；bash 3.2 规则照旧。
 - 超时：1800 秒。
 
 ### OP-04 cc 与 qc 的负时长守卫与缓存净化
@@ -179,10 +179,11 @@
 - 超时：1800 秒。
 
 ### OP-09 性能与资源约束验证
-- 目标：证明修复后的 wren 在大 transcript 下不引发 CPU 猛增、内存异常增长或僵尸进程。
-- 要做的：① 构造一个 50MB 以上的合成 cc transcript（含大量重复 `message.id`），测量 `wren-cc.py` 的冷扫与热扫（有缓存）的 CPU 时间、内存峰值（`resource.getrusage` 或 `/usr/bin/time -l`）、以及结束后是否有子进程残留。② 对 qc、agy 做同样测量。③ 测量增量扫描：第一次运行后追加 1MB，第二次运行的 CPU 时间应远小于冷扫。④ 验证 git 超时后的进程树清零（OP-03 的用例已覆盖，这里再独立测一次）。⑤ 把测量方法与结果写进交付单，作为 AC10 的证据。
-- 完成条件：交付单包含五宿主（或至少 cc、qc、agy）的冷扫/热扫 CPU 时间、内存峰值、僵尸进程计数；大 transcript 下内存峰值不超过输入大小的 2 倍；热扫 CPU 时间不超过冷扫的 20%。
-- 禁止：不改 payload；测量脚本放在 /tmp 下，不进仓库。
+- 目标：证明修复后的 wren 在大 transcript 下不引发 CPU 猛增、内存异常增长或僵尸进程。范围是 **cc / qc / agy 三宿主**（pi/oc 是进程内插件，无 transcript 文件冷热扫路径，豁免）。
+- 要做的：① 构造一个 50MB 以上的合成 cc transcript（含大量重复 `message.id`），测量 `wren-cc.py` 的冷扫与热扫（有缓存）的 CPU 时间（user+sys）、内存峰值（`resource.getrusage`）、以及结束后是否有子进程残留（`ps -eo stat,args` 检查 `Z` 态与标记子进程）。② 对 qc、agy 做同样测量。③ 测量增量扫描：第一次运行后追加 1MB，第二次运行的 CPU 时间应远小于冷扫。④ 验证 git 超时后的进程树清零（OP-03 的用例已覆盖，这里再独立测一次）。⑤ 把测量方法与结果写进交付单，作为 AC10 的证据。
+- **agy 的 SCAN_BUDGET_S=1.0 陷阱**：50MB transcript 下单帧扫不完会提前停在 1s。必须先循环跑到 `offset == file_size` 收敛完成（记累计 CPU 与单帧峰值 RSS），再测热扫；或另跑一组 `WREN_AGY_SCAN_BUDGET=5.0` 对照。
+- 完成条件：交付单包含 cc、qc、agy 的冷扫/热扫 CPU 时间（user+sys）、内存峰值、僵尸进程计数；大 transcript 下内存峰值不超过输入大小的 2 倍；热扫 CPU 时间不超过冷扫的 20%。测量脚本放进 `.test_scripts/wren-perf-bench.py`（轻量、可复跑），固定生成参数与口径。
+- 禁止：不改 payload。
 - 超时：1800 秒。
 
 ## 执行记录
