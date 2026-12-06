@@ -119,7 +119,7 @@
 | OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
 | OP-09 | 性能与资源约束验证：大 transcript 的 CPU、内存、僵尸进程 | 只跑测量并写交付单，不改 payload | AC10 | 待派 | perf/wren-optimize-round | 0 |
 | OP-10 | cc 与 qc 的冷扫断点续扫与单行上限（裁定 D11） | wren-cc.py、wren-qc.py、wren-perf-bench.py、wren-ch-verify.py、wren-test.sh | AC11 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 1 |
-| OP-11 | 文档同步：扫描预算、单行上限、信号兜底推广到 cc 与 qc | AGENTS.md、zoo-scripts/wren/README.md、docs/testing.md | AC9 | 待派 | perf/wren-optimize-round | 0 |
+| OP-11 | 文档同步：扫描预算、单行上限、信号兜底推广到 cc 与 qc | AGENTS.md、zoo-scripts/wren/README.md、docs/testing.md | AC9 | 完成 | perf/wren-optimize-round | 0 |
 
 依赖：严格串行 OP-01 → OP-02 → … → OP-09 → OP-10。OP-10 在 OP-09 之后，它要改 OP-09 的基准脚本。OP-02、OP-03、OP-04、OP-05 都改 wren-cc.py，OP-02 到 OP-06 都改 wren-test.sh，并行会互相踩。OP-09 只跑测量，放在最后。
 所有卡的工作目录与分支：`~/Code/.worktrees/wren-optimize-round`，`perf/wren-optimize-round`。
@@ -229,4 +229,6 @@
 | 2026-12-06 | 派活 | 完成 | OP-10 第 1 次退回卡派给工作者 anvil |
 | 2026-12-06 | OP-10 交付门 | 通过（第 1 次退回的处理） | 提交 1d7ab71 改了 5 个文件、22 行，正好是退回卡的三处：cc 与 qc 的 SCAN_BUDGET_S 由 1.0 改 0.3（常量与文档字符串同步），基准的 resume 组去掉预算环境变量、改用默认配置，兜底函数三处异常捕获改为 BaseException，对拍器 run_py_host 的收敛上限由 30 放宽到 80，T203 的注释更新而断言未动；断点续扫、单行上限、去重的逻辑一行没动。flint 在隔离 worktree 复核，启动时未设任何 WREN_ 变量：基准通过，冷扫 50 MiB 分 12 帧（cc）与 11 帧（qc）收敛，resume 组 100 MiB 在每帧被取消的条件下 cc 23 帧、qc 20 帧到文件末尾，峰值内存 21 到 22 MiB，giant 组峰值由 219 MiB 降到 36 MiB，git 清树 12 例通过且信号路径两行；对拍器离线 48 例、本机 24 例都 0 失败，本机样本里包含最大的 105 MiB 会话 f3f56801，在 80 帧内收敛；套件 207/206/0/1，T203 与 T207 通过 |
 | 2026-12-06 | 对比 | 证据 | 修复前后直接对比，同一脚本、同样条件（69 MiB，宿主每 1 秒取消一次，默认配置），只换代码版本：修复前的 main 上 cc 冷扫 120 帧全部被取消，offset 始终为 0，每帧零行输出、返回码 -15，121 秒后仍未扫完；修复后 19 帧收敛到 100%，每帧两行、返回码 0，8.5 秒扫完。这是本轮优化最直接的证据 |
-| 2026-12-06 | 派活 | 进行中 | OP-11（文档同步）派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-11（文档同步）派给工作者 anvil |
+| 2026-12-06 | OP-11 交付门 | 通过 | 提交 8e32ea8 只改 3 个文档（AGENTS.md、wren README、docs/testing.md），没有碰代码与测试。flint 逐句对代码：三宿主的扫描预算默认值（cc 与 qc 0.3 秒、agy 1.0 秒）、单行 8 MiB 与累计 64 MiB、三个预算覆盖变量的钳制范围与回落值、信号两行兜底、基准的判据，全部一致；AGENTS.md 里「cc 与 qc 没有单行上限」的旧说法已删。README 里没有「cc 与 qc 静默退出」的说法，三处「静默」说的都是别的事，未误改。一处不准确由 flint 修正（提交见下）：AGENTS.md 把信号兜底写成了不加限定的总则，读起来像五个宿主都有信号处理，实际只有 cc、qc、agy 这三个外部命令有，pi 与 oc 是进程内插件 |
+| 2026-12-06 | 终验收 | 进行中 | 全部任务卡已完成（OP-01 到 OP-11，另含 OP-06b）。在隔离 worktree 把 AC1 到 AC11 的命令重跑一遍，然后送 north 终审 |
