@@ -1,0 +1,136 @@
+# wren 缓存命中率（CH）诊断
+
+按宿主记录 CH 偏差来源的只读取证；结论先行，每项附命令与输出。本轮只覆盖 cc。
+
+## cc
+
+**结论先行**
+
+1. **累计口径被重复行放大 2.0–2.5 倍，但 CH（末次请求）不受影响**：本会话 `2cb1a068…` 的 `↑in` 逐行累计是去重值的 **2.16 倍**（`↓out` 2.53×、`R` 1.87×），四个会话复核倍数 1.87–2.58；重复行是同一 `message.id` 的流式快照/重复落盘，**末条请求的 usage 不变**，所以按末次请求定义的 CH 不变。只有改成累计口径才会被放大（本会话累计 CH 97.12%，去重累计 97.49%，末次 99.92%）。
+2. **空/零 usage 条目会覆盖 transcript 末次值**：60,954 条 assistant 里 211 条（0.35%）为空/全零。其中 142 条是非 synthetic 模型的**流式半条**（27 个会话，123 条在同 `message.id` 后续还有完整 usage）；69 条是 `<synthetic>`（54 条 API error，15 条其它）。**4 个会话的最后一条 assistant 就是 synthetic 零 usage**（3 条 api_error），wren 的 transcript 回退会把 CH 归零/隐藏，而 Claude Code 自己的 `NF` 过滤会跳过 synthetic——这是「原生值 vs transcript 回退值」的真实分歧点。正常有原生 `current_usage` 时被掩盖。
+3. **CH 不会取自子代理请求**：46 个主会话 `.jsonl` 里 `isSidechain` assistant 条目为 **0**；8,752 条 sidechain assistant 全部在 98 个 `<session>/subagents/agent-*.jsonl` 独立子代理 transcript 里（另有 16,012 条任意类型 sidechain 条目）。主会话的 `transcript_path` 指向主文件，所以「CH 取自子代理」的频率是 **0/46**。若将来宿主把 sidechain 条目并进主 transcript，wren-cc 目前不过滤 `isSidechain`，届时会取到子代理请求。
+4. **`context_window.current_usage` 的构造已静态定位**：它是**本会话 messages 数组里最后一条有效 assistant 的 usage 原对象**（`Y3e` 反向扫描 + `NF` 过滤）；字段为 `input_tokens` / `output_tokens` / `cache_creation_input_tokens` / `cache_read_input_tokens`（`input_tokens` 不含缓存）；`total_input_tokens` 与 `used_percentage` 都是 `input + cache_creation + cache_read`（含缓存）。wren-cc 原生路径 `in+cr+cw` 与 CH=`cr/(in+cr+cw)` 与宿主语义一致。
+
+### ① 逐行累计 vs 按 message.id 去重，以及 CH
+
+命令（脚本在 `/tmp/ch_cc_focus.py`；全量统计在 `/tmp/ch_cc_global.py`）：
+
+```
+python3 /tmp/ch_cc_focus.py
+```
+
+输出（4 个不同会话）：
+
+| 会话 | assistant 行 / 唯一 id | 重复 id | `↑in` 倍数 | `↓out` 倍数 | `R` 倍数 | 末次 CH | 累计 CH（原始/去重） |
+|---|---|---|---|---|---|---|---|
+| `-Users-spoon-Code-cli-zoo/2cb1a068…`（本会话） | 6376 / 3657 | 2719（不同 usage 的 0） | **2.16×** | 2.53× | 1.87× | 99.92% | 97.12% / 97.49% |
+| `-Users-spoon-Code-skill-vault/ab5ab4c5…` | 5920 / 2582 | 3338（41） | 2.18× | 2.49× | 2.35× | —（末条 synthetic 零 usage） | 96.66% / 96.41% |
+| `-Users-spoon-Code-skill-vault/b689a251…` | 7108 / 3081 | 4027（0） | 2.57× | 2.58× | 2.30× | 99.89% | 98.06% / 98.26% |
+| `-Users-spoon-Documents-obsidian-Orbit/f3f56801…` | 8970 / 3922 | 5048（3） | 2.25× | 2.48× | 2.29× | 99.82% | 97.40% / 97.35% |
+
+全量 144 个文件、60,954 条 assistant：
+
+```
+in 773,096,691 → 345,182,977（2.24×）
+out 54,973,813 → 22,263,170（2.47×）
+R 24,262,330,087 → 12,142,464,102（2.00×）
+message.id 出现次数分布：1×9680、2×12099、3×6670、4×930 … 最多 35 次；重复 id 20,225 个
+```
+
+- 重复行是**同一条 assistant 消息的多次落盘**（流式快照/重复写），本会话 2,719 个重复 id 的 usage **全部完全相同**，且 occurrence 全部连续（non-contig=0）；b689a251 同样 0 个不同。
+- 只有流式半条会让同一 id 的 usage 不同（ab5ab4c5 有 41 个、f3f56801 有 3 个）；去重保留最后一条 = 末次请求，CH 取到的仍是最终值。
+- 结论：**重复累计只污染 `↑in/↓out/R` 账本（2.0–2.5×），不改写末次请求的 CH**；若 CH 采用累计口径则会被同步放大，且原始/去重的累计 CH 还会因 `in` 与 `R` 放大倍数不同而差 0.06–0.41pp。
+
+### ② usage 为空/为 0 的条目
+
+命令（`/tmp/ch_cc_scan.py`、`/tmp/ch_cc_last.py`）：
+
+```
+python3 /tmp/ch_cc_scan.py    # 零/空 usage 分类
+python3 /tmp/ch_cc_last.py    # 流式半条与末条覆盖
+```
+
+输出要点：
+
+```
+assistant=60940  usage 非零=60729  usage 空/零=211（0.35%）
+分类：all_zero+no_stop_reason 124；all_zero 18；all_zero+synthetic 15；all_zero+api_error+synthetic 54
+非 synthetic 的流式半条：142 条 / 27 个会话（glm-5.3 97、mimo 12、grok-4.5 9、deepseek 5…）
+  其中 123 条在同 message.id 后续还有完整 usage（同一条消息的流式快照）
+最后一条 assistant 为空/零的会话：4 个（全部 model=<synthetic>，3 个 isApiErrorMessage=true）
+```
+
+- **场景**：① 流式进行中——半条 thinking/工具块先以 `{input_tokens:0, output_tokens:0}` 落盘，完整 usage 随后到达（142 条，123 条有后续）；② abort/API error——`isApiErrorMessage=true` 的 `<synthetic>` 条目，usage 全零（54 条）；③ 其它 synthetic 占位（15 条，含 "No response requested."）。
+- **覆盖末次值**：wren-cc 的 transcript `accumulate()` 对每条 `type=assistant` 条目都写 `last_prompt_tokens/last_cache_r`（空 usage → 0），不区分 synthetic。**有 4 个会话最后一条就是这种条目**（3 个 api_error、1 个其它 synthetic），若走 transcript 回退，CH 会被隐藏；Claude Code 自己的 `NF` 会跳过 `<synthetic>`/synthetic 文本，`current_usage` 仍是上一条真实请求。流式半条的覆盖是瞬时的，同 id 完整条目到达后自我修正；但轮询恰好落在半条之后时会短暂隐藏 CH。
+- 本机 `usage.iterations` 非空条目为 **0**（60,946 条 assistant usage），Claude Code `ble()` 的 iteration 分支在本机不生效。
+
+### ③ isSidechain 与「CH 取自子代理」的频率
+
+命令：
+
+```
+python3 /tmp/ch_cc_follow.py
+find ~/.claude/projects -path '*/subagents/*' -name '*.jsonl' | wc -l
+```
+
+输出要点：
+
+```
+文件桶：main 46 / subagents 98（另有 0 个根部 agent-*）
+sidechain assistant 条目：agent_files=8752  main_files=0
+isSidechain（任意类型）：16012 条，全部在 subagents 文件
+主会话最后一条有效 usage 是 sidechain：0 / 46
+```
+
+- 子代理会话有独立 transcript（98 个 `agent-*.jsonl`，8,752 条 assistant），主会话 `messages` 数组里没有 `isSidechain` 条目，CC 的 `Y3e` 也只在主 messages 里取末条。
+- 所以实际状态栏的 CH **从不来自子代理**（0/46）；「取自子代理」只会在把 `transcript_path` 指向子代理文件时发生（当前宿主不这样做）。wren-cc 不过滤 `isSidechain`，这是潜在风险而非当前偏差。
+
+### ④ Claude Code 程序包里的 `context_window.current_usage` 构造
+
+程序包：`/usr/local/Caskroom/claude-code@latest/2.1.318/claude`（Mach-O x86_64，`claude --version` = 2.1.318；JS 以字符串形式内嵌在二进制里）。
+
+命令与定位：
+
+```
+grep -abo "current_usage" <binary>   # 143722240 / 282563967 / 283948920
+grep -abo "function Vst" <binary>    # 283948700
+grep -abo "function Y3e" <binary>    # 281709446
+grep -abo "function NF"  <binary>    # 281708519
+grep -abo "function ble" <binary>    # 281706094
+grep -abo "function ATr" <binary>    # 274017958
+dd if=<binary> bs=1 skip=283948700 count=2200 | strings -n 4
+```
+
+构造代码（offset 283948700，原样摘录）：
+
+```js
+function Vst(e,n){let r=ATr(e,n);return{
+  total_input_tokens:e?e.input_tokens+e.cache_creation_input_tokens+e.cache_read_input_tokens:0,
+  total_output_tokens:e?.output_tokens??0,
+  context_window_size:n,
+  current_usage:e,                       // ← 原对象，即最后一条有效 assistant 的 usage
+  used_percentage:r.used,
+  remaining_percentage:r.remaining}}
+```
+
+调用点（offset 283951032）：`context_window:Vst(rt,Qe)`，其中 `rt=Y3e(y)`、`y=messages`（会话消息数组）。
+
+取值链：
+
+- `Y3e`（offset 281709446）：从 `messages` **倒序**找第一条 `NF()` 为真的条目，交给 `ble()`。
+- `NF`（offset 281708519）：要求 `type==="assistant"`、`message` 里有 `usage`、`message.content[0].text` 不在 synthetic 集合 `h9e=new Set([oA,du,gR,dh,P2])`（`P2="No response requested."`，offset 270347333）、`message.model !== "<synthetic>"`、`isUnmetered !== true`；否则跳过。
+- `ble`（offset 281706094）：把四个字段 `??0` 归一化；若 `usage.iterations` 是数组且非空，取最后一条非 advisor/compaction 的 iteration 覆盖四字段（本机 transcript 中 iterations 全为空/缺失，此分支未触发）。
+- `ATr`（offset 274017958）：`used% = round((input_tokens + cache_creation_input_tokens + cache_read_input_tokens) / context_window_size * 100)`，钳 0–100。
+
+字段与口径结论：
+
+| 字段 | 取值 | 含缓存？ |
+|---|---|---|
+| `current_usage.input_tokens` | 最后一条有效 assistant 的 API usage 原值 | **不含**（缓存单列） |
+| `current_usage.cache_creation_input_tokens` / `cache_read_input_tokens` | 同上 | 缓存字段本身 |
+| `current_usage.output_tokens` | 同上 | — |
+| `total_input_tokens` | `input + cache_creation + cache_read` | **含** |
+| `used_percentage` / `remaining_percentage` | 用上面三者之和 ÷ `context_window_size` | **含** |
+| synthetic 过滤 | `<synthetic>`、`No response requested.` 等 5 种文本、`isUnmetered` | 跳过，不参与末次值 |
+
+因此 wren-cc 的原生路径（`native_prompt = input + cache_read + cache_creation`，CH = `cache_read / native_prompt`）与宿主语义一致；本次核查中 cc 侧唯一可复现的偏差面是 **transcript 回退不跳过 synthetic 末条**（4/144 会话）与**逐行累计未按 message.id 去重**（2.0–2.5×，只影响 `↑in/↓out/R`，不影响末次 CH）。
