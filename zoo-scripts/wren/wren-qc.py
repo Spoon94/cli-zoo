@@ -735,7 +735,7 @@ def main():
     # 探测链永远兜底 80，窄档在真身进程不可达）。代码与测试保留（T109/T140
     # 显式设 COLUMNS 驱动），等 qoder 官方给 statusline payload 加宽度字段后
     # 删掉本开关即恢复。显式开关：WREN_QC_NARROW=1 强制按 COLUMNS 判档。
-    narrow = (os.environ.get("WREN_QC_NARROW") == "1") and term_w <= 55
+    narrow = (os.environ.get("WREN_QC_NARROW") == "1") and term_w <= 65
     if narrow:
         # 地板不钳 24（对齐 cc：钳 24 会让 COLUMNS<29 的行按 24 格排版、实际
         # 超终端宽。钳 4 = 段级丢段可工作的最小值）

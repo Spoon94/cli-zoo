@@ -299,10 +299,10 @@ export default function (pi: ExtensionAPI) {
 					// 分支有无由 porcelain 的 # branch.head 判断（"(" 开头 = detached = 无分支），
 					// 与 wren.py 完全同规则；getGitBranch() 只提供显示名与 onBranchChange 响应性
 					const hasBranch = !!branch && git.head !== "" && git.head !== "(detached)"; // 字面 ( 开头的真分支不误判（猎杀五轮 B-2b）
-					// 窄档（≤55 列，与 cc 同契约）：预算按实绘宽 width−5 收（宿主左缩进 +
+					// 窄档（≤65 列，与 cc 同契约）：预算按实绘宽 width−5 收（宿主左缩进 +
 					// 尾部留白/省略号），地板 max(4, …) 不钳 24——钳 24 会让更窄的行按 24 格
-					// 排版/截断，实际输出超终端宽、宿主切行炸版。宽档（≥56）零变化。
-					const narrow = width <= 55;
+					// 排版/截断，实际输出超终端宽、宿主切行炸版。宽档（≥66）零变化。
+					const narrow = width <= 65;
 					const termW = narrow ? Math.max(4, width - 5) : width;
 					// 行1 梯子（与 wren-cc.py 同一套穷举）：永不丢 dmg / herdr 坐标 / pi 徽标；
 					// 溢出让位顺序（循环序 = 牺牲序，外层更晚牺牲，终审九轮 #2 与 cc/qc

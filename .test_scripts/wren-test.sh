@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 204 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 205 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -1808,25 +1808,25 @@ else
             node --import "$PI_DIR/register.mjs" "$PI_DIR/harness.mjs" 2>/dev/null | tail -1
     }
     # 梯子阀值随 TTFT_BUDGET 变（现 11 格）：全在 ≥ 81 / 丢TTFT 69-80 / 丢CH 60-68 / 丢CP ≤ 59
-    t73_w90="$(t73_run 90)"; t73_w75="$(t73_run 75)"
-    t73_w65="$(t73_run 65)"; t73_w55="$(t73_run 55)"
+    t73_w90="$(t73_run 90)"; t73_w80="$(t73_run 80)"
+    t73_w66="$(t73_run 66)"; t73_w65="$(t73_run 65)"
     t73_ok=1
     # 90：三段全在
     printf '%s' "$t73_w90" | grep -qF "TTFT 12s" || t73_ok=0
     printf '%s' "$t73_w90" | grep -qF "CH96.34%" || t73_ok=0
     printf '%s' "$t73_w90" | grep -qF "CP1" || t73_ok=0
-    # 75：先丢 TTFT
-    printf '%s' "$t73_w75" | grep -qE 'TTFT [0-9]' && t73_ok=0
-    printf '%s' "$t73_w75" | grep -qF "CH96.34%" || t73_ok=0
-    # 65：再丢 CH
-    printf '%s' "$t73_w65" | grep -qF "CH96.34%" && t73_ok=0
-    printf '%s' "$t73_w65" | grep -qF "CP1" || t73_ok=0
-    # 55：窄档（≤55，与 cc T107 / qc T109 同契约）——短形 + 紧分隔；R/CP 本就
-    # 不进段表；⏱ 升铁律（丢序 CP→CH），thinking 缩写 xh（十轮裁定后 45 ≤ 50 全在）
-    printf '%s' "$t73_w55" | grep -qF "743K/117K|◈96.34%|▄28% ⏱12s|claude-opus-5 · xh" || t73_ok=0
-    printf '%s' "$t73_w55" | grep -qF "CP1" && t73_ok=0
-    # 宽档三档（90/75/65）都不剔：账本头、ctx%、模型名；55 窄档同段以短形在场
-    for l in "$t73_w90" "$t73_w75" "$t73_w65"; do
+    # 80：先丢 TTFT
+    printf '%s' "$t73_w80" | grep -qE 'TTFT [0-9]' && t73_ok=0
+    printf '%s' "$t73_w80" | grep -qF "CH96.34%" || t73_ok=0
+    # 66：再丢 CH（仍宽档；≤65 才切窄）
+    printf '%s' "$t73_w66" | grep -qF "CH96.34%" && t73_ok=0
+    printf '%s' "$t73_w66" | grep -qF "CP1" || t73_ok=0
+    # 65：窄档（≤65，与 cc T107 / qc T109 同契约）——短形 + 紧分隔；R/CP 本就
+    # 不进段表；⏱ 升铁律（丢序 CP→CH），thinking 缩写 xh
+    printf '%s' "$t73_w65" | grep -qF "743K/117K|◈96.34%|▄28% ⏱12s|claude-opus-5 · xh" || t73_ok=0
+    printf '%s' "$t73_w65" | grep -qF "CP1" && t73_ok=0
+    # 宽档三档（90/80/66）都不剔：账本头、ctx%、模型名；65 窄档同段以短形在场
+    for l in "$t73_w90" "$t73_w80" "$t73_w66"; do
         printf '%s' "$l" | grep -qF "↑743K ↓117K" || t73_ok=0
         printf '%s' "$l" | grep -qF "28.42%/1M" || t73_ok=0
         printf '%s' "$l" | grep -qF "claude-opus-5" || t73_ok=0
@@ -1834,7 +1834,7 @@ else
     if [[ $t73_ok -eq 1 ]]; then
         pass T73 "line2 ladder drop order TTFT -> CH -> CP; core segments never dropped"
     else
-        fail T73 "w90=[$t73_w90] w75=[$t73_w75] w65=[$t73_w65] w55=[$t73_w55]"
+        fail T73 "w90=[$t73_w90] w80=[$t73_w80] w66=[$t73_w66] w65=[$t73_w65]"
     fi
 fi
 
@@ -1990,7 +1990,7 @@ EOF2
     }
     t80_ok=1; t80_seen=""; t80_qseen=""; t80_err=""
     t80_qttft=0 t80_qch=0 t80_qcp=0
-    for w in 90 81 80 70 65 60; do
+    for w in 90 81 80 70 66; do
         cc80=$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"effort":{"level":"xhigh"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T80_TR" \
             | NO_COLOR=1 COLUMNS=$w WREN_CACHE_DIR="$BOX/c80-$w" python3 "$CC_PAYLOAD" 2>/dev/null | tail -1)
         qc80=$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"effort":"xhigh","context_window":{"context_window_size":1000000,"used_percentage":28.42},"transcript_path":"%s"}' "$T80_TR_QC" \
@@ -2013,11 +2013,11 @@ EOF2
     # （81 是「全在」的临界点：预算常量差 1 格就会在这一档暴露。
     #  ≤55 是 cc 独有的窄档短形层——CC 宿主实绘宽 ≈ COLUMNS−5 且输入框已带模型，
     #  同构断言只覆盖宽档，窄档由 T107 单钉）
-    if [[ $t80_ok -eq 1 && "$t80_seen" == " TCP TCP -CP -CP --P --P" ]] \
-       && [[ "$t80_qseen" == " TCP -CP -CP -CP --P --P" ]] \
+    if [[ $t80_ok -eq 1 && "$t80_seen" == " TCP TCP -CP -CP --P" ]] \
+       && [[ "$t80_qseen" == " TCP -CP -CP -CP --P" ]] \
        && [[ $t80_qttft -gt 0 && $t80_qch -gt 0 ]] \
        && [[ $t80_qttft -gt $t80_qch ]]; then
-        pass T80 "cc/pi ladder identical (w90/81/80/70/65/60:$t80_seen); qc ladder pinned:$t80_qseen"
+        pass T80 "cc/pi ladder identical (w90/81/80/70/66:$t80_seen); qc ladder pinned:$t80_qseen"
     else
         fail T80 "seen:[$t80_seen] qc_drops=$t80_qttft/$t80_qch/$t80_qcp mismatch:$t80_err"
     fi
@@ -2690,7 +2690,7 @@ else
 fi
 
 # ============================================================
-# T107: cc 窄档（≤55 列，移动端 herdr 会把 pane PTY 拖成 51 列）——
+# T107: cc 窄档（≤65 列，移动端 herdr 会把 pane PTY 拖成 51 列）——
 #       预算按实绘宽 COLUMNS−5 收（宿主左缩进 2 + 尾部留白/省略号）；
 #       用户裁定取舍：R/CP 窄档不进段表、CH 两位小数原样但前缀换 ◈、
 #       ctx% 整数 + 四分位块高图标（▂<25 ▄<50 ▆<75 █≥75，与色档 70/90
@@ -2750,11 +2750,11 @@ else
 fi
 
 # ============================================================
-# T108: pi 窄档（≤55 列，与 cc T107 / qc T109 同一款）：预算 WIDTH−5 地板 4、
+# T108: pi 窄档（≤65 列，与 cc T107 / qc T109 同一款）：预算 WIDTH−5 地板 4、
 #       in/out 短形（去 ↑/↓ 与空格，/ 分向）、◈CH、▂▄▆█ ctx（整数 + 四分位
 #       块高，与色档 70/90 正交）、⏱TTFT（预算 ⏱⏱99m59s 8 格防 iOS 表情宽）、
 #       R/CP 不进段表、紧分隔 |、丢序 CP→TTFT→CH、行1 时长不渲染、徽标锁定。
-#       宽档边界 56 仍走宽档形态（R/CH 原样），钉「≤55 才切窄」。
+#       宽档边界 66 仍走宽档形态（R/↑↓ 原样），钉「≤65 才切窄」。
 # ============================================================
 if [[ "$TS_OK" -ne 1 ]]; then
     skip T108 "node with .ts type-stripping not available"
@@ -2767,7 +2767,7 @@ else
             node --import "$PI_DIR/register.mjs" "$PI_DIR/harness.mjs" 2>/dev/null | tail -1
     }
     t108_51="$(t108_run 51)"; t108_44="$(t108_run 44)"; t108_42="$(t108_run 42)"; t108_36="$(t108_run 36)"
-    t108_56="$(t108_run 56)"   # 宽档边界（MODEL=m 时 CH 仍在，与 55 窄档形态对照）
+    t108_66="$(t108_run 66)"   # 宽档边界（R/↑↓ 原样，与 65 窄档形态对照）
     t108_90="$(t108_run 90 claude-opus-5)"
     t108_q12="$(t108_run 51 m 12)"; t108_q37="$(t108_run 51 m 37)"
     t108_q62="$(t108_run 51 m 62)"; t108_q80="$(t108_run 51 m 80)"; t108_q96="$(t108_run 51 m 96)"
@@ -2795,12 +2795,11 @@ else
     printf '%s' "$t108_42" | grep -qF "117K|▄28% ⏱12s" || t108_ok=0
     printf '%s' "$t108_36" | grep -qF "◈" && t108_ok=0
     printf '%s' "$t108_36" | grep -qF "117K|▄28% ⏱12s" || t108_ok=0
-    # 56 = 宽档边界：R/↑↓ 原样、无 ⏱/◈（与 55 窄档形态互斥；MODEL=m 时 56 实宽
-    # 68→丢⏱ 57→丢◈ 48，R 在场即宽档形）
-    printf '%s' "$t108_56" | grep -qF "R19.6M" || t108_ok=0
-    printf '%s' "$t108_56" | grep -qF "↑743K ↓117K" || t108_ok=0
-    printf '%s' "$t108_56" | grep -qF "⏱" && t108_ok=0
-    printf '%s' "$t108_56" | grep -qF "◈" && t108_ok=0
+    # 66 = 宽档边界：R/↑↓ 原样、无 ⏱/◈（与 65 窄档形态互斥）
+    printf '%s' "$t108_66" | grep -qF "R19.6M" || t108_ok=0
+    printf '%s' "$t108_66" | grep -qF "↑743K ↓117K" || t108_ok=0
+    printf '%s' "$t108_66" | grep -qF "⏱" && t108_ok=0
+    printf '%s' "$t108_66" | grep -qF "◈" && t108_ok=0
     # 90 宽档全量（长模型名）
     printf '%s' "$t108_90" | grep -qF "R19.6M CH96.34% CP1 | 28.42%/1M TTFT 12s | claude-opus-5" || t108_ok=0
     # 身份组缩短：窄档去 '[1m]' 后缀 + thinking 缩写；宽档不缩（原样保留）
@@ -2822,12 +2821,12 @@ else
     if [[ $t108_ok -eq 1 ]]; then
         pass T108 "pi narrow tier: short-form/◈/▂▄▆█/⏱ iron law, CP→CH drop, identity shortened, quartile matrix"
     else
-        fail T108 "51=[$t108_51] 44=[$t108_44] 42=[$t108_42] 36=[$t108_36] 56=[$t108_56] 90=[$t108_90] l1=[$t108_l1] q12=[$t108_q12] q37=[$t108_q37] q62=[$t108_q62] q80=[$t108_q80] q96=[$t108_q96]"
+        fail T108 "51=[$t108_51] 44=[$t108_44] 42=[$t108_42] 36=[$t108_36] 66=[$t108_66] 90=[$t108_90] l1=[$t108_l1] q12=[$t108_q12] q37=[$t108_q37] q62=[$t108_q62] q80=[$t108_q80] q96=[$t108_q96]"
     fi
 fi
 
 # ============================================================
-# T109: qc 窄档（≤55 列，与 cc T107 同一款）：预算 COLUMNS−5 地板 4、
+# T109: qc 窄档（≤65 列，与 cc T107 同一款）：预算 COLUMNS−5 地板 4、
 #       in/out 短形 743K/117K、◈CH、四分位 ▂▄▆█ + 整数%、⏱ 前缀、
 #       R/CP 不进段表、紧分隔 |、丢序 CP→TTFT→CH（⏱ 先于 ◈ 丢）、
 #       行1 时长不渲染 + herdr/qc 徽标保留；宽档（90）零变化。
@@ -2852,13 +2851,13 @@ t109_ctx() {
         "$(( $1 * 10000 ))" "$T109_TR" \
         | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 WREN_CACHE_DIR="$BOX/c109x-$1" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1
 }
-t109_55="$(t109_at 55)"; t109_51="$(t109_at 51)"; t109_42="$(t109_at 42)"; t109_36="$(t109_at 36)"
+t109_65="$(t109_at 65)"; t109_51="$(t109_at 51)"; t109_42="$(t109_at 42)"; t109_36="$(t109_at 36)"
 t109_90="$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T109_TR" \
     | NO_COLOR=1 COLUMNS=90 WREN_CACHE_DIR="$BOX/c109-90" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
 t109_l1="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T109_TR" \
     | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=51 HERDR_WORKSPACE_ID=w9 HERDR_TAB_ID=w9:t1 HERDR_PANE_ID=w9:p1 WREN_CACHE_DIR="$BOX/c109-l1" python3 "$QC_PAYLOAD" 2>/dev/null | head -1)"
 t109_q12="$(t109_ctx 12)"; t109_q37="$(t109_ctx 37)"; t109_q62="$(t109_ctx 62)"; t109_q80="$(t109_ctx 80)"; t109_q96="$(t109_ctx 96)"
-if printf '%s' "$t109_55" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh" \
+if printf '%s' "$t109_65" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh" \
    && printf '%s' "$t109_51" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh" \
    && ! printf '%s' "$t109_51" | grep -qF "R19.6M" \
    && ! printf '%s' "$t109_51" | grep -qF "CP1" \
@@ -2878,7 +2877,7 @@ if printf '%s' "$t109_55" | grep -qF "743K/117K|◈100.00%|▄28% ⏱12s|m · xh
    && printf '%s' "$t109_q96" | grep -qF "█96%"; then
     pass T109 "qc narrow tier mirrors cc: short in/out, ◈/▂▄▆█/⏱, CP->TTFT->CH order, wide untouched"
 else
-    fail T109 "55=[$t109_55] 51=[$t109_51] 42=[$t109_42] 36=[$t109_36] 90=[$t109_90] l1=[$t109_l1] q12=[$t109_q12] q37=[$t109_q37] q62=[$t109_q62] q80=[$t109_q80] q96=[$t109_q96]"
+    fail T109 "65=[$t109_65] 51=[$t109_51] 42=[$t109_42] 36=[$t109_36] 90=[$t109_90] l1=[$t109_l1] q12=[$t109_q12] q37=[$t109_q37] q62=[$t109_q62] q80=[$t109_q80] q96=[$t109_q96]"
 fi
 
 # ============================================================
@@ -4523,7 +4522,7 @@ for t157_cols in 80 60 40 30; do
     t157_out="$(agy_out "$BOX/c157-$t157_cols" "$t157_cols" none "$t157_p")"
     t157_l1="${t157_out%%$'\n'*}"; t157_l2="${t157_out##*$'\n'}"
     t157_budget="$t157_cols"
-    [[ "$t157_cols" -le 55 ]] && t157_budget=$((t157_cols - 5))
+    [[ "$t157_cols" -le 65 ]] && t157_budget=$((t157_cols - 5))
     t157_w1="$(printf '%s' "$t157_l1" | agy_w)"; t157_w2="$(printf '%s' "$t157_l2" | agy_w)"
     [[ "$t157_w1" -le "$t157_budget" && "$t157_w2" -le "$t157_budget" ]] \
         || { t157_ok=0; t157_note="$t157_note [$t157_cols:w=$t157_w1/$t157_w2>budget$t157_budget]"; }
@@ -6411,6 +6410,43 @@ if [[ "$t204_fcc" != *" · "* && "$t204_fqc" != *" · "* && $t204_ok -eq 1 ]]; t
     pass T204 "[opt-cc-qc-defense] future first_ts hides duration; poison cache sanitized to ints; bool window ignored; qc pct clamp 100"
 else
     fail T204 "fcc=[$t204_fcc] fqc=[$t204_fqc] win=[$t204_win]$t204_note"
+fi
+
+
+# ============================================================
+# T205 [opt-narrow-65]: 窄档阈值 ≤65——cc/pi/agy 与开了开关的 qc 在 60、65 列
+#       走窄档并显示 CH（◈ 前缀）；66 列回到宽档（CH 原样、无 ◈）。
+# ============================================================
+new_box
+printf '{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"m","usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t205cc.jsonl"
+printf '{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":0}}}\n' >"$BOX/t205qc.jsonl"
+printf '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","input_tokens":1000,"output_tokens":10,"cache_read_tokens":900}\n' >"$BOX/t205agy.jsonl"
+t205_ok=1; t205_note=""
+for t205_w in 60 65 66; do
+    t205_cc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t205cc.jsonl" \
+        | NO_COLOR=1 COLUMNS=$t205_w WREN_CACHE_DIR="$BOX/c205cc$t205_w" python3 "$CC_PAYLOAD" | tail -1)"
+    t205_qc="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t205qc.jsonl" \
+        | NO_COLOR=1 WREN_QC_NARROW=1 COLUMNS=$t205_w WREN_CACHE_DIR="$BOX/c205qc$t205_w" python3 "$QC_PAYLOAD" | tail -1)"
+    t205_agy="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/t205agy.jsonl" \
+        | NO_COLOR=1 COLUMNS=$t205_w WREN_CACHE_DIR="$BOX/c205agy$t205_w" python3 "$AGY_PAYLOAD" | tail -1)"
+    run_pi '[{"type":"message","message":{"role":"assistant","usage":{"input":1000,"output":10,"cacheRead":900,"cacheWrite":0}}}]' "$USAGE_OK" "WIDTH=$t205_w"
+    t205_pi="$(printf '%s' "$PI_OUT" | tail -1)"
+    if [[ "$t205_w" -le 65 ]]; then
+        [[ "$t205_cc" == *"◈47.37%"* && "$t205_qc" == *"◈90.00%"* \
+           && "$t205_agy" == *"◈47.37%"* && "$t205_pi" == *"◈47.37%"* ]] \
+            || { t205_ok=0; t205_note="$t205_note [$t205_w narrow cc=$t205_cc qc=$t205_qc agy=$t205_agy pi=$t205_pi]"; }
+    else
+        [[ "$t205_cc" == *"CH47.37%"* && "$t205_cc" != *"◈"* \
+           && "$t205_qc" == *"CH90.00%"* && "$t205_qc" != *"◈"* \
+           && "$t205_agy" == *"CH47.37%"* && "$t205_agy" != *"◈"* \
+           && "$t205_pi" == *"CH47.37%"* && "$t205_pi" != *"◈"* ]] \
+            || { t205_ok=0; t205_note="$t205_note [$t205_w wide cc=$t205_cc qc=$t205_qc agy=$t205_agy pi=$t205_pi]"; }
+    fi
+done
+if [[ $t205_ok -eq 1 ]]; then
+    pass T205 "[opt-narrow-65] cc/qc/agy/pi narrow at 60 and 65 (CH visible with ◈), wide at 66"
+else
+    fail T205 "$t205_note"
 fi
 
 # ---------- 汇总 ----------
