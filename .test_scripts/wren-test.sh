@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 206 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 207 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -6527,6 +6527,186 @@ if [[ $t206_ok -eq 1 ]]; then
     pass T206 "[opt-shim-bypass] cc/qc fragments under fake shim; off/bad path fallback; WREN_AGY_PYTHON precedence; clean uninstall; third-party kept"
 else
     fail T206 "$t206_note"
+fi
+
+
+# ============================================================
+# T207 [opt-resumable-scan]: cc/qc 冷扫断点续扫与单行上限（D11）——
+#       低预算多帧收敛与单帧全扫逐字一致、跨帧 message.id 去重一致、
+#       巨行整行跳过且后续行照常聚合、非法预算回落默认。
+# ============================================================
+new_box
+t207_out="$(T207_CC="$CC_PAYLOAD" T207_QC="$QC_PAYLOAD" T207_BOX="$BOX" \
+    python3 - <<'T207PY'
+import hashlib, json, os, subprocess, sys
+
+cc, qc, box = (os.environ[k] for k in ("T207_CC", "T207_QC", "T207_BOX"))
+py = sys.executable
+hosts = {"cc": cc, "qc": qc}
+errors = []
+
+def env(cache, extra):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("WREN_")}
+    e.update({"NO_COLOR": "1", "COLUMNS": "200", "WREN_CACHE_DIR": cache})
+    e.update(extra)
+    return e
+
+def run(host, transcript, cache, extra, timeout=30):
+    os.makedirs(cache, exist_ok=True)
+    payload = json.dumps({"cwd": box, "workspace": {"current_dir": box},
+                          "model": {"display_name": "m"},
+                          "transcript_path": transcript,
+                          "context_window": {"context_window_size": 1000000}}).encode()
+    r = subprocess.run([py, hosts[host]], input=payload, capture_output=True,
+                       env=env(cache, extra), timeout=timeout)
+    lines = r.stdout.decode("utf-8", "replace").splitlines()
+    cf = os.path.join(cache, "%s-%s.json" % (
+        host, hashlib.sha1(transcript.encode()).hexdigest()[:16]))
+    try:
+        off = int(json.load(open(cf)).get("offset") or 0)
+    except Exception:
+        off = 0
+    if r.returncode != 0 or len(lines) != 2 or r.stderr:
+        errors.append("%s run rc=%d lines=%d err=%r"
+                      % (host, r.returncode, len(lines), r.stderr[:80]))
+    return (lines[-1] if len(lines) == 2 else ""), off
+
+def cc_line(mid, inp, out, cr):
+    return json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                       "message": {"id": mid, "model": "m", "role": "assistant",
+                                   "content": [{"type": "text", "text": "x"}],
+                                   "usage": {"input_tokens": inp,
+                                             "output_tokens": out,
+                                             "cache_read_input_tokens": cr,
+                                             "cache_creation_input_tokens": 0}}}) + "\n"
+
+def qc_line(i):
+    return json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                       "message": {"role": "assistant",
+                                   "usage": {"input_tokens": 1000 + i,
+                                             "output_tokens": 10,
+                                             "cache_read_input_tokens": 900,
+                                             "cache_creation_input_tokens": 0,
+                                             "context_usage_ratio": 0.001}}}) + "\n"
+
+# a1) cc: low-budget frames converge to the single-pass result.
+tr = os.path.join(box, "t207cc.jsonl")
+with open(tr, "w", encoding="utf-8") as fh:
+    for i in range(3000):
+        fh.write(cc_line("f%d" % i, 10, 1, 0))
+size = os.path.getsize(tr)
+full_l2, _ = run("cc", tr, os.path.join(box, "t207cfull"), {"WREN_CC_SCAN_BUDGET": "5.0"})
+cache = os.path.join(box, "t207cmulti")
+offs = []
+for _ in range(400):
+    l2, off = run("cc", tr, cache, {"WREN_CC_SCAN_BUDGET": "0.01"})
+    offs.append(off)
+    if off >= size:
+        break
+if not offs or offs[-1] != size:
+    errors.append("cc multi did not reach EOF (%s/%d)" % (offs[-1] if offs else None, size))
+if any(b <= a for a, b in zip(offs, offs[1:])):
+    errors.append("cc offsets not strictly increasing: %s" % offs[:12])
+hot_l2, _ = run("cc", tr, cache, {"WREN_CC_SCAN_BUDGET": "0.01"})
+if hot_l2 != full_l2:
+    errors.append("cc multi/hot differs: %r vs %r" % (hot_l2, full_l2))
+
+# a2) cross-frame message.id dedupe: frame 1 reads the first copy, frame 2 reads
+#     the duplicate (within the 64-id window); the result must equal one full
+#     scan of the final file (delta replacement subtracts the old value).
+trd = os.path.join(box, "t207dedup.jsonl")
+with open(trd, "w", encoding="utf-8") as fh:
+    fh.write(cc_line("dup", 1000, 10, 900))
+    for i in range(20):
+        fh.write(cc_line("df%d" % i, 10, 1, 0))
+dcache = os.path.join(box, "t207d")
+l2a, offa = run("cc", trd, dcache, {})
+if offa != os.path.getsize(trd):
+    errors.append("dedup frame1 did not reach EOF")
+with open(trd, "a", encoding="utf-8") as fh:
+    fh.write(cc_line("dup", 1000, 10, 900))
+    for i in range(10):
+        fh.write(cc_line("dt%d" % i, 10, 1, 0))
+l2b, offb = run("cc", trd, dcache, {})
+if offb != os.path.getsize(trd):
+    errors.append("dedup frame2 did not reach EOF")
+dfull, _ = run("cc", trd, os.path.join(box, "t207dfull"), {"WREN_CC_SCAN_BUDGET": "5.0"})
+if l2b != dfull:
+    errors.append("cc cross-frame dedupe differs: %r vs %r" % (l2b, dfull))
+if "↑1K" not in l2b or "R900" not in l2b:
+    errors.append("cc cross-frame dedupe totals not deduped: %r" % l2b)
+
+# b) qc: same low-budget convergence (no dedupe: qc has no message.id ledger).
+trq = os.path.join(box, "t207qc.jsonl")
+with open(trq, "w", encoding="utf-8") as fh:
+    for i in range(2500):
+        fh.write(qc_line(i))
+qsize = os.path.getsize(trq)
+qfull, _ = run("qc", trq, os.path.join(box, "t207qfull"), {"WREN_QC_SCAN_BUDGET": "5.0"})
+qcache = os.path.join(box, "t207qmulti")
+qoffs = []
+for _ in range(400):
+    l2, off = run("qc", trq, qcache, {"WREN_QC_SCAN_BUDGET": "0.01"})
+    qoffs.append(off)
+    if off >= qsize:
+        break
+if not qoffs or qoffs[-1] != qsize:
+    errors.append("qc multi did not reach EOF (%s/%d)" % (qoffs[-1] if qoffs else None, qsize))
+if any(b <= a for a, b in zip(qoffs, qoffs[1:])):
+    errors.append("qc offsets not strictly increasing: %s" % qoffs[:12])
+qhot, _ = run("qc", trq, qcache, {"WREN_QC_SCAN_BUDGET": "0.01"})
+if qhot != qfull:
+    errors.append("qc multi/hot differs from single: %r vs %r" % (qhot, qfull))
+
+# c) giant line: 9 MiB single line between two normal lines must be skipped;
+#    the result must equal a control file with only the two normal lines.
+for host, gen in (("cc", lambda: [cc_line("a", 1000, 10, 900), cc_line("b", 2000, 20, 1800)]),
+                  ("qc", lambda: [qc_line(0), qc_line(1)])):
+    a, b = gen()
+    gp = os.path.join(box, "t207giant-%s.jsonl" % host)
+    cp = os.path.join(box, "t207ctrl-%s.jsonl" % host)
+    with open(gp, "w", encoding="utf-8") as fh:
+        fh.write(a)
+        fh.write('{"junk":"')
+        for _ in range(9):
+            fh.write("x" * (1024 * 1024))
+        fh.write('"}\n')
+        fh.write(b)
+    with open(cp, "w", encoding="utf-8") as fh:
+        fh.write(a)
+        fh.write(b)
+    be = {"WREN_%s_SCAN_BUDGET" % host.upper(): "5.0"}
+    gl2, goff = run(host, gp, os.path.join(box, "t207g-" + host), be)
+    cl2, _ = run(host, cp, os.path.join(box, "t207gc-" + host), be)
+    if goff != os.path.getsize(gp):
+        errors.append("%s giant offset %d != size %d"
+                      % (host, goff, os.path.getsize(gp)))
+    if gl2 != cl2:
+        errors.append("%s giant line2 differs: %r vs %r" % (host, gl2, cl2))
+
+# d) invalid budgets fall back to 1.0 (tiny file still completes, same line2).
+tiny = os.path.join(box, "t207tiny.jsonl")
+with open(tiny, "w", encoding="utf-8") as fh:
+    fh.write(cc_line("x", 1000, 10, 900))
+for host in ("cc", "qc"):
+    base_l2, _ = run(host, tiny, os.path.join(box, "t207base-" + host), {})
+    for bad in ("abc", "nan", "-5", "1e999"):
+        key = "WREN_%s_SCAN_BUDGET" % host.upper()
+        l2, _ = run(host, tiny, os.path.join(box, "t207bad-%s-%s" % (host, bad)), {key: bad})
+        if l2 != base_l2:
+            errors.append("%s bad budget %r differs: %r vs %r"
+                          % (host, bad, l2, base_l2))
+
+if errors:
+    print("FAIL " + " | ".join(errors[:6]))
+else:
+    print("OK cc_frames=%d qc_frames=%d" % (len(offs), len(qoffs)))
+T207PY
+)"
+if [[ "$t207_out" == OK* ]]; then
+    pass T207 "[opt-resumable-scan] low-budget frames converge and dedupe across frames; giant line skipped; invalid budget falls back ($t207_out)"
+else
+    fail T207 "$t207_out"
 fi
 
 # ---------- 汇总 ----------

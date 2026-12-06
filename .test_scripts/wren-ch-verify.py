@@ -339,7 +339,7 @@ def run_py_host(host, payload, transcript, workdir, env_extra=None):
     exists = bool(transcript) and os.path.isfile(transcript)
     size = os.path.getsize(transcript) if exists else 0
     out = ""
-    for _ in range(15):
+    for _ in range(30):
         r = subprocess.run([sys.executable, os.path.join(WREN, script)],
                            input=json.dumps(payload).encode(),
                            capture_output=True, env=env, timeout=60)

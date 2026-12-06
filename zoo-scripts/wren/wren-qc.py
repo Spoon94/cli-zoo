@@ -35,10 +35,31 @@ import signal
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
 CACHE_DIR = Path(os.getenv("WREN_CACHE_DIR") or (Path.home() / ".cache" / "wren"))
+
+# ---- transcript 扫描预算与单行上限（D11，对齐 agy R2-3/R3-1）----
+SCAN_BUDGET_S = 1.0          # 单帧扫描预算；到点落盘，下一帧从 offset 续扫
+MAX_LINE = 8 * 1024 * 1024   # 单行上限：超过则整行跳过、不聚合
+MAX_SKIP = 64 * 1024 * 1024  # 单次扫描累计跳过量上限：超过则本次停止、offset 不前进
+
+
+def _scan_budget_s():
+    """扫描预算：默认 SCAN_BUDGET_S；WREN_QC_SCAN_BUDGET（秒）覆盖并钳在
+    [0.01, 5.0]；非法/非有限值回落默认（测试专用，正常用户不设）。"""
+    raw = os.environ.get("WREN_QC_SCAN_BUDGET")
+    if not raw:
+        return SCAN_BUDGET_S
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return SCAN_BUDGET_S
+    if not math.isfinite(v):
+        return SCAN_BUDGET_S
+    return min(5.0, max(0.01, v))
 
 # ---- Dracula 色板（官方），两档预计算：truecolor 与 256 近似（同 pi 宿主 rgbTo256 算法） ----
 _DRACULA = {
@@ -174,10 +195,30 @@ def _git_child_setup(timeout):
         pass
 
 
+def _emit_signal_fallback():
+    """被打断时也要守两行契约：短 cwd + 宿主徽标，不查 git。"""
+    try:
+        cwd = os.getcwd()
+    except Exception:
+        cwd = "?"
+    try:
+        home = str(Path.home())
+        if home and (cwd == home or cwd.startswith(home + "/")):
+            cwd = "~" + cwd[len(home):]
+    except Exception:
+        pass
+    try:
+        sys.stdout.write(cwd + "\n%s\n" % "qc")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
 def _on_signal(signum, frame):
-    """宿主打断：屏蔽重入、清 git 整棵树、静默 rc=0。"""
+    """宿主打断：屏蔽重入、清 git 整棵树、兜底两行、rc=0。"""
     _block_signals()
     _kill_git()
+    _emit_signal_fallback()
     os._exit(0)
 
 
@@ -481,6 +522,10 @@ def scan_transcript(path):
     st = dict(ZERO_STATE)
     st["triggers"] = dict(ZERO_STATE["triggers"])
     try:
+        # 只接受普通文件（symlink 跟随）：/dev/zero 之类的设备会无限无换行流
+        # 把 readline 拖死，FIFO 无写端时 open() 直接阻塞。
+        if not os.path.isfile(path):
+            return st
         size = os.path.getsize(path)
     except OSError:
         return st
@@ -491,6 +536,7 @@ def scan_transcript(path):
     # 键格式：qc-<sha1(path)[:16]>.json（cc 侧对齐为 cc-<同式>）
     cache_file = CACHE_DIR / f"qc-{hashlib.sha1(str(path).encode()).hexdigest()[:16]}.json"
     offset = 0
+    resumed = False
     if cache_file.exists():
         try:
             old = json.loads(cache_file.read_text())
@@ -510,31 +556,80 @@ def scan_transcript(path):
                 if k in old:
                     st[k] = old[k]
             _sanitize_state(st)
+            resumed = True
 
     # 流式读（低占用，与 cc 同款）：逐行读内存 O(当前行)，不把剩余段整段拉进内存
     # （30MB transcript 冷扫旧版峰值 RSS 113MB / 2.2s；流式 11MB 且更快）
     st["path"] = str(path)
     consumed = offset
-    try:
-        with open(path, "rb") as fh:
-            fh.seek(offset)
-            for raw_line in fh:
-                consumed += len(raw_line)
-                if not raw_line.endswith(b"\n"):
-                    consumed -= len(raw_line)   # 末尾半行：留给下次
-                    break
-                line = raw_line.decode("utf-8", "ignore")
-                try:
-                    accumulate(st, json.loads(line))
-                except Exception:
-                    continue
-    except (OSError, TypeError, ValueError):
-        return st
+    budget_s = _scan_budget_s()
+    if budget_s > 0:
+        deadline = time.monotonic() + budget_s
+        buf = bytearray()
+        skipping = False
+        skip_used = 0
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(offset)
+                while True:
+                    if time.monotonic() >= deadline:
+                        break
+                    data = fh.read(262144)
+                    if not data:
+                        break
+                    if skipping:
+                        skip_used += len(data)
+                        nl = data.find(b"\n")
+                        if nl < 0:
+                            if skip_used >= MAX_SKIP:
+                                break   # 跳过量超限：本次停止、offset 不前进
+                            continue
+                        total = skip_used - len(data) + nl + 1
+                        if total > MAX_SKIP:
+                            break       # 跳过量超限：本次停止、offset 不前进
+                        consumed += total
+                        skipping = False
+                        skip_used = 0
+                        data = data[nl + 1:]
+                        if not data:
+                            continue
+                    buf.extend(data)
+                    start = 0
+                    while True:
+                        nl = buf.find(b"\n", start)
+                        if nl < 0:
+                            break
+                        line = bytes(buf[start:nl])
+                        consumed += nl - start + 1     # offset 记到行尾
+                        if len(line) <= MAX_LINE:
+                            try:
+                                accumulate(st, json.loads(line.decode("utf-8", "ignore")))
+                            except Exception:
+                                pass
+                        start = nl + 1
+                        if time.monotonic() >= deadline:
+                            break
+                    if start:
+                        del buf[:start]
+                    if time.monotonic() >= deadline:
+                        break
+                    if len(buf) > MAX_LINE:
+                        # 超长行（> MAX_LINE）：丢弃已攒前缀，整行跳过不聚合，
+                        # offset 只在整个行尾推进。
+                        skip_used = len(buf)
+                        buf = bytearray()
+                        skipping = True
+                        if skip_used >= MAX_SKIP:
+                            break
+        except (OSError, TypeError, ValueError):
+            return st
+    if consumed == offset and resumed:
+        return st   # 无新增字节：不重写缓存、不触发清扫
     st["offset"] = consumed
     st["schema_ver"] = SCHEMA_VER
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = cache_file.with_suffix(".tmp")
+        tmp = cache_file.with_name("%s.%d.tmp" % (cache_file.name, os.getpid()))
         tmp.write_text(json.dumps(st))
         tmp.replace(cache_file)
         # 缓存清扫（决策 3）：目录里 .json 超过 200 个时按 mtime 删最旧的

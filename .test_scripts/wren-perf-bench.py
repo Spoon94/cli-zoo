@@ -12,6 +12,10 @@ CPU time and peak RSS belong to that single payload invocation:
   hot    same transcript, cache already at EOF, file unchanged
   incr   append 1 MiB of valid records, then run again
 
+Two extra groups: resumable (cc/qc, 100 MiB, every frame externally cancelled
+with SIGTERM after 1s; offsets must advance to EOF) and giant-line (cc/qc, a
+50 MiB single line between normal lines must be skipped without blowing RSS).
+
 agy additionally caps a scan at SCAN_BUDGET_S=1.0, so its cold/incr runs loop
 until the cache offset reaches the file size, accumulating CPU and taking the
 largest per-frame RSS. A second agy group sets WREN_AGY_SCAN_BUDGET=5.0 as a
@@ -21,7 +25,7 @@ Pass criteria (exit non-zero on failure):
   - every run: rc 0, exactly two stdout lines, empty stderr
   - hot CPU  <= 20% of cold CPU
   - incr CPU <= 20% of cold CPU
-  - cold peak RSS <= 2x the transcript file size
+  - peak RSS <= 40 MiB for every measured run (absolute bound)
   - no new zombie orphaned to init after any run (pre-existing host zombies
     are recorded and excluded), no tagged child left behind
 
@@ -224,14 +228,66 @@ def worker_main(argv):
                        capture_output=True, env=env, timeout=120)
     wall = time.monotonic() - t0
     ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+    text = r.stdout.decode("utf-8", "replace")
+    lines = text.splitlines()
     out = {"rc": r.returncode,
-           "lines": len(r.stdout.decode("utf-8", "replace").splitlines()),
+           "lines": len(lines),
+           "line2": lines[-1] if len(lines) == 2 else "",
            "stderr": len(r.stderr),
            "cpu": ru.ru_utime + ru.ru_stime,
            "maxrss": rss_bytes(ru.ru_maxrss),
            "wall": wall,
            "offset": cache_offset(cache_dir, host, transcript)}
     print(json.dumps(out))
+
+
+def cancel_worker_main(argv):
+    """Run one payload, then send SIGTERM after `delay` seconds (host cancel)."""
+    host, transcript, cache_dir, cwd, extra, delay = argv
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WREN_")}
+    env.update({"NO_COLOR": "1", "COLUMNS": "120", "WREN_CACHE_DIR": cache_dir})
+    env.update(json.loads(extra or "{}"))
+    payload = {"cwd": cwd, "workspace": {"current_dir": cwd},
+               "model": {"display_name": "m"},
+               "transcript_path": transcript,
+               "context_window": {"context_window_size": 1000000}}
+    p = subprocess.Popen([sys.executable, os.path.join(WREN, SCRIPTS[host])],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env,
+                         start_new_session=True)
+    p.stdin.write(json.dumps(payload).encode())
+    p.stdin.close()
+    time.sleep(float(delay))
+    if p.poll() is None:
+        try:
+            os.kill(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+    out, err = p.communicate(timeout=60)
+    ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+    text = out.decode("utf-8", "replace")
+    lines = text.splitlines()
+    print(json.dumps({"rc": p.returncode, "lines": len(lines),
+                      "line2": lines[-1] if len(lines) == 2 else "",
+                      "stderr": len(err),
+                      "cpu": ru.ru_utime + ru.ru_stime,
+                      "maxrss": rss_bytes(ru.ru_maxrss), "wall": 0.0,
+                      "offset": cache_offset(cache_dir, host, transcript)}))
+
+
+def measure_cancel(host, transcript, cache_dir, cwd, extra_env, tag, delay=1.0):
+    spec = json.dumps(extra_env or {})
+    r = subprocess.run([sys.executable, os.path.abspath(__file__),
+                        "--cancel-worker", host, transcript, cache_dir, cwd,
+                        spec, str(delay)],
+                       capture_output=True, text=True, timeout=180)
+    if r.returncode != 0:
+        raise RuntimeError("cancel worker failed for %s: %s"
+                           % (host, r.stderr[-400:]))
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    res["zombies"] = zombie_pids()
+    res["leftover"] = tagged_pids(tag) if tag else []
+    return res
 
 
 def measure(host, transcript, cache_dir, cwd, extra_env=None, tag=""):
@@ -329,9 +385,13 @@ def main():
     ap.add_argument("--size-mb", type=int, default=50)
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--worker", nargs=5, help=argparse.SUPPRESS)
+    ap.add_argument("--cancel-worker", nargs=6, help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.worker:
         worker_main(args.worker)
+        return 0
+    if args.cancel_worker:
+        cancel_worker_main(args.cancel_worker)
         return 0
 
     root = tempfile.mkdtemp(prefix="wren-perf-")
@@ -349,6 +409,9 @@ def main():
             failures.append("%s lines=%s" % (label, res["lines"]))
         if res["stderr"]:
             failures.append("%s stderr=%d" % (label, res["stderr"]))
+        if res["maxrss"] > 40 * 1024 * 1024:
+            failures.append("%s RSS %.1f MiB > 40 MiB"
+                            % (label, res["maxrss"] / (1024.0 * 1024.0)))
         time.sleep(0.2)
         new_z = orphan_zombies(base_zombies)
         if new_z:
@@ -387,26 +450,24 @@ def main():
             hot = summarize("%s hot" % host,
                             [measure(host, tpath, cache, cwd, {}, tag)])
             if host == "agy":
-                # control: same 50MB file with a 5s scan budget. The 3s hard
+                # control: same 50MB file with a 2s scan budget. The 3s hard
                 # wall clock is raised to its test-only max 4.0 so a single
-                # 5s-budget frame can finish and write the cache (otherwise
+                # 2s-budget frame can finish and write the cache (otherwise
                 # the watchdog kills it just before the write).
-                cache5 = os.path.join(root, "cache-agy-budget5")
+                cache5 = os.path.join(root, "cache-agy-budget2")
                 os.makedirs(cache5, exist_ok=True)
-                env5 = {"WREN_AGY_SCAN_BUDGET": "5.0",
+                env5 = {"WREN_AGY_SCAN_BUDGET": "2.0",
                         "WREN_AGY_HARD_LIMIT": "4.0"}
-                cold5 = summarize("agy cold@5s",
+                cold5 = summarize("agy cold@2s",
                                   run_until_eof("agy", tpath, cache5, cwd, env5, tag))
-                hot5 = summarize("agy hot@5s",
+                hot5 = summarize("agy hot@2s",
                                  [measure("agy", tpath, cache5, cwd, env5, tag)])
                 rows.extend([cold5, hot5])
                 if cold5["offset"] < actual:
-                    failures.append("agy cold@5s did not reach EOF")
+                    failures.append("agy cold@2s did not reach EOF")
                 if hot5["cpu"] > 0.20 * cold5["cpu"]:
-                    failures.append("agy hot@5s CPU %.3fs > 20%% of cold %.3fs"
+                    failures.append("agy hot@2s CPU %.3fs > 20%% of cold %.3fs"
                                     % (hot5["cpu"], cold5["cpu"]))
-                if cold5["maxrss"] > 2 * actual:
-                    failures.append("agy cold@5s RSS %d > 2x file" % cold5["maxrss"])
             new_size = append_transcript(tpath, host, 1024 * 1024)
             incr_frames = run_until_eof(host, tpath, cache, cwd, {}, tag)
             incr = summarize("%s incr" % host, incr_frames)
@@ -420,9 +481,77 @@ def main():
             if incr["cpu"] > 0.20 * cold["cpu"]:
                 failures.append("%s incr CPU %.3fs > 20%% of cold %.3fs"
                                 % (host, incr["cpu"], cold["cpu"]))
-            if cold["maxrss"] > 2 * actual:
-                failures.append("%s cold RSS %d > 2x file %d"
-                                % (host, cold["maxrss"], actual))
+
+        # resumable scan: 100 MiB per host, 0.8s tool budget, host cancel at 1s.
+        # The budget is deliberately below the 1s cancel so the frame can write
+        # its checkpoint before SIGTERM lands; a mid-scan cancel cannot save
+        # state and would make zero progress (matching the host's lost frame).
+        for host in ("cc", "qc"):
+            rpath = os.path.join(root, "resume-%s.jsonl" % host)
+            rsize = write_transcript(rpath, host, 100 * 1024 * 1024)
+            cache_r = os.path.join(root, "resume-cache-" + host)
+            os.makedirs(cache_r, exist_ok=True)
+            env_r = {"WREN_%s_SCAN_BUDGET" % host.upper(): "0.8"}
+            rframes = []
+            prev = -1
+            for n in range(40):
+                res = measure_cancel(host, rpath, cache_r, cwd, env_r, tag, 1.0)
+                rframes.append(res)
+                check_run("resume %s#%d" % (host, n + 1), res)
+                if res["offset"] <= prev:
+                    failures.append("resume %s#%d offset did not advance (%d -> %d)"
+                                    % (host, n + 1, prev, res["offset"]))
+                prev = res["offset"]
+                if prev >= rsize:
+                    break
+            if prev < rsize:
+                failures.append("resume %s did not reach EOF (%d/%d)"
+                                % (host, prev, rsize))
+            rows.append({"label": "resume " + host, "frames": len(rframes),
+                         "cpu": sum(f["cpu"] for f in rframes),
+                         "maxrss": max(f["maxrss"] for f in rframes),
+                         "offset": prev})
+
+        # giant line: a 50 MiB single line between two normal lines must be
+        # skipped whole; the surviving totals must equal a control file that
+        # contains only the two normal lines.
+        for host in ("cc", "qc"):
+            gpath = os.path.join(root, "giant-%s.jsonl" % host)
+            cpath = os.path.join(root, "giant-ctrl-%s.jsonl" % host)
+            env_g = {"WREN_%s_SCAN_BUDGET" % host.upper(): "5.0"}
+            if host == "cc":
+                normal = [_cc_line(1, random.Random(1)),
+                          _cc_line(2, random.Random(2))]
+            else:
+                normal = [next(gen_records("qc", 1)),
+                          next(gen_records("qc", 1, 99))]
+            with open(gpath, "w", encoding="utf-8") as fh:
+                fh.write(normal[0])
+                fh.write('{"junk":"')
+                for _ in range(50):
+                    fh.write("x" * (1024 * 1024))
+                fh.write('"}\n')
+                fh.write(normal[1])
+            with open(cpath, "w", encoding="utf-8") as fh:
+                fh.write(normal[0])
+                fh.write(normal[1])
+            cache_g = os.path.join(root, "giant-cache-" + host)
+            cache_c = os.path.join(root, "giant-ctrl-cache-" + host)
+            os.makedirs(cache_g, exist_ok=True)
+            os.makedirs(cache_c, exist_ok=True)
+            rg = measure(host, gpath, cache_g, cwd, env_g, tag)
+            rc = measure(host, cpath, cache_c, cwd, env_g, tag)
+            check_run("giant " + host, rg)
+            check_run("giant ctrl " + host, rc)
+            if rg["offset"] != os.path.getsize(gpath):
+                failures.append("giant %s offset %d != size %d"
+                                % (host, rg["offset"], os.path.getsize(gpath)))
+            if rg["line2"] != rc["line2"]:
+                failures.append("giant %s line2 differs from control: %r vs %r"
+                                % (host, rg["line2"], rc["line2"]))
+            rows.append({"label": "giant " + host, "frames": 1,
+                         "cpu": rg["cpu"], "maxrss": rg["maxrss"],
+                         "offset": rg["offset"]})
 
         # git tree cleanup, independent of T203/T175/T176
         git_rows = []

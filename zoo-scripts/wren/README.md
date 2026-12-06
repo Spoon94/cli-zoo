@@ -88,7 +88,7 @@ payload 文档 + 构造器静态核对 + 真会话抓包，由 T48-T58 守门）
 ### agy（Antigravity CLI）侧数据源
 
 `wren-agy.py` 以 qc 为基底（`workspace.current_dir` 优先、两行输出），数据源改为 agy 的 statusline
-payload + Gemini 格式 transcript（结论来自 agy 1.5.13 官方文档 + 真实语料核对 + 真机探针，由 T145-T206 守门）：
+payload + Gemini 格式 transcript（结论来自 agy 1.5.13 官方文档 + 真实语料核对 + 真机探针，由 T145-T207 守门）：
 
 | 位置 | 来源 |
 |------|------|
@@ -373,7 +373,7 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 
 ## 测试
 
-测试共 **206** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
+测试共 **207** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
 CH/ctx 的独立对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具）与
 `--live`（只读扫描本机真实会话）。用例清单见 `.test_task/wren-test.md`，入口汇总见
 `docs/testing.md` 与仓库根的 `AGENTS.md`。

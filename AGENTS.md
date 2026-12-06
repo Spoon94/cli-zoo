@@ -50,7 +50,7 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
 ## Tests and acceptance
 
 ```bash
-bash .test_scripts/wren-test.sh                       # 206 cases; expect Total: 206  Pass: 205  Fail: 0  Skip: 1
+bash .test_scripts/wren-test.sh                       # 207 cases; expect Total: 207  Pass: 206  Fail: 0  Skip: 1
 bash .test_scripts/otter-test.sh                      # 25 cases
 python3 .test_scripts/wren-ch-verify.py --fixtures    # independent CH/ctx reference (currently 48 scenarios)
 python3 .test_scripts/wren-ch-verify.py --live        # read-only scan of real local sessions (24 rows)
