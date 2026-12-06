@@ -267,3 +267,83 @@ payload #022 total_input_tokens=21165 ≠ 2173 + 12630 = 14803（是上下文占
 ```
 
 **对 wren-agy 现状的影响**：真机上 `↑in ↓out R` 不是 README 承诺的「transcript 累计」，而是最近一次请求的数值；`↑in` 的含义（含缓存的上下文占用）也与其他宿主（不含缓存的输入）不同。
+
+## pi
+
+**结论先行**
+
+1. **端到端 CH 正确，但会被「最后一条 aborted/error 的零 usage assistant」遮住**：最近 3 个真实会话喂给 wren-pi.ts 渲染，能显示 CH 的那条与独立算值一致（s1：显示 99.70% vs 独立 99.6990%）；s2 的最后一条 assistant 是 `stopReason=aborted / errorMessage="Request was aborted" / usage 全零`，wren-pi.ts 的 `last` 被它覆盖 → CH 整段消失，而上一条有效 assistant 的 CH 是 **99.99%**。s3 是只有一条 assistant 的新会话，`cacheRead=0`，按 `ch_cache>0` 规则本就不显示。
+2. **无效条目全是 abort/error，不是流式半条**：全量 312 会话 6,101 条 assistant 中 239 条（3.92%）usage 全零，全部带 `errorMessage`；131 个会话的最后一条 assistant 就是这种条目。其中 54 个会话在它之前还有有效 assistant（42 个若跳过零条目本可显示 CH），77 个是只有 abort 的新会话。
+3. **provider 分层结论：pi 的 `input` 不含缓存**：12 个 provider/model 组合（magpie / 9router / anthropic；openai-completions 为主，1 条 anthropic-messages）共 6,101 条 usage，`totalTokens == input + output + cacheRead + cacheWrite` **100% 成立**（例如 s1: 1532+475+507520=509527）。因此 wren-pi.ts 的 `cacheRead/(input+cacheRead+cacheWrite)` 公式与该字段语义一致，CH 数值本身没有偏差；偏差只来自「最后一条无效条目覆盖 last」与「cacheRead=0 隐藏 CH」两条显示策略。
+
+### ① 端到端：真实会话 → getBranch() → wren-pi.ts 渲染
+
+方法：取 `~/.pi/agent/sessions/*/*.jsonl` 中 mtime 最新的 3 个，复制到 `/tmp/pi_ch/sessions/`；按 `parentId` 从最后一条回溯出 branch 链；用 `.test_scripts/wren-test.sh` 同款 `tui-stub.mjs` + loader/harness（只把 BRANCH 从 env 改为 `BRANCH_FILE`，避开 8/14 MB 的 argv 上限），`WIDTH=120 NO_COLOR=1` 渲染。命令：
+
+```
+ls -t ~/.pi/agent/sessions/*/*.jsonl | head -3        # s1 8.1M, s2 14.2M, s3 51K
+cp <3 files> /tmp/pi_ch/sessions/s{1,2,3}.jsonl
+python3 /tmp/pi_ch/analyze.py                          # 构造 branch + 跑 harness + 独立算 CH
+```
+
+| 会话 | branch 条目 / assistant | 最后一条 usage（in/out/cr/cw） | 显示 CH | 独立算值 | 结论 |
+|---|---|---|---|---|---|
+| s1 `pi-kit 2026-11-21T12-34-23` | 3092 / 1353 | 1532 / 475 / 507520 / 0 | **99.70%** | **99.6990%** | 一致（差 <0.005） |
+| s2 `pi-kit 2026-11-21T11-47-00` | 5022 / 1853 | 0 / 0 / 0 / 0（aborted） | 无 | 无（末条零） | wren 的 last 被 abort 覆盖；上一条有效 CH=99.99% 被隐藏 |
+| s3 `ai_code-pi-kit 2026-12-05T08-37` | 6 / 1 | 13007 / 3 / 0 / 0 | 无 | 无（cr=0） | 无缓存新会话，按规则不显示（正确） |
+
+s1 的渲染行（摘录）：
+
+```
+↑24.3M ↓890K | R658.3M CH99.70% CP2 | 0.50%/200K | deepseek-v4.1-flash · high
+```
+
+这与证据文件里 `wG:p3` 的累计值（↑24.3M / ↓890K / R658.3M）对得上；真机 pane 60 列时 CH 被折叠，属于布局而非口径问题。
+
+### ② 无效条目与 last 覆盖
+
+命令：
+
+```
+python3 /tmp/pi_ch/follow.py    # 全量 312 会话：最后一条 assistant 的 usage 分类
+```
+
+输出要点：
+
+```
+assistant 条目 6101，usage 全零 239（3.92%）；场景全部是 all_zero + errorMessage（aborted / Operation aborted）
+312 会话：最后一条 assistant 有效 163、零/error 131、无 assistant 18
+131 个末条零的会话：54 个之前还有有效 assistant（其中 42 个若跳过零条目本可显示 CH），77 个没有更早的有效 usage
+示例：s2 的末条 stop=aborted err="Request was aborted" usage 全零；上一条有效 usage in=88 out=497 cr=664128 → CH=99.99%
+```
+
+wren-pi.ts 的实现：`for (const e of getBranch()) { … last = m; }`，对 assistant 不检查 `usage` 是否有效、也不看 `stopReason/errorMessage`；所以末条 abort/error 的全零 usage 会把 `last` 覆盖成零 → `promptTokens=0` → CH 不显示。它不会显示错误值，但会把最后一条真实请求的 CH 藏掉。
+
+### ③ provider / model 分层与 input 口径
+
+命令：
+
+```
+python3 /tmp/pi_ch/analyze.py    # 按 provider/model/api 聚合 usage 形态与 totalTokens 关系
+```
+
+输出要点（全量 6,101 条 assistant）：
+
+| provider | model | api | n | totalTokens 关系 |
+|---|---|---|---|---|
+| magpie | group/deepseek-v4.1-flash | openai-completions | 2642 | tot=in+out+cr+cw 100% |
+| magpie | bailian/qwen4-max | openai-completions | 627 | 同上 |
+| 9router | zap | openai-completions | 618 | 同上 |
+| 9router | forge | openai-completions | 559 | 同上 |
+| magpie | glm/glm-5.4 | openai-completions | 543 | 同上 |
+| magpie | kimi/k3.1-pro | openai-completions | 540 | 同上 |
+| magpie | glm/glm-5.3-flash | openai-completions | 332 | 同上 |
+| 9router | compose | openai-completions | 116 | 同上 |
+| magpie | bailian/qwen3.8-max | openai-completions | 84 | 同上 |
+| magpie | glm/glm-5.3 | openai-completions | 37 | 同上 |
+| magpie | bailian/qwen3.8-flash | openai-completions | 2 | 同上 |
+| anthropic | claude-haiku-4-5 | anthropic-messages | 1 | 同上（该条 usage 全零） |
+
+- 全部 12 组的 `totalTokens` 都等于 `input + output + cacheRead + cacheWrite`，没有例外；`reasoning` 是独立字段但不额外加到 total（它包含在 output 口径里）。这证明 `input` **不含** `cacheRead/cacheWrite`，与 wren-pi.ts 的公式一致。
+- 含 `reasoning` 字段的条目 5,269 条，不含的 832 条（多数是零 usage 的 abort 条目）；两种形态不影响 total 关系。
+- 因此 pi 侧不存在 cc/agy 那种「input 是否含缓存」的口径风险；需要修的只是 ② 的 last 覆盖（过滤零 usage / `stopReason=aborted` / `errorMessage`）与 `cacheRead=0` 的显示策略（后者是产品决策，不是数值错误）。
