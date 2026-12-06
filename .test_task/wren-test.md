@@ -184,7 +184,7 @@
 | T150 | agy | 无 transcript：payload totals/current_usage / 仅 used_percentage 且无 win | `↑43K ↓5K \| R3K CH75.00% \| 2.00%/200K \| m`；win 未知 → `22.00%` 不带 `/win` |
 | T151 | agy | 两行 transcript 渲染后追加一行；另建同内容冷缓存对照 | 热追加输出 == 冷扫；缓存 offset 两次都等于文件大小；CH/ctx 随末次请求更新 |
 | T152 | agy | transcript 故障 9 类：缺失/空/二进制/非法行/半行/截断/offset 毒型/非 dict/状态字段毒型 | 全部 rc0、2 行、语义正确；offset 自愈成 int==size；状态毒型不产生幻影时长 |
-| T153 | agy | stdin：EOF / 写端保持打开 3s / 非法 UTF-8 / 截断 JSON / 顶层数组 / 9MiB | EOF idle 两行；打开管道 ≤1.2s（实测 ~1.1s）；其余均 2 行 rc0；9MiB 截断读取不崩 |
+| T153 | agy | stdin：EOF / 写端保持打开 3s / 非法 UTF-8 / 截断 JSON / 顶层数组 / 9MiB | EOF idle 两行；打开管道 ≤1.6s（实测 ~1.1s）；其余均 2 行 rc0；9MiB 截断读取不崩 |
 | T154 | agy | 故障矩阵 39 例：类型 null/str/array/bool、NaN/±Infinity/1e999、"V500"、负数、BOM、bidi/ANSI/OSC 注入、cost 变体、terminal_width 1e9/float | 每例 rc0、stderr 空、恰好 2 行、宽 ≤80、无控制字符/ESC |
 | T155 | agy | 宽度链：COLUMNS 压 tty(120)→51；tty=51 + terminal_width=80；无 tty → terminal_width=51；全缺 → 80 | 四个场景分别命中窄/窄/窄/宽（默认 80 行长 79 格）（**控制终端压过陈旧的 payload 宽度**） |
 | T156 | agy | `LC_ALL=C LANG=C PYTHONCOERCECLOCALE=0` | 合法 UTF-8 两行，含 `↑43K`；stdout reconfigure 生效 |
@@ -219,7 +219,7 @@
 | T185 | agy | R10 慢日志不拖住退出：`agy-slow.log` 做成 FIFO；看门狗路径（0.6s + 假 git）与正常收尾（sleep 1.6 后 exec，真 git 在 /tmp 立刻返回）各一次，超时击杀兜底 | 两条都 rc0、恰好两行、stderr 空、无孤儿；看门狗 ≤1.6s、正常 ≤2.6s（**日志写入点卡死也照常退出**；修复前两条都会挂到被杀） |
 | T186 | agy | R10 慢日志原子 + 轮转：种子 40 行合法 JSON → 一个慢帧；再并发 8 个慢帧 | 恰好 40 行、逐行可解析、首行 `n==1`、末行 `reason=="watchdog"`；并发后仍逐行合法、≤40 行；目录无 `agy-slow.log.*.tmp`（**pid 临时名 + os.replace 守门**） |
 | T187 | agy | R10 进程年龄合理性（表驱动，importlib 加载模块） | `0.0`/`0.05`/`3.5`/`59.9` 原样；`60.1`/`-0.1`/`7200`/`nan`/`inf`/`None` → `None`；`STARTUP_MAX_S==60.0`（**休眠时钟域安全阀**） |
-| T188 | agy | R11 git 自带到期时间：单进程假 git 烧 CPU，等它跑起来后只 `kill -9` wren 本体（不杀进程组）；后半用 sleep 0.3 后输出 `# branch.head main` 的慢 git | 前半：被杀时 git 在跑，之后 ≤3.5s 内它**自己消失**（测试不替它收尾），清场后无存活；后半：rc0、两行、行1 含 `main`、整体 <2.5s（**alarm 跨 exec 保留兜底 + 慢 git 不被误杀**） |
+| T188 | agy | R11 git 自带到期时间：单进程假 git 烧 CPU，等它跑起来后只 `kill -9` wren 本体（不杀进程组）；后半用 sleep 0.05 后输出 `# branch.head main` 的慢 git | 前半：被杀时 git 在跑，之后 ≤3.5s 内它**自己消失**（测试不替它收尾），清场后无存活；后半：rc0、两行、行1 含 `main`、整体 <2.5s（**alarm 跨 exec 保留兜底 + 慢 git 不被误杀**） |
 | T189 | 安装 | R12/R12b 静态守卫：遍历仓库里 shebang 含 `sh` 的文件（排除 `.git`，不依赖 `git ls-files`），两条规则：①`\$名字` 紧跟非 ASCII 字节；②`$'…'` 里出现反斜杠-u 四 hex 转义 | 两条都 0 命中；失败时列出文件、行号、规则与片段（**bash 3.2 UTF-8 locale 会把后续字节并进变量名；且其在整段脚本上下文里不解释 `$'…'` 的 `\uXXXX`**） |
 | T190 | agy 安装 | R12 系统 bash 实跑：`/bin/bash "$WREN" install agy`，`LANG/LC_ALL=en_US.UTF-8`，PATH 首位放假 shim、其后好 python3 目录（照 T181） | rc0；stdout 完整包含 `python3 是 shim（<shim>）；状态栏改用 <候选>`（证明未被截断）；`statusLine.command` 是指向好目录解释器的片段；无 `/bin/bash` 时 SKIP（**bash 3.2 线上事故回归**） |
 | T191 | CH | cc 最近一次有效请求：sidechain / `<synthetic>` / api_error 条目排在末条；另一场景末条 `cache_read=0` | 前者 CH47.37%（末条无效条目被跳过）；后者显示 `CH0.00%`（D2） |

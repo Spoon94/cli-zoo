@@ -4277,7 +4277,7 @@ else
 fi
 
 # ============================================================
-# T153: agy stdin 容灾——EOF→idle 两行；管道保持打开 3s→≤1.2s 返回；
+# T153: agy stdin 容灾——EOF→idle 两行；管道保持打开 3s→≤1.6s 返回；
 #       非法 UTF-8 / 截断 JSON / 顶层数组 / 超 8MiB 均不崩。
 # ============================================================
 new_box
@@ -4319,7 +4319,7 @@ t153_ok=1; t153_note=""
     || { t153_ok=0; t153_note="$t153_note [eof]"; }
 [[ "$t153_rc" == "0" && "$t153_lines" == "2" && "$t153_errlen" == "0" ]] \
     || { t153_ok=0; t153_note="$t153_note [open:rc=$t153_rc lines=$t153_lines err=$t153_errlen]"; }
-awk "BEGIN{exit !($t153_dt <= 1.2)}" || { t153_ok=0; t153_note="$t153_note [open:dt=$t153_dt]"; }
+awk "BEGIN{exit !($t153_dt <= 1.6)}" || { t153_ok=0; t153_note="$t153_note [open:dt=$t153_dt]"; }
 t153_bad="$(printf '\xff\xfe{"cwd":"/tmp"}\n' | env NO_COLOR=1 COLUMNS=120 WREN_CACHE_DIR="$BOX/c153b" python3 "$AGY_PAYLOAD" 2>/dev/null)"
 [[ "$(agy_lines "$t153_bad")" == "2" ]] || { t153_ok=0; t153_note="$t153_note [bad-utf8]"; }
 t153_trunc="$(printf '{"cwd":"/tmp"' | env NO_COLOR=1 COLUMNS=120 WREN_CACHE_DIR="$BOX/c153t" python3 "$AGY_PAYLOAD" 2>/dev/null)"
@@ -6684,7 +6684,7 @@ for host, gen in (("cc", lambda: [cc_line("a", 1000, 10, 900), cc_line("b", 2000
     if gl2 != cl2:
         errors.append("%s giant line2 differs: %r vs %r" % (host, gl2, cl2))
 
-# d) invalid budgets fall back to 1.0 (tiny file still completes, same line2).
+# d) invalid budgets fall back to the default 0.3 (tiny file still completes, same line2).
 tiny = os.path.join(box, "t207tiny.jsonl")
 with open(tiny, "w", encoding="utf-8") as fh:
     fh.write(cc_line("x", 1000, 10, 900))

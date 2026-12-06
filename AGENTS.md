@@ -64,7 +64,7 @@ orphan zombies, and re-runs the git-tree cleanup check on timeout and TERM/HUP/I
 that cc/qc checkpoint under a 1s host cancel and that a 50 MiB single line is skipped whole.
 
 - Case catalog: `.test_task/wren-test.md`.
-- **When adding a case**: take the next number (`T207` onwards), append a row to the catalog, and sync
+- **When adding a case**: take the next number (`T208` onwards), append a row to the catalog, and sync
   the total everywhere it appears: the header of `.test_scripts/wren-test.sh`, `docs/testing.md`,
   `INSTALL.md` and `INSTALL.zh-CN.md`, `docs/wren-card.svg` and `docs/wren-card.zh-CN.svg`, and
   `zoo-scripts/wren/README.md`.
@@ -80,8 +80,8 @@ that cc/qc checkpoint under a 1s host cancel and that a 50 MiB single line is sk
   is 3.0s from process creation (pyenv shim time included), enforced with `setitimer` + `killpg`.
 - Transcripts are read incrementally, line by line from the cached byte offset, so memory does not
   grow with transcript size. All three transcript-reading payloads (`wren-cc.py`, `wren-qc.py`,
-  `wren-agy.py`) skip any single line over 8 MiB and stop the current scan after 64 MiB of skipped
-  data (the offset does not advance past an over-limit line).
+  `wren-agy.py`) skip any single line over 8 MiB; a single line whose skip exceeds 64 MiB stops the
+  current scan (the offset does not advance past an over-limit line).
 - **Scan budget**: cc, qc and agy stop a frame when their scan budget expires (default 0.3s for
   cc/qc, 1.0s for agy), persist the offset already read, and resume from it on the next frame. A
   large cold transcript therefore converges over several frames; until it does, cumulative counters

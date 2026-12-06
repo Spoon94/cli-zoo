@@ -18,8 +18,9 @@ with SIGTERM after 1s; offsets must advance to EOF) and giant-line (cc/qc, a
 
 agy additionally caps a scan at SCAN_BUDGET_S=1.0, so its cold/incr runs loop
 until the cache offset reaches the file size, accumulating CPU and taking the
-largest per-frame RSS. A second agy group sets WREN_AGY_SCAN_BUDGET=5.0 as a
-control.
+largest per-frame RSS. A second agy group sets WREN_AGY_SCAN_BUDGET=2.0 plus
+WREN_AGY_HARD_LIMIT=4.0 as a control; the budget must stay below the wall
+clock.
 
 Pass criteria (exit non-zero on failure):
   - every run: rc 0, exactly two stdout lines, empty stderr
@@ -31,9 +32,8 @@ Pass criteria (exit non-zero on failure):
 
 It also independently checks git process-tree cleanup: a fake git forks a
 tagged grandchild; wren must reap the whole tree after a git timeout and after
-SIGTERM / SIGHUP / SIGINT. The two-line check is applied to normal runs and the
-git-timeout path; cc/qc are allowed to exit silently on signals because the
-host is closing the pane and T203 only requires rc 0 plus no orphans there.
+SIGTERM / SIGHUP / SIGINT. Every run, including the signal paths, must emit
+exactly two lines with rc 0 and empty stderr.
 
 Usage: python3 .test_scripts/wren-perf-bench.py [--size-mb 50] [--keep]
 """
@@ -564,7 +564,7 @@ def main():
                 res = run_git_case(host, root, "%s-%s-%s" % (tag, host, name), sig)
                 git_rows.append(("sig-" + name, host, res))
             for label, h, r in git_rows[-4:]:
-                want_lines = 2 if label == "git-timeout" else None
+                want_lines = 2
                 if (r["rc"] != 0 or r["stderr"] or not r["gone"]
                         or r["zombie"]
                         or (want_lines is not None and r["lines"] != want_lines)):

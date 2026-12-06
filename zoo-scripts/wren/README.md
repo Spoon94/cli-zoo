@@ -121,7 +121,7 @@ transcript 是 JSONL，只有 5 种记录：`USER_INPUT`（source=`USER_EXPLICIT
   `chunks/transcript/*.jsonl` 只是同内容副本，不会滚动截断。
 - **读取纪律**：缓存键 `agy-<sha1(path)[:16]>.json`，按字节 offset 增量读，与 cc/qc 共用 `$WREN_CACHE_DIR` 也不串味。
   只接受普通文件，目录 / 设备 / FIFO / socket 按空 transcript 处理（`/dev/zero` 不会挂死、FIFO 不会阻塞）。
-  单行超过 **8 MiB** 整行跳过、后续行照常聚合；跳过上限 64 MiB，超过则本次停止、offset 不前进。
+  单行超过 **8 MiB** 整行跳过、后续行照常聚合；单行跳过上限 64 MiB，超过则本次停止、offset 不前进。
   同一机制也适用于 `wren-cc.py` 与 `wren-qc.py`（D11 起三宿主一致）。
 
 宽度链（真机三通道实测）：
@@ -207,28 +207,29 @@ git（比 2 秒更快）。已知边界：`git status` 正常不派生子进程�
 `sh → env → shim(bash) → pyenv-exec(bash) → … → 真解释器`，实测 0.7–1.0s；结合
 「新触发杀在跑的命令」，活动期间状态栏根本跑不完。
 
-`wren install agy` 会选一个非 shim 的解释器，把 `command` 写成「优先用、坏了回落」的片段：
+`wren install cc` / `qc` / `agy` 都会为宿主选一个非 shim 的解释器，把 `command` 写成「优先用、坏了回落」的片段：
 
 ```
 [ -x '<解释器>' ] && exec '<解释器>' '<脚本绝对路径>'; exec '<脚本绝对路径>'
 ```
 
 `[ -x ]` 与 `exec` 都是 shell 内建，解释器存在时零额外开销；解释器日后被卸载则自动
-回落到脚本 shebang（原行为）。`WREN_AGY_PYTHON` 控制选择：
+回落到脚本 shebang（原行为）。cc、qc、agy 三宿主共用这套机制：`WREN_PYTHON` 控制选择，
+agy 侧 `WREN_AGY_PYTHON` 非空时优先于 `WREN_PYTHON`（取值语义相同）：
 
 | 值 | 行为 |
 |----|------|
-| `off` | 不绕，裸脚本路径（现状） |
+| `off` | 不绕，裸脚本路径（`WREN_PYTHON=off`；agy 可单独用 `WREN_AGY_PYTHON=off`） |
 | 其它非空 | 当解释器绝对路径用；不存在/未通过健全性检查则告警并按 `auto` 继续（不让安装失败） |
 | 未设 / `auto` | `command -v python3` 解析到真解释器（最终目标不是 `#!` 文本）→ 裸路径；解析到 shim/包装脚本 → 在 PATH 各目录（跳过 shim 自己所在目录）与 `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin` 里找第一个「最终目标是二进制 + 健全性检查通过」的 `python3` |
 
 健全性检查（5s 上限，后台跑 + 定时 `kill -9` 直接子进程，不在 `$(...)` 里再 fork 子 shell）：
-`python3 -c 'import sys, json, subprocess, unicodedata, signal, select; …3.8+ 且 hasattr(signal, "setitimer")…'`。
+cc 与 qc 只要求 Python ≥3.8 且标准库可用；agy 额外要求 `hasattr(signal, "setitimer")`。
 候选写**目录里的入口路径**（如 `/opt/homebrew/bin/python3`），不解析到 Cellar 深处（brew 升级会换目录），
 也不选 `~/.pyenv/versions/…`（会被卸载）。一个都没有时 `log_err` 提示
-`可设 WREN_AGY_PYTHON=/path/to/python3 绕开`，继续用裸路径（安装仍 exit 0）。
-卸载对 agy 放宽匹配：`command` 等于裸路径，或裸路径以单引号完整路径串出现在片段里都认
-（解释器选择会随环境变化，不能只认字符串全等；cc/qc 行为不变）。
+`可设 WREN_PYTHON=/path/to/python3 绕开`（agy 侧提示 `WREN_AGY_PYTHON`），继续用裸路径（安装仍 exit 0）。
+卸载对 cc、qc、agy 都放宽匹配：`command` 等于裸路径，或裸路径以单引号完整路径串出现在片段里都认
+（解释器选择会随环境变化，不能只认字符串全等）；`enabled: true` 的清理仍只在 agy 模式下做。
 
 **慢运行日志**：`$WREN_CACHE_DIR/agy-slow.log`（默认 `~/.cache/wren/agy-slow.log`；目录不可写时
 退到系统临时目录），一行 JSON，最多保留 40 行。字段（不含任何路径/邮箱）：`ts`、`reason`

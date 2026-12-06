@@ -44,7 +44,7 @@ CACHE_DIR = Path(os.getenv("WREN_CACHE_DIR") or (Path.home() / ".cache" / "wren"
 # ---- transcript 扫描预算与单行上限（D11，对齐 agy R2-3/R3-1）----
 SCAN_BUDGET_S = 0.3          # 单帧扫描预算（D11 修订）；到点落盘，下一帧从 offset 续扫
 MAX_LINE = 8 * 1024 * 1024   # 单行上限：超过则整行跳过、不聚合
-MAX_SKIP = 64 * 1024 * 1024  # 单次扫描累计跳过量上限：超过则本次停止、offset 不前进
+MAX_SKIP = 64 * 1024 * 1024  # 单行跳过上限：超过则本次停止、offset 不前进
 
 
 def _scan_budget_s():
