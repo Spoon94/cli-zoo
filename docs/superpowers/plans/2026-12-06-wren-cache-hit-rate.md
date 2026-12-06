@@ -124,7 +124,7 @@
 | CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 完成 | fix/wren-cache-hit-rate | 0 2 |
 | CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 完成 | fix/wren-cache-hit-rate | 0 |
-| CH-11 | 对拍器扩展：ctx% 的参考实现与场景，补「状态字段齐全」的守卫（先建，对未修代码应为红） | 只动 .test_scripts/wren-ch-verify.py | AC10（提供命令）、AC3 | 待派 | fix/wren-cache-hit-rate | 0 |
+| CH-11 | 对拍器扩展：ctx% 的参考实现与场景，补「状态字段齐全」的守卫（先建，对未修代码应为红） | 只动 .test_scripts/wren-ch-verify.py | AC10（提供命令）、AC3 | 进行中 | fix/wren-cache-hit-rate | 0 1 |
 | CH-12 | qc 与 agy 的 ctx% 改取精确值 | wren-qc.py、wren-agy.py | AC10、AC6 | 待派 | fix/wren-cache-hit-rate | 0 |
 | CH-13 | 测试守门：更新钉住旧优先级的断言，新增 T198 起 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5、AC10 | 待派 | fix/wren-cache-hit-rate | 0 |
 | CH-14 | README 的 ctx% 说明 | zoo-scripts/wren/README.md | AC7、AC10 | 待派 | fix/wren-cache-hit-rate | 0 |
@@ -247,7 +247,7 @@
 
 | 编号 | 事项 | 裁定 |
 |---|---|---|
-| D9 | ctx% 的定义 | cc / qc / agy：最近一次有效请求的 prompt token 数 ÷ 窗口大小，两位小数，钳到 0 到 100；压缩后到首请求前保留 `postTokens` 回退；同一行里与 CH 取同一次请求。pi / oc 保持各自宿主的口径（都含 output；pi 压缩后到下一次回复前显示 `?`）。 |
+| D9 | ctx% 的定义 | cc / qc / agy：最近一次有效请求的 prompt token 数 ÷ 窗口大小，两位小数（qc 与 agy 钳到 0 到 100，cc 维持现状）；压缩后到首请求前保留 `postTokens` 回退；同一行里与 CH 取同一次请求。pi / oc 保持各自宿主的口径（都含 output；pi 压缩后到下一次回复前显示 `?`）。 |
 | D9a | agy | 窗口已知时 `current_usage` 三项之和 → transcript 末次有效请求；窗口未知或两者皆无时用宿主 `used_percentage`（保留两位小数，不猜窗口）。 |
 | D9b | qc | `total_input_tokens` → `postTokens` → transcript 末次有效请求 → `used_percentage` 兜底。兜底值是 JSON 整数时显示 `NN%/窗口`，不补零；浮点仍两位小数。色档与窄档图标照常解析。 |
 | D9c | payload 缺窗口 | 维持按模型名里的 `[1m]` 猜，文档写明这是猜的值。 |
@@ -291,6 +291,7 @@
 | 2026-12-06 | CH-10 交付门 | 通过 | 提交 5b9fb8c 只改 zoo-scripts/wren/README.md（+37/−10）。flint 逐句对代码：五宿主公式、有效请求的跳过条件、显示规则与钳制、半偶舍入（pi 与 oc 的 quantize2，cc 的 %.2f）、agy 的 transcript_path 回退顺序都与实现一致。顶层 README 与四张 SVG 只出现图标名与示例数值，不用同步。north 的复核并入终审 |
 | 2026-12-06 | 需求变更 | 取证完成 | 人反馈「除了缓存命中率，上下文窗口的占用大小也不精确」。取证写在 docs/superpowers/plans/2026-12-06-wren-cache-hit-rate-ctx.md：qc 的 used_percentage 是整数，却被格式化成两位小数（真实会话 3.00% 对精确值 2.62%）；agy 的原生百分比基于宿主自估量，与同一行的 CH 不同源（2.02% 对 1.41%）；cc、pi、oc 取精确值 |
 | 2026-12-06 | G1.5（修订 2）与 G1 | 通过 | 协调者代人裁定 D9 到 D9e，写入「G1.5 裁定（修订 2）」与 AC10；任务清单追加 CH-11 到 CH-14。架构师 north 复核：全部同意，清单覆盖完整、依赖无倒置，提示 T121 会变成死测试、T109 与 T124 与 T125 的夹具要改。人可在合并前推翻 |
-| 2026-12-06 | 派活 | 进行中 | CH-11 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | CH-11 派给工作者 anvil；交付提交 2abb462 |
+| 2026-12-06 | CH-11 交付门 | 退回（第 1 次） | 提交 2abb462 在隔离 worktree 复跑：47 例恰好两行红，三个 missing-field 守卫通过。但 ctx-agy-no-win 是假通过：run_case 给所有场景先放了默认窗口 1000000，这个场景实际渲染 22.00%/1M，文本检查又是子串包含，所以照样通过；真正不带窗口的 payload 渲染 22.00%，这条规则无人守。另有三处要改：ctx-qc-pct-int 的文本钉是软的，应改硬（未修代码上应恰好三行红）；参考实现的不补零条件、cc 的兜底、qc 缺窗口的猜法与裁定不一致；--live 的 ctx 参考值漏了压缩后尚无新请求的状态 |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
