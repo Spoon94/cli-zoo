@@ -12,13 +12,47 @@
 | 接入形态 | 宿主调外部命令（stdin JSON → stdout 文本） | 宿主加载 TS 扩展，进程内渲染 | 宿主加载 TUI 插件模块，进程内 OpenTUI/Solid JSX |
 | 时长 | `cost.total_duration_ms` | footer 装载起的 wall-clock | session 创建时刻 → now（同 qc 的会话年龄口径） |
 | TTFT（首片延迟） | transcript 配对：真 user → 首条 assistant（排除 tool_result 回填） | 事件流：`turn_start` → 首个 `message_update`（内存态，扩展重载后下一轮才有值） | 推导：`min(part.time.start) − assistant.time.created`，轮中未落片时读上一轮存量 |
-| ctx% | 按 `input + cache_read + cache_creation` 自算（与 CC 官方 `used_percentage` 同式） | 取 `ctx.getContextUsage()`（pi 的定义含 output，压缩后显示 `?`） | 最近一条 assistant 的 `tokens.total` ÷ provider 的 `limit.context` |
-| CH 数据源 | `current_usage` 优先，回退 transcript 末条 assistant | `sessionManager` 末条 assistant | session 聚合 tokens + 末条 assistant（公式与 cc/pi 同） |
+| ctx% | 按 `input + cache_read + cache_creation` 自算（与 CC 官方 `used_percentage` 同式）；payload 缺窗口时按模型名里有没有 `[1m]` 猜 1M 或 200K（猜的值）；`current_usage` 描述的是上一次请求，不含最后一次回复与其后的工具结果 | 取 `ctx.getContextUsage()`（pi 的定义含 output，压缩后显示 `?`） | 最近一条 assistant 的 `tokens.total` ÷ provider 的 `limit.context` |
+| CH 数据源 | 最近一次**有效**请求；原生 `current_usage` 仅在 `native_prompt > 0` 时覆盖 transcript | 最近一次有效 assistant（跳过 prompt 0 / `aborted` / `error`） | 最近一次有效 assistant 的 `last*`（D4；不再用会话累计） |
 | 宽度来源 | `COLUMNS` 有则用、无则探测控制终端、兜底 80；窄档默认关（qoder 不给宽度通道，探针实锤）——`WREN_QC_NARROW=1` 显式开后同款窄档（图标短形、丢序同构） | `render(宽度)` 由宿主传入；同款窄档（图标短形 + 丢序同构） | `api.renderer.width`（且逐段自截，宿主 `truncate` 仅兜底）；无窄档（opencode v2 将出，裁定不做） |
 
-CH 公式 cc/pi 两侧一致，都是 `cacheRead / (input + cacheRead + cacheWrite)`，两位小数，压缩后显示旧值
-不消失，这点跟 pi 内置 footer 一样。`ccstatusline` 用的是另一个口径
-`read / (read + creation)`，只看缓存内部转换率、分母不含 input，属定义差异不是对错，我们取 pi 式。
+`ccstatusline` 用的是另一个口径 `read / (read + creation)`，只看缓存内部转换率、分母不含 input，
+属定义差异不是对错；wren 取「末次有效请求的 cache_read ÷ 总输入」，完整规则见下节。
+
+### 缓存命中率（CH）口径（五宿主统一）
+
+CH 描述**最近一次有效请求**的缓存效率，不是会话累计：
+
+- cc / agy / pi / oc：`CH = cache_read / (input + cache_read + cache_creation)`；
+- qc：qoder 的 `usage.input_tokens` **已含缓存**，分母就是它：`CH = cache_read / input_tokens`。
+
+**有效请求**（从最新往回找第一条满足条件的 assistant）：
+
+- cc：跳过 `isSidechain`、`model == "<synthetic>"`、`isApiErrorMessage`、`isUnmetered`、`input + cache_read + cache_creation == 0` 的条目；
+- qc：跳过 `input_tokens == 0`；
+- agy：跳过 `input_tokens + cache_read_tokens == 0`；
+- pi：跳过 prompt 为 0 或 `stopReason` 为 `aborted` / `error` 的条目；
+- oc：跳过 `input + cache_read + cache_creation == 0` 的条目。
+
+cc 与 agy 的原生 `current_usage` 只在 `native_prompt > 0` 时覆盖 transcript。
+
+**显示规则（缓存未命中）**：有有效请求、且本会话出现过缓存活动（任一 cache_read / cache_creation > 0）时显示；
+此时若该次请求的 `cache_read == 0`，显示 `CH0.00%`；没有有效请求、或会话从未有缓存活动，则整段隐藏。
+**结果钳到 [0, 100]**，两位小数（半偶舍入）。
+
+可复跑对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具，覆盖五宿主与边界场景）、
+`--live`（只读扫描本机 cc/qc/agy/pi 真实会话；oc 无本机会话时打印 SKIP）、`--case <名字>`（按场景名过滤夹具）。
+ctx% 的场景以 `ctx-` 开头（如 `ctx-qc-exact`、`ctx-agy-usage`），`--live` 也会输出各宿主的 ctx% 行。
+
+### 上下文占用（ctx%）口径
+
+cc、qc、agy 的 ctx% 是**最近一次有效请求的 prompt token 数 ÷ 窗口大小**，两位小数；
+压缩后到下一次请求前用 `postTokens`；同一行里与 CH 取同一次请求。
+pi 与 oc 沿用各自宿主的口径（都含 output；pi 压缩后到下一次回复前显示 `?`）。
+
+- **cc**：`current_usage` 三项之和 → `postTokens` → transcript 末次有效请求。payload 缺窗口时按模型名里有没有 `[1m]` 猜 1M 或 200K（猜的值）。
+- **qc**：`total_input_tokens`（精确值）→ `postTokens` → transcript 末次有效请求 → `used_percentage` 兜底。兜底值是 JSON 整数时不补零（如 `23%/1M`），浮点保留两位小数。qoder 的 `used_percentage` 是 `Math.round` 取整后的整数，`total_input_tokens` 才是精确值。
+- **agy**：`current_usage` 三项之和 → transcript 末次有效请求 → `used_percentage` 兜底；窗口未知时只显示百分比、不猜窗口。agy 的 `total_input_tokens` 是宿主自估的上下文量，比 API 上报的末次 prompt 多一个固定的系统开销（约 6.4K token）。
 
 ### qc（Qoder CLI）侧数据源
 
@@ -29,8 +63,8 @@ payload 文档 + 构造器静态核对 + 真会话抓包，由 T48-T58 守门）
 |------|------|
 | cwd | `workspace.current_dir` 优先，回退 `cwd` |
 | ↑in/↓out | transcript 累计。原生 `context_window.total_input_tokens` 是「最近一次请求」的上下文占用（官方文档注明 NOT a session total），`total_output_tokens` 宿主从不发送（1.1.57：调用方不填该字段），都不能当累计 |
-| ctx% | 原生 `used_percentage`（整数）优先；缺失回落 `total_input_tokens`（= 当前占用）→ `postTokens` → transcript 末次请求 |
-| CH | qoder 的 `usage.input_tokens` 已含 cache → `cacheRead / input`；仅当 `input < cache_read`（旧版口径）回退 cc 公式；`cache_creation` 可能是对象（`ephemeral_5m/1h` 求和） |
+| ctx% | `total_input_tokens`（精确值）→ `postTokens`（压缩后）→ transcript 末次有效请求 → `used_percentage` 兜底（整数时不补零，如 `23%/1M`）。qoder 的 `used_percentage` 是取整后的整数，同一份 payload 里的 `total_input_tokens` 才是精确值 |
+| CH | `cacheRead / input_tokens`（qoder 的 `input_tokens` 已含 cache，分母直接用它，**没有** `inp >= cr` 之类的回退分支）；`cache_creation` 可能是对象（`ephemeral_5m/1h` 求和），只用于「会话是否有缓存活动」的显示判定 |
 | 时长 | transcript 推算的会话年龄（首条记录 ts → now；宿主不发 `total_duration_ms`，v6 起不读 cost） |
 | TTFT（首片延迟） | transcript 配对（与 cc 同式）：真 user → 首条 assistant，排除 tool_result 回填；`ttft_ms` 存量制，轮中显示上一轮值不闪烁 |
 | 思考等级 | `model.preferences[id].reasoning.effort` ＞ 顶层字段 ＞ transcript 的 `runtime-config` 记录（真实 payload 通常只命中第三级） |
@@ -45,21 +79,22 @@ payload 文档 + 构造器静态核对 + 真会话抓包，由 T48-T58 守门）
 ### agy（Antigravity CLI）侧数据源
 
 `wren-agy.py` 以 qc 为基底（`workspace.current_dir` 优先、两行输出），数据源改为 agy 的 statusline
-payload + Gemini 格式 transcript（结论来自 agy 1.5.13 官方文档 + 真实语料核对 + 真机探针，由 T145-T190 守门）：
+payload + Gemini 格式 transcript（结论来自 agy 1.5.13 官方文档 + 真实语料核对 + 真机探针，由 T145-T201 守门）：
 
 | 位置 | 来源 |
 |------|------|
 | stdin | 带 1s 超时读取（上限 8 MiB）；空/超时回退 `{}`（idle），避免 runner 不关 stdin 时挂死 |
 | cwd | `workspace.current_dir` 优先，回退 `cwd`，最后 `os.getcwd()`；经 `_clean_text()` 净化 |
 | ↑in/↓out/R | transcript 累计（`PLANNER_RESPONSE` 的 `input_tokens` / `output_tokens` / `cache_read_tokens`）；无 transcript 时回退 payload `context_window.total_input_tokens` / `total_output_tokens`、`current_usage.cache_read_input_tokens` |
-| ctx% | 原生 `used_percentage` 优先 → `current_usage`（in+read+write）→ transcript 末次请求；`context_window_size` 缺失时只显示 `xx.xx%`，不猜 200K |
-| CH | `current_usage` 的 `cache_read / (input + read + write)` → transcript 末次；**`input_tokens` 不含 cache**（见下） |
+| ctx% | `current_usage` 三项之和 → transcript 末次有效请求 → `used_percentage` 兜底；窗口未知时只显示 `xx.xx%`，不猜 200K。agy 的 `total_input_tokens` 是宿主自估的上下文量，比 API 上报的末次 prompt 多一个固定的系统开销 |
+| CH | 最近一次有效请求的 `cache_read / (input + cache_read + cache_creation)`；原生 `current_usage` 仅在 prompt>0 时覆盖 transcript；**`input_tokens` 不含 cache**（见下） |
 | TTFT | 最近一次 `USER_INPUT` → 其后首条 `PLANNER_RESPONSE`（同轮多步不覆盖；`source` 非 `USER_EXPLICIT` 不开窗）。`created_at` 是**秒级精度** → TTFT 量化到 1s（格式沿用 `fmt_ttft`） |
 | 时长 | transcript 首条 `created_at` → now；负值/异常不显示（payload 没有时长字段） |
 | 压缩 | agy transcript **没有压缩标记** → `compactions` 恒 0，CPn 段不显示 |
 | 思考等级 | `model.effort`（`low..max`，仅多档模型有）；缺失不显示 |
 | cost | `cost.total_usd` → `total_cost_usd` 回退；中性色；`estimated` 加 `~` 前缀；`subagent_usd>0` 显示 `\| sub:$x`；`(0,0.005)` 显示 `<$0.01` |
 | 宽度 | `COLUMNS` → 控制终端（`ctermid`）→ payload `terminal_width` → 80（见下方探针表） |
+| transcript_path | 原路径存在且是普通文件 → 用它；存在但不是普通文件 → **不回退**（按空 transcript 处理）；原路径不存在 → 把 `/.gemini/antigravity/brain/` 之后的部分重映射到 `$AGY_CONFIG_DIR`、`~/.gemini/antigravity-cli`、脚本同级目录（相对段含 `..` 拒绝）；仍找不到时用 `session_id` / `conversation_id`（白名单 `^[A-Za-z0-9_-]{8,64}$`）兜底 |
 
 transcript 是 JSONL，只有 5 种记录：`USER_INPUT`（source=`USER_EXPLICIT`）、
 `PLANNER_RESPONSE`（source=`MODEL`，带 token 字段）、`GENERIC` / `SYSTEM_MESSAGE` /
@@ -67,7 +102,8 @@ transcript 是 JSONL，只有 5 种记录：`USER_INPUT`（source=`USER_EXPLICIT
 
 - **token 口径与 Claude 相同，`input_tokens` 不含 cache**。真实会话里
   `cache_read[2]=8256` ≈ `input[0]+cache_read[0]=8272`，后续每轮 `cache_read ≈ 上一轮 input+cache_read`，
-  所以 CH 公式 `cache_read/(input+cache_read)` 成立；`↑in`/`R` 按 transcript 累计（与 cc/qc 同口径），payload totals 只作回退。
+  所以 CH 公式 `cache_read/(input+cache_read+cache_creation)` 成立（transcript 没有 cache_creation，等于 `cache_read/(input+cache_read)`）；
+  `↑in`/`R` 按 transcript 累计（与 cc/qc 同口径），payload totals 只作回退。
 - **文件形态**：`transcript.jsonl` 是裁剪版（长字段截断，token 字段完整）；
   `chunks/transcript/*.jsonl` 只是同内容副本，不会滚动截断。
 - **读取纪律**：缓存键 `agy-<sha1(path)[:16]>.json`，按字节 offset 增量读，与 cc/qc 共用 `$WREN_CACHE_DIR` 也不串味。
@@ -225,7 +261,7 @@ opencode 没有 statusline 命令协议也没有 `statusLine` 配置键，接入
 | cwd | `api.state.path.directory`（家目录用 `os.homedir()` 折叠）；wren 行1 就渲染在宿主底行原本显示 cwd 的那一格（hint 顶掉它） |
 | 分支 / ahead-behind / 增删改 | 自己跑 `git status --porcelain=v2 --branch`（15s 轮询 + Solid signal），解析与 cc/pi 同一套；`api.state.vcs.branch` 只能给分支名，没有 ab 与脏文件分类 |
 | ↑in/↓out / R | `session.tokens`（宿主维护的会话累计；`input`/`output` 与 per-message 求和等价） |
-| CH | 末条 assistant 的 `cache.read / (input + cache.read + cache.write)`（与 cc/pi 同式；无缓存不显示） |
+| CH | 最近一次**有效** assistant 的 `cache.read / (input + cache.read + cache.write)`（`OcInput.lastInputTokens/lastCacheRead/lastCacheWrite`，适配层反向扫描 messages 取 `in+cr+cw>0` 的末条；**不再用会话累计**） |
 | CP | 会话内 `part.type == "compaction"` 计数（宿主没有现成计数；15s 轮询） |
 | ctx% / 窗口 | 末条 `output > 0` 的 assistant 的四项 token 之和（`input`+`output`+`reasoning`+`cache.read`+`cache.write`，与宿主 `usage()` 同口径）÷ `api.state.provider[].models[].limit.context`；窗口未知则整段不显示 |
 | TTFT | `min(part.time.start) − assistant.time.created`；轮中未落片时保留上一轮值（与 qc 同步），换会话清空 |
@@ -236,6 +272,8 @@ opencode 没有 statusline 命令协议也没有 `statusLine` 配置键，接入
 形态与降级的五点不同：
 
 - **slot**：v1（1.18.x）没有 statusline 专用 slot，用 `session_prompt` / `home_prompt` 的 **replace 模式**：把宿主自带的 `<api.ui.Prompt>` 原样重渲染（透传 `session_id/visible/disabled/on_submit/ref`），只多传 `hint`——宿主源码里 prompt 框下方那一行的左半是 `props.hint ?? cwd`，给了 hint 就顶掉 cwd，wren 两行落进那一格（多行会把该行撑高一行，不占 transcript）。slot 回调的第一参数是 `{theme}`，契约 props 在**第二参数**。契约意外变化时退回裸 Prompt（不给 hint），输入框仍在。
+oc 的 CH 只经代码与离线夹具验证：本机没有 opencode 真会话，`--live` 对 oc 打印 SKIP，端到端数值未复核。
+
 - **宽度预算（双预算）**：行1 与宿主那一行的右半（usage `162.4K (16%)` + `ctrl+p commands`）共处一行，预算 = 容器宽 − 右半实宽（按宿主 usage 同口径动态算）；行2 独占整行，预算 = 容器宽。行1 放不下时级联丢段（git 计数 → ahead-behind → cwd，分支有 14 格紧凑折叠档）、行2 梯子丢段（TTFT → CH → CP → ctx%，ctx% 有 `16%` 短形兜底）。home 路由的容器宽是 `prompt.max_width`（默认 75），不是终端宽。
 - **去重**：oc 侧不渲染模型 · 思考（宿主 prompt 框内左侧同一行已有 `agent · model · variant`）；cwd 恢复显示——wren 行1 正好占了宿主原来显示 cwd 的那一格。其余宿主无此依赖。
 - **崩溃隔离**：slot 渲染里抛异常会直接把整个 TUI 打到崩溃页（1.18.33 实测），因此取数与排版全包在 try/catch 里，失败时降级成一行裸 cwd + 徽标。
@@ -312,7 +350,7 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
   且要跑三次 git 子进程（T32 做跨实现比对）。
 - **detached HEAD 判定改由 porcelain 的 `# branch.head` 推导**（`(` 开头即无分支），
   不用 `getGitBranch()` 的返回值：pi 对真 detached 与名为 `detached` 的真分支返回同一字符串，无法区分（T38）。
-- **CH 无缓存不显示、压缩后显示旧值**：与 `wren-cc.py` 统一（T41）。
+- **CH 显示规则**：会话有缓存活动才显示，末次 `cache_read=0` 显示 `CH0.00%`，否则隐藏；压缩后显示上一条有效请求的旧值（与 cc 统一，T41/T194）。
 - **行内布局**：删掉右对齐/pad，`·` 分隔，thinking 缺省不显示，与 `wren-cc.py` 逐字同构。
 - **长目录/长分支折叠**：预算驱动，逐级降级（头2尾2 → 头1尾2 → 尾2 → 尾1 → 末级字符截断），
   按显示宽计算（全角算 2 格），折叠结果与色档无关；分支 >24 折叠为头 8 + `…` + 尾 15。

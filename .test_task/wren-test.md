@@ -82,7 +82,7 @@
 | T49 | qc | `used_percentage=22` 一次；缺失（只剩 `total_input_tokens=43138`）一次 | 前者 `22.00%/200K`；后者自算 `21.57%/200K` |
 | T50 | qc | transcript 末条 `input=26254, cache_read=24064`（qoder 口径：input 已含 cache） | 行2 含 `CH91.66%` 与 `R24K`，不含 CC 公式值 `CH47.82%` |
 | T51 | qc | 末条 `input=1000 < cache_read=3000, cache_creation=1000`（旧版不含 cache 的口径） | 自适应回退 CC 公式：`CH60.00%` |
-| T52 | qc | `cache_creation` 为对象形态（`ephemeral_5m/1h`）且 `input < cache_read` | 对象按 5m+1h 求和后走回退公式：`CH42.86%` |
+| T52 | qc | cache_creation 对象形态（5m=1000/1h=2000）+ `cache_read=0`；对照无任何 cache_creation | 对象求和后会话有缓存活动 → `CH0.00%`；对照无缓存活动 → CH 隐藏（**不能用 CH100% 断言，分母已不含 cache_creation**） |
 | T53 | qc | transcript 首条时间戳在 9 分钟前一次；只有 `cost.total_duration_ms=3900000`、无 transcript 一次 | 前者行1 含 `qc · 9m` 且行2 无时长；后者不出时长（v6：会话年龄只从 transcript 推算，cost 路径已删） |
 | T54 | qc | transcript 含 `runtime-config`（`reasoningEffort=high`）一次；无该记录一次 | 前者行2 含 `Test-Model · high`；后者行2 恰为 `↑0 ↓0 \| R0 \| Test-Model`（真实 payload 无顶层思考字段） |
 | T55 | qc | 同一带 git 仓库 + CH + 思考等级的输入跑 truecolor / 256 / `NO_COLOR` | truecolor 含粉/青/灰/紫 `38;2;…` 码且无 256 码；256 含 `38;5;212/61/117/141`；`NO_COLOR` 无任何转义（与 T39/T40 同一张 Dracula 表） |
@@ -118,7 +118,7 @@
 | T77 | pi | harness 发两轮：round1 `turn_start`+首片（6.6s），round2 只发 `turn_start`（首片未到）；另跑一次首轮进行中（从未有已完成轮） | round2 等待期行2 仍含 round1 旧值 `TTFT 6.6s` 且**不含** `TTFT 12s`；首轮进行中则**无 TTFT 段**（**方案 B 守门**：轮进行中不闪空白、不提前显示新值） |
 | T78 | pi | harness 发两轮，round2 补上首个 `message_update` | 行2 含 `TTFT 12s` 且**不含** `TTFT 6.6s`（**首片落地原子覆盖守门**） |
 
-| T80 | 三宿主 | 匹配夹具（743K/117K/R19.6M → CH96.34%、28.42%/1M、CP1、TTFT 12s）下 `COLUMNS/WIDTH=90/81/80/70/65/55` 各跑 cc/qc/pi | 每一档三侧签名（T/C/P）**逐档相同**，且序列为 `TCP TCP -CP -CP --P ---`（**梯子同构守门**；81 是全在的临界点，预算常量差 1 格即暴露） |
+| T80 | 三宿主 | 匹配夹具下 `COLUMNS=90/81/80/70/65/60` 跑 cc/qc/pi | cc 与 pi 签名逐档相同且为 `TCP TCP -CP -CP --P --P`；qc 六档签名钉为 `TCP -CP -CP -CP --P --P`，且 TTFT 先于 CH 丢（**三宿主梯子同构/丢序守门**） |
 | T86 | oc 安装 | 空沙箱 `wren install oc` | `$OPENCODE_CONFIG_DIR/plugins/` 下 `wren-oc.tsx` 与 `wren-oc.ts` 与 payload 逐字节相同；`tui.json` 被创建且 `plugin == ["./plugins/wren-oc.tsx"]` |
 | T87 | oc 安装 | 改掉已装副本后重复 `install oc` | spec 只出现一次；copies 刷回 payload（**幂等守门**） |
 | T88 | oc 安装 | JSONC 夹具（行注释 + 尾注释 + 自定义键 + 两个其他插件）下 install → uninstall | 注释/键/其他条目全程保留，且卸载后文件与安装前**逐字节相同**（**JSONC 保真守门**：走 json.loads/dump 会吞注释、重排序） |
@@ -224,6 +224,17 @@
 | T188 | agy | R11 git 自带到期时间：单进程假 git 烧 CPU，等它跑起来后只 `kill -9` wren 本体（不杀进程组）；后半用 sleep 0.3 后输出 `# branch.head main` 的慢 git | 前半：被杀时 git 在跑，之后 ≤3.5s 内它**自己消失**（测试不替它收尾），清场后无存活；后半：rc0、两行、行1 含 `main`、整体 <2.5s（**alarm 跨 exec 保留兜底 + 慢 git 不被误杀**） |
 | T189 | 安装 | R12/R12b 静态守卫：遍历仓库里 shebang 含 `sh` 的文件（排除 `.git`，不依赖 `git ls-files`），两条规则：①`\$名字` 紧跟非 ASCII 字节；②`$'…'` 里出现反斜杠-u 四 hex 转义 | 两条都 0 命中；失败时列出文件、行号、规则与片段（**bash 3.2 UTF-8 locale 会把后续字节并进变量名；且其在整段脚本上下文里不解释 `$'…'` 的 `\uXXXX`**） |
 | T190 | agy 安装 | R12 系统 bash 实跑：`/bin/bash "$WREN" install agy`，`LANG/LC_ALL=en_US.UTF-8`，PATH 首位放假 shim、其后好 python3 目录（照 T181） | rc0；stdout 完整包含 `python3 是 shim（<shim>）；状态栏改用 <候选>`（证明未被截断）；`statusLine.command` 是指向好目录解释器的片段；无 `/bin/bash` 时 SKIP（**bash 3.2 线上事故回归**） |
+| T191 | CH | cc 最近一次有效请求：sidechain / `<synthetic>` / api_error 条目排在末条；另一场景末条 `cache_read=0` | 前者 CH47.37%（末条无效条目被跳过）；后者显示 `CH0.00%`（D2） |
+| T192 | CH | qc `input_tokens < cache_read`（不再回退）；另一场景末条 `cr=0` | 前者分母仍用 input、钳到 `CH100.00%`；后者 `CH0.00%` |
+| T193 | CH | agy 末条 `input+cache_read==0`；另一场景末条 `cr=0`；另加旧缓存：无 `schema_ver` 与 `schema_ver=999` 各一份 | 前者跳过无效条目 CH47.37%；后者 `CH0.00%`；两份旧缓存都被全量重算回 47.37% |
+| T194 | CH | pi 末条 `stopReason=aborted` 零 usage；另一场景末条 `cr=0` | 前者跳过 aborted 条目 CH47.37%；后者 `CH0.00%` |
+| T195 | CH | oc 累计 cr 与末次 cr 不同；另一场景末次 `cr=0` | 前者用末次请求 CH47.37%（非累计 33.33%）；后者 `CH0.00%` |
+| T196 | CH | agy `transcript_path` 五类：坏路径重映射 / `AGY_CONFIG_DIR` 重定向 / 原路径优先 / FIFO 非普通文件 / `..` 穿越 | 前两类 CH48.28%；原路径优先 CH47.37%；FIFO 与穿越均无 CH（**AC9**） |
+| T197 | CH | cc/qc 预置字段齐全的旧缓存：无 `schema_ver` 与 `schema_ver=999` 各一份（offset=size，毒化 CH10.00%） | 两个宿主都不续用、全量重算：cc 47.37%、qc 90.00%（**CH-08 自迁移**） |
+| T198 | CH/ctx | qc `total_input_tokens=26166` 与 `used_percentage=3` 并存，窗口 1M | 显示 `2.62%/1M`，不显示 `3.00%/1M`（**D9b 精确值优先**） |
+| T199 | CH/ctx | qc 兜底四路：整数 23、浮点 28.42、压缩后 postTokens 249900、精确值 24.99% 与 25.00% 分档 | `23%/1M`（不补零）、`28.42%/1M`、`24.99%/1M`；窄档图标 `▂` 与 `▄` 分属两档（**D9b 兜底格式与分档**） |
+| T200 | CH/ctx | agy `current_usage`（2173+12630）、`total_input_tokens` 21165、`used_percentage` 2.018 并存；transcript 回退；仅 used_pct；无窗口 22 | `1.41%/1.0M`（不显示 2.02）；transcript 回退 1.41；仅 used_pct `2.02%/1.0M`；无窗口 `22.00%` 不带斜杠（**D9a**） |
+| T201 | CH/ctx | cc/qc/agy 旧缓存字段齐全、`schema_ver=1`、只缺 `last_cache_w` | 三宿主都全量重算：cc 47.37%、qc 90.00%、agy 47.37%，不显示旧缓存的 10.00%（**字段齐全守卫**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 

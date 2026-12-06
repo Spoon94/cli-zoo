@@ -173,6 +173,16 @@ const tui = async (api: any) => {
 			? [lastOutput.tokens?.input, lastOutput.tokens?.output, lastOutput.tokens?.reasoning, lastOutput.tokens?.cache?.read, lastOutput.tokens?.cache?.write]
 					.reduce((a: number, b: any) => a + num(b), 0)
 			: 0;
+		let lastValid: any = null;
+		for (let k = messages.length - 1; k >= 0; k--) {
+			const m = messages[k];
+			if (m?.role !== "assistant") continue;
+			const t = m.tokens ?? {};
+			if (num(t.input) + num(t.cache?.read) + num(t.cache?.write) > 0) {
+				lastValid = m;
+				break;
+			}
+		}
 		const parts = last ? api.state.part(last.id) : [];
 		let firstStart = Infinity;
 		for (const part of parts) {
@@ -239,6 +249,9 @@ const tui = async (api: any) => {
 			outputTokens: session?.tokens?.output ?? 0,
 			cacheRead: session?.tokens?.cache?.read ?? 0,
 			cacheWrite: session?.tokens?.cache?.write ?? 0,
+			lastInputTokens: lastValid ? num(lastValid.tokens?.input) : undefined,
+			lastCacheRead: lastValid ? num(lastValid.tokens?.cache?.read) : undefined,
+			lastCacheWrite: lastValid ? num(lastValid.tokens?.cache?.write) : undefined,
 			compactions: compactions(),
 			ctxPercent: lastOutput && limit > 0 ? (ctxTokens / limit) * 100 : null,
 			ctxWindow: limit,
