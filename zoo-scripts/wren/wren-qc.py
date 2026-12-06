@@ -75,6 +75,8 @@ def c(name, text):
     return f"\033[{_DRACULA[name][0 if _C == 'truecolor' else 1]}m{text}\033[0m"
 
 
+SCHEMA_VER = 1   # 缓存格式版本：缺失/不匹配的旧缓存一律全量重算（D1/D2 字段）
+
 ZERO_STATE = {
     "input_t": 0, "output_t": 0, "cache_r": 0, "cache_w": 0,
     "compactions": 0, "triggers": {"auto": 0, "manual": 0, "unknown": 0},
@@ -394,6 +396,8 @@ def scan_transcript(path):
         # 只认 int（bool 排除），非法即全量重算并覆写。
         old_off = old.get("offset") if isinstance(old, dict) else None
         if (isinstance(old, dict) and old.get("path") == str(path)
+                and old.get("schema_ver") == SCHEMA_VER
+                and all(k in old for k in ZERO_STATE)
                 and isinstance(old_off, int) and not isinstance(old_off, bool)
                 and 0 <= old_off <= size):
             offset = old_off
@@ -421,6 +425,7 @@ def scan_transcript(path):
     except (OSError, TypeError, ValueError):
         return st
     st["offset"] = consumed
+    st["schema_ver"] = SCHEMA_VER
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = cache_file.with_suffix(".tmp")
