@@ -134,3 +134,103 @@ function Vst(e,n){let r=ATr(e,n);return{
 | synthetic 过滤 | `<synthetic>`、`No response requested.` 等 5 种文本、`isUnmetered` | 跳过，不参与末次值 |
 
 因此 wren-cc 的原生路径（`native_prompt = input + cache_read + cache_creation`，CH = `cache_read / native_prompt`）与宿主语义一致；本次核查中 cc 侧唯一可复现的偏差面是 **transcript 回退不跳过 synthetic 末条**（4/144 会话）与**逐行累计未按 message.id 去重**（2.0–2.5×，只影响 `↑in/↓out/R`，不影响末次 CH）。
+
+## agy 原生
+
+**结论先行**
+
+1. **静态可证实**：statusline payload 由 Go 函数 `store.BuildStatusLineData`（源路径 `third_party/jetski/cli/store/statusline_data_builder.go`）构造，类型在 `third_party/jetski/cli/types/statusline_external.go`；`context_window` 对象含 `total_input_tokens`、`total_output_tokens`、`context_window_size`、`current_usage`、`used_percentage`、`remaining_percentage`；`current_usage` 的类型是 `types.StatusLineCurrentUsage`，二进制里能查到 4 个 JSON tag：`input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`。
+2. **静态不能证实**：`current_usage.input_tokens` 是否含缓存。Go 二进制被 strip（无 symtab/DWARF），`go tool objdump -s BuildStatusLineData` 无输出，无法从元数据读出赋值算式；只能看到字段名是 Anthropic 风格（`input_tokens` 与 `cache_read_input_tokens` 分开，像 Claude Code 的 `current_usage`，通常表示 input 不含缓存），但这是命名证据，不是语义证明。要定论需一次登录态真实抓取（见 ③）。
+3. **两条路径的 CH 差异取决于上述语义**：若 `input_tokens` 不含缓存，原生 `cr/(in+cr+cw)` 与 transcript `cr/(in+cr)` 在 `cw=0` 时一致；若含缓存，原生分母会把缓存算两次，CH 从 ~99% 掉到 ~50%——与「数值明显不对」的体感一致，但本机现有证据（README 的真机 payload 字段表）没有记录该字段的口径，无法二选一。其它差异点：原生优先于 transcript；transcript 没有 `cache_creation` 字段；原生是 payload 生成时的最后一次 API 调用，transcript 末条是已落盘的 `PLANNER_RESPONSE`，流式中/失败轮两者会短暂不同。
+
+### ① 静态构造：文件、定位方法、原样摘录
+
+程序：`/usr/local/Caskroom/antigravity-cli/1.5.13,5999302598852608/antigravity`（Mach-O x86_64，225 MB；`/usr/local/bin/agy` 是 90B 的 bash wrapper，`AGY_CLI_DISABLE_AUTO_UPDATE=true exec …/antigravity "$@"`）。Go 1.2x 构建，符号表被 strip，但 pclntab 保留了函数名与源文件路径。
+
+命令与命中：
+
+```
+$ grep -abo 'BuildStatusLineData' <binary>          # 112830952（pclntab 符号表）
+$ grep -abo 'statusline_data_builder.go' <binary>   # 114594596
+$ grep -abo 'statusline_external.go' <binary>       # 114282151
+$ grep -abo 'current_usage' <binary>                # 175728419（唯一）
+$ grep -abo 'json:"context_window"' <binary>        # 175824429
+$ grep -abo 'json:"cache_creation_input_tokens"' <binary>  # 176966548
+```
+
+原样摘录（`dd … | strings -n 4`，字段名与 tag 成对出现）：
+
+```
+InputTokens
+json:"input_tokens"
+...
+OutputTokens
+json:"output_tokens"
+CurrentUsage
+json:"current_usage"
+...
+CacheReadInputTokens
+json:"cache_read_input_tokens"
+...
+CacheCreationInputTokens"json:"cache_creation_input_tokens"
+...
+TotalInputTokens
+json:"total_input_tokens"
+...
+TotalOutputTokens
+json:"total_output_tokens"
+ContextWindowSize
+json:"context_window_size"
+...
+UsedPercentage
+json:"used_percentage"
+...
+RemainingPercentage
+json:"remaining_percentage"
+```
+
+类型与符号（同一二进制）：
+
+```
+types.StatusLineCurrentUsage            @175540691
+types.statusLineDataInternal            @175540784
+store.BuildStatusLineData               (gin/go function name)
+third_party/jetski/cli/store/statusline_data_builder.go
+third_party/jetski/cli/store/statusline_runner.go
+third_party/jetski/cli/types/statusline_external.go
+```
+
+字段清单（与仓库 `zoo-scripts/wren/README.md` 的 agy 表一致）：
+
+| 对象 | 字段 |
+|---|---|
+| `context_window` | `total_input_tokens`、`total_output_tokens`、`context_window_size`、`current_usage`、`used_percentage`、`remaining_percentage` |
+| `current_usage`（`types.StatusLineCurrentUsage`） | `input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` |
+
+**没能静态证实的一点**：这些字段的赋值来自哪条 usage、`input_tokens` 是否已含缓存。`go tool nm` 只列动态符号，`go tool objdump -s 'BuildStatusLineData'` 输出为空（Bazel 构建、符号被 strip）；二进制里也没有 payload JSON 示例/文档字符串（`current_usage` 全二进制只有 1 处，就是 struct tag）。所以此项只能靠真机抓取定论。
+
+### ② 原生字段 vs transcript 字段，CH 会不会不同
+
+| 维度 | transcript（`PLANNER_RESPONSE`） | 原生 `current_usage` |
+|---|---|---|
+| 输入字段 | `input_tokens`（实测**不含**缓存；`cr[n+1] ≈ in[n]+cr[n]`） | `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`；input 是否含缓存**待证** |
+| 缓存读 | `cache_read_tokens` | `cache_read_input_tokens` |
+| 缓存写 | 无该字段 | `cache_creation_input_tokens` |
+| 取值时点 | 最后一条已落盘 PLANNER_RESPONSE | payload 生成时的最后一次 API 调用（优先于 transcript） |
+
+判断：
+
+- **若原生 `input_tokens` 不含缓存**（Anthropic 语义，字段命名支持这一可能）：原生 CH=`cr/(in+cr+cw)`，transcript CH=`cr/(in+cr)`；`cw` 通常为 0 → 两条路径**结果相同**。差异只出现在 `cw>0`（原生分母更大、CH 略低）以及流式中/失败轮（原生可能已更新而 transcript 未落盘，或反之）。
+- **若原生 `input_tokens` 含缓存**（Gemini `promptTokenCount` 语义）：原生分母 = `(in+cr)+cr+cw`，缓存被算两次；在 99% 命中率下会显示 ~50%，与 transcript 的 ~99% 相差极大。这正是「数值明显不对」的一个候选根因，但当前静态证据不能确认，需真机 payload 对账（同一轮同时取 payload 与 transcript，比较 `current_usage.input_tokens` 与 `transcript.input_tokens + cache_read_tokens`）。
+- 另有一个确定的结构性差异：wren-agy.py 在 `native_prompt > 0` 时**无条件优先**原生值；即使两者语义一致，流式进行中/刚 abort 的帧也可能显示上一轮或半轮的原生值，而 transcript 回退值是最后一条完整落盘记录。
+
+### ③ 真实抓取方案（若要做，需人批准；本轮未执行）
+
+最小代价做法（不启动 agy 是本轮约束，故仅列方案）：
+
+1. 备份 `~/.gemini/antigravity-cli/settings.json`，把 `statusLine.command` 换成一个 dump 脚本：`cat > /tmp/agy-sl-$(date +%s).json; printf '%s\n%s\n' '~' 'agy'`；保证两行输出契约。
+2. 在一个 pane 里启动已登录的 agy，发一条足以触发 prompt cache 的消息（例如复用同一段长前缀两次），每次状态栏刷新都会落一份 payload。
+3. 取同一会话的 `brain/<id>/.system_generated/logs/transcript.jsonl`，对最后一轮比较：payload `current_usage.input_tokens` vs transcript `input_tokens + cache_read_tokens`（相等 → 原生 input 含缓存；等于 `input_tokens` → 不含）。
+4. 成本：一次登录态会话 + 两轮请求（可只用两条短消息，token 成本可忽略）；风险是必须临时改真实 settings 再还原；若命令写错会把状态栏搞坏（dump 脚本需保证 rc=0 两行）。
+
+替代方案（不动真实配置）：`agy --help` 或官方文档若给出 statusline payload 字段说明即可直接引用；本机二进制内没有该文档字符串。
