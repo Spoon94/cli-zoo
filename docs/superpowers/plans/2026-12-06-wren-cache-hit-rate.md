@@ -117,8 +117,8 @@
 | CH-03 | pi 端到端对拍：真实会话、provider 分层、无效 usage | 只读 + 沙箱副本 + diagnosis.md「pi」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-04 | qc 启发式误判统计、oc 口径确认 | 只读 + diagnosis.md「qc」「oc」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-05 | 汇总诊断与同会话多口径对照表 | diagnosis.md | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
-| CH-06 | 对拍器 `.test_scripts/wren-ch-verify.py`（先建，对未修代码应为红） | 只新增对拍器与夹具 | AC3 AC4 AC9（提供命令） | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
-| CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 AC9 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
+| CH-06 | 对拍器 `.test_scripts/wren-ch-verify.py`（先建，对未修代码应为红） | 只新增对拍器与夹具 | AC3 AC4 AC9（提供命令） | 完成 | fix/wren-cache-hit-rate | 0 |
+| CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 AC9 | 进行中 | fix/wren-cache-hit-rate | 0 |
 | CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 | CH-09 | 测试守门 T191+ 与全套回归 | .test_scripts/wren-test.sh、.test_task/、docs 计数 | AC5 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 | CH-10 | README 的 CH 口径说明 | zoo-scripts/wren/README.md | AC7 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
@@ -234,5 +234,7 @@
 | 2026-12-06 | 派活 | 完成 | CH-05 派给工作者 anvil |
 | 2026-12-06 | CH-05 交付门 | 通过 | flint 核验：提交 92bbde4 只含诊断文件，无残留；部署副本与仓库一致；分支上无代码与测试改动。对照表 12 行里 10 行显示值等于末次有效真值，A 到 D 均有结论。AC1 产物齐备 |
 | 2026-12-06 | G1.5 | 通过 | 协调者代人裁定 D1 到 D8，架构师 north 复核：增补后的任务清单 G1 通过；D3 采纳异议，不留退回分支；D2 采纳统一单行条件并勘误依据。放行阶段二 |
+| 2026-12-06 | CH-06 交付门 | 通过 | flint 核验：提交 729b18e 只含对拍器与夹具；在隔离 worktree 重跑，离线 24 例 15 失败、本机 15 例 4 失败，与交付单一致；PII 断言经突变检查有效；参考实现与 G1.5 裁定逐条一致；本机模式只读 |
+| 2026-12-06 | 派活 | 进行中 | CH-07 派给工作者 anvil |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
