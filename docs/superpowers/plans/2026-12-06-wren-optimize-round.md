@@ -118,7 +118,7 @@
 | OP-07 | 文档与四张 SVG 同步，新增 AGENTS.md 与 CLAUDE.md 引用 | README.md、README.zh-CN.md、zoo-scripts/wren/README.md、docs/*.svg、AGENTS.md、CLAUDE.md、INSTALL.md | AC9 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
 | OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
 | OP-09 | 性能与资源约束验证：大 transcript 的 CPU、内存、僵尸进程 | 只跑测量并写交付单，不改 payload | AC10 | 待派 | perf/wren-optimize-round | 0 |
-| OP-10 | cc 与 qc 的冷扫断点续扫与单行上限（裁定 D11） | wren-cc.py、wren-qc.py、wren-perf-bench.py、wren-ch-verify.py、wren-test.sh | AC11 | 待派 | perf/wren-optimize-round | 0 |
+| OP-10 | cc 与 qc 的冷扫断点续扫与单行上限（裁定 D11） | wren-cc.py、wren-qc.py、wren-perf-bench.py、wren-ch-verify.py、wren-test.sh | AC11 | 待派 | perf/wren-optimize-round | 进行中 | perf/wren-optimize-round | 0 1 |
 
 依赖：严格串行 OP-01 → OP-02 → … → OP-09 → OP-10。OP-10 在 OP-09 之后，它要改 OP-09 的基准脚本。OP-02、OP-03、OP-04、OP-05 都改 wren-cc.py，OP-02 到 OP-06 都改 wren-test.sh，并行会互相踩。OP-09 只跑测量，放在最后。
 所有卡的工作目录与分支：`~/Code/.worktrees/wren-optimize-round`，`perf/wren-optimize-round`。
@@ -198,7 +198,7 @@
 | 2026-12-06 | 派活 | 完成 | OP-02 派给工作者 anvil |
 | 2026-12-06 | OP-02 交付门 | 通过 | 提交 0fe7322 改了 9 个文件（wren-cc.py、对拍器夹具、测试脚本、用例书、INSTALL、testing.md、两张 SVG、README T 范围），用例总数 201→202。隔离 worktree 复跑：套件 202/201/0/1，AC1 标记用例 T202 通过，对拍器离线 47 例 0 失败、本机 24 例 0 失败。flint 独立突变：去掉差量替换的减速旧值后，重复 3 行显示 ↑3K ↓300 | R3K（真值 ↑1K ↓100 | R900），T202 变红。SCHEMA_VER 1→2 后 T201 与对拍器 cc missing-field 夹具已同步升级，守卫未变死测试 |
 | 2026-12-06 | 派活 | 完成 | OP-03 派给工作者 anvil |
-| 2026-12-06 | OP-03 交付门 | 通过 | 提交 0888fb8 改了 9 个文件（wren-cc.py、wren-qc.py 各 +96 行、测试脚本、用例书、INSTALL、testing.md、两张 SVG、README T 范围），用例总数 202→203。隔离 worktree 复跑：套件 203/202/0/1，AC3 标记用例 T203 通过，对拍器离线 47 例 0 失败。flint 独立突变：_kill_git 里去掉 killpg（只杀直接子进程），T203 变红（超时路径 dt=4.09、信号路径仍有残留）。断管验证：cc/qc 的 | true 与 >&- 都是 rc=0、stderr 空 |
+| 2026-12-06 | OP-03 交付门 | 通过 | 提交 0888fb8 改了 9 个文件（wren-cc.py、wren-qc.py 各 +96 行、测试脚本、用例书、INSTALL、testing.md、两张 SVG、README T 范围），用例总数 202→203。隔离 worktree 复跑：套件 203/202/0/1，AC3 标记用例 T203 通过，对拍器离线 47 例 0 失败。flint 独立突变：_kill_git 里去掉 killpg（只杀直接子进程），T203 变红（超时路径 dt=4.09、信号路径仍有残留）。断管验证：cc/qc 的 | true 与 >&- 都是 rc=0、stderr 空。当时信号路径是静默退出零行；OP-10 起改为两行兜底，见裁定 D11 修订 |
 | 2026-12-06 | 派活 | 完成 | OP-04 派给工作者 anvil |
 | 2026-12-06 | OP-04 交付门 | 通过 | 提交 0198e1e 改了 9 个文件，用例总数 203→204。隔离 worktree 复跑：套件 204/203/0/1，AC4 标记用例 T204 通过，对拍器离线 47 例、本机 24 例都 0 失败，Python 3.8 语法通过。flint 独立突变四个全部确认：去掉 age >= 0，未来 first_ts 渲染出 -1615045m；去掉 _sanitize_state，毒缓存让账本变成 ↑0 ↓0（未突变时是 ↑5 ↓1）；qc 整数兜底不钳，显示 150%/200K；窗口判定不排 bool，显示 100.00%/True。未递增 SCHEMA_VER（读时净化）。post_tokens、compactions、triggers 的毒值没有净化，不参与 CH，异常时走兜底渲染 |
 | 2026-12-06 | 派活 | 完成 | OP-05 派给工作者 anvil |
@@ -220,4 +220,9 @@
 | 2026-12-06 | 发现 | 成立，转 OP-10 | cc 与 qc 的缓存只在整份 transcript 扫完后才写，循环中途没有保存点。实测 cc 冷扫 114 MiB 在 2 秒与 5 秒处取消，缓存目录为空，进度归零；agy 有 1 秒扫描预算，53 MiB 四帧收敛。Claude Code 官方文档：更新按 300ms 去抖，新触发会取消在跑的命令。本机 46 个 cc 会话里 11 个超过 10 MiB、6 个超过 48 MiB、最大 105 MiB，所以大会话的冷扫会被反复打断，状态栏长时间空白。AC10 没拦住是因为判据只测了跑完的情形。另测超长单行：50 MiB 揉成一条巨行时 cc 与 qc 峰值内存 219 MiB（拆成正常行是 17 MiB），它们没有 agy 的单行上限；本机真实 transcript 最长单行 1.3 MiB，不是现实风险 |
 | 2026-12-06 | 裁定 D11 | 已定 | 新增 OP-10：cc 与 qc 加扫描预算，默认 1.0 秒，与 agy 一致；到点即停并落盘，下一帧从断点续扫；不升 SCHEMA_VER。收敛前 last_* 暂滞后，接受、不隐藏（与 agy 一致，真机上 CH 与 ctx% 优先读原生字段）。四处回归防护并入：跨帧 message.id 去重加守门用例；缓存临时文件名带 os.getpid() 防并发互踩，热扫无新字节时跳过写盘；补 MAX_LINE 8 MiB 与 MAX_SKIP 64 MiB；内存判据改为绝对上界 40 MiB（协调者原拟的「2 倍单帧处理量」在低预算下小于 Python 17 MiB 基线，会恒假红）。对拍器 --live 的收敛轮数由 15 放宽到 30。测试变量 WREN_CC_SCAN_BUDGET 与 WREN_QC_SCAN_BUDGET 钳 [0.01, 5.0]。架构师 north 裁定 |
 | 2026-12-06 | 记录 | 弃用 | OP-09 基准里 agy 的对照组把扫描预算设成 5 秒、硬墙钟抬到 4 秒，预算比墙钟长，帧数随负载漂移（anvil 跑出 1 帧 CPU 2.6 秒，flint 跑出 3 帧 CPU 8.0 秒）。这是协调者写卡片时的疏漏，该组数字不作结论引用。按 D11 改为预算 2.0 秒、墙钟 4.0 秒，由 OP-10 落实 |
-| 2026-12-06 | 派活 | 进行中 | OP-10 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-10 派给工作者 anvil |
+| 2026-12-06 | OP-10 交付门 | 退回（第 1 次） | 提交 74f7178 改了 13 个文件。实现本身通过核验：flint 逐帧实测，取消间隔 1.2 秒以上时每帧稳定推进约 10%，进度不再归零；跨帧去重、巨行跳过、临时文件名带进程号都在。没过的是默认预算：anvil 把基准的测试预算从 1.0 调到 0.8 才通过，并在交付单写明默认值在同样时序下 offset 恒 0，这是测试迁就实现。flint 用本机真实触发密度核算：Claude Code 按 300 毫秒去抖，46 个会话去抖后仍分开的触发 60264 个，预算 1.0 秒时单帧 1.14 秒、80.3% 的帧能写完、近两成白跑；人造最坏情形（每 1.0 秒准时取消）cc 与 qc 各 40 帧 offset 全为 0 |
+| 2026-12-06 | 更正 | 记录 | flint 第一轮测量把「取消间隔 1.2 到 2.0 秒」的几档误判成只跑 1 帧就卡住。复查后是测量脚本在某一帧未被取消时就退出了循环，又把没到末尾标成卡住；实际那些帧都是正常退出并推进的。更正后的结论见上一行 |
+| 2026-12-06 | 裁定 D11 修订 | 已定 | 默认扫描预算由 1.0 秒改为 0.3 秒：单帧 0.44 秒，94.5% 的帧能写完，100 MiB 约 42 帧收敛，总 CPU 约 14.8 秒。协调者原倾向 0.2 秒，架构师指出每帧约 0.14 秒的固定开销在 62 帧下合计 8.7 秒，反超扫描本体，总 CPU 升到 17.3 秒，故取 0.3 秒这个拐点。agy 维持 1.0 秒：缺少 agy 的真实触发密度数据，且硬墙钟、git 超时、扫描预算是联合验证过的耦合值。基准必须在默认预算下通过，不许靠调小测试预算凑绿；对拍器 run_py_host 的收敛上限由 30 放宽到 80。接受 cc 与 qc 被信号打断时输出两行兜底：与 agy 及 AGENTS.md 的两行契约一致，清树顺序未变；T203 的信号路径不断言行数，故套件未变红。附两项核对：兜底不查 git（满足）、异常捕获用 BaseException |
+| 2026-12-06 | 核对 | 一半满足 | 兜底函数 _emit_signal_fallback 不查 git，满足。三处 try 捕的是 except Exception，不是裁定要的 except BaseException。flint 实测四种组合（stdout 开着或已被宿主关闭，cc 与 qc 各来一次 SIGTERM）：都是 rc=0、stderr 零字节，没有泄漏，BrokenPipeError 属于 Exception 被第一个 try 接住。所以改 BaseException 是防御性加固而非修 bug，按裁定执行 |
+| 2026-12-06 | 派活 | 进行中 | OP-10 第 1 次退回卡派给工作者 anvil |
