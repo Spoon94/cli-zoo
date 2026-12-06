@@ -1371,18 +1371,25 @@ else
 fi
 
 # ============================================================
-# T52: qc cache_creation 对象形态求和后仍用 input 作分母（无回退分支）
+# T52: qc cache_creation 对象形态（ephemeral_5m/1h）必须求和——用 D2 显示规则验证：
+#       cache_read=0 + 对象形态 cache_creation=3000 → 会话有缓存活动 → CH0.00%；
+#       对照：同样 input、cache_read=0、但无任何 cache_creation → 会话无缓存活动 → CH 隐藏。
 # ============================================================
 new_box
 cat >"$BOX/tr52.jsonl" <<'EOF2'
-{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":3000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":2000}}}}
+{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":2000}}}}
 EOF2
-printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/tr52.jsonl" \
-    | NO_COLOR=1 WREN_CACHE_DIR="$BOX/q52" python3 "$QC_PAYLOAD" >"$BOX/q52.txt" 2>&1
-if grep -qF "CH100.00%" "$BOX/q52.txt"; then
-    pass T52 "qc cache_creation object form summed; input denominator, clamped"
+cat >"$BOX/tr52b.jsonl" <<'EOF2'
+{"type":"assistant","message":{"usage":{"input_tokens":1000,"output_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+EOF2
+t52_a="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/tr52.jsonl" \
+    | NO_COLOR=1 WREN_CACHE_DIR="$BOX/q52" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+t52_b="$(printf '{"cwd":"/tmp","model":{"display_name":"m"},"transcript_path":"%s"}' "$BOX/tr52b.jsonl" \
+    | NO_COLOR=1 WREN_CACHE_DIR="$BOX/q52b" python3 "$QC_PAYLOAD" 2>/dev/null | tail -1)"
+if [[ "$t52_a" == *"CH0.00%"* && "$t52_b" != *"CH"* ]]; then
+    pass T52 "qc cache_creation object form summed: D2 shows CH0.00%; no-cache control hides CH"
 else
-    fail T52 "l2=[$(tail -1 "$BOX/q52.txt")]"
+    fail T52 "a=[$t52_a] b=[$t52_b]"
 fi
 
 # ============================================================
@@ -1981,7 +1988,7 @@ EOF2
         printf '%s' "$1" | grep -qF "CP1" && s="${s}P" || s="${s}-"
         printf '%s' "$s"
     }
-    t80_ok=1; t80_seen=""; t80_err=""
+    t80_ok=1; t80_seen=""; t80_qseen=""; t80_err=""
     t80_qttft=0 t80_qch=0 t80_qcp=0
     for w in 90 81 80 70 65 60; do
         cc80=$(printf '{"cwd":"/tmp","model":{"display_name":"claude-opus-5"},"effort":{"level":"xhigh"},"context_window":{"context_window_size":1000000},"transcript_path":"%s"}' "$T80_TR" \
@@ -2000,15 +2007,17 @@ EOF2
         printf '%s' "$qc80" | grep -qE 'CH[0-9]+\.[0-9]+%' || { [[ $t80_qch -eq 0 ]] && t80_qch=$w; }
         printf '%s' "$qc80" | grep -qF "CP1" || { [[ $t80_qcp -eq 0 ]] && t80_qcp=$w; }
         t80_seen="$t80_seen $t80_a"
+        t80_qseen="$t80_qseen $t80_b"
     done
     # 三侧同签名之外，再钉住丢序与阀值：90/81→TCP 80/70→-CP 65/60→--P
     # （81 是「全在」的临界点：预算常量差 1 格就会在这一档暴露。
     #  ≤55 是 cc 独有的窄档短形层——CC 宿主实绘宽 ≈ COLUMNS−5 且输入框已带模型，
     #  同构断言只覆盖宽档，窄档由 T107 单钉）
     if [[ $t80_ok -eq 1 && "$t80_seen" == " TCP TCP -CP -CP --P --P" ]] \
+       && [[ "$t80_qseen" == " TCP -CP -CP -CP --P --P" ]] \
        && [[ $t80_qttft -gt 0 && $t80_qch -gt 0 ]] \
        && [[ $t80_qttft -gt $t80_qch ]]; then
-        pass T80 "cc/pi line2 ladder identical & ordered (w90/81/80/70/65/60:$t80_seen); qc drops TTFT($t80_qttft)->CH($t80_qch)"
+        pass T80 "cc/pi ladder identical (w90/81/80/70/65/60:$t80_seen); qc ladder pinned:$t80_qseen"
     else
         fail T80 "seen:[$t80_seen] qc_drops=$t80_qttft/$t80_qch/$t80_qcp mismatch:$t80_err"
     fi

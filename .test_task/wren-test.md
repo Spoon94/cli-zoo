@@ -82,7 +82,7 @@
 | T49 | qc | `used_percentage=22` 一次；缺失（只剩 `total_input_tokens=43138`）一次 | 前者 `22.00%/200K`；后者自算 `21.57%/200K` |
 | T50 | qc | transcript 末条 `input=26254, cache_read=24064`（qoder 口径：input 已含 cache） | 行2 含 `CH91.66%` 与 `R24K`，不含 CC 公式值 `CH47.82%` |
 | T51 | qc | 末条 `input=1000 < cache_read=3000, cache_creation=1000`（旧版不含 cache 的口径） | 自适应回退 CC 公式：`CH60.00%` |
-| T52 | qc | `cache_creation` 为对象形态（`ephemeral_5m/1h`）且 `input < cache_read` | 对象按 5m+1h 求和后走回退公式：`CH42.86%` |
+| T52 | qc | cache_creation 对象形态（5m=1000/1h=2000）+ `cache_read=0`；对照无任何 cache_creation | 对象求和后会话有缓存活动 → `CH0.00%`；对照无缓存活动 → CH 隐藏（**不能用 CH100% 断言，分母已不含 cache_creation**） |
 | T53 | qc | transcript 首条时间戳在 9 分钟前一次；只有 `cost.total_duration_ms=3900000`、无 transcript 一次 | 前者行1 含 `qc · 9m` 且行2 无时长；后者不出时长（v6：会话年龄只从 transcript 推算，cost 路径已删） |
 | T54 | qc | transcript 含 `runtime-config`（`reasoningEffort=high`）一次；无该记录一次 | 前者行2 含 `Test-Model · high`；后者行2 恰为 `↑0 ↓0 \| R0 \| Test-Model`（真实 payload 无顶层思考字段） |
 | T55 | qc | 同一带 git 仓库 + CH + 思考等级的输入跑 truecolor / 256 / `NO_COLOR` | truecolor 含粉/青/灰/紫 `38;2;…` 码且无 256 码；256 含 `38;5;212/61/117/141`；`NO_COLOR` 无任何转义（与 T39/T40 同一张 Dracula 表） |
@@ -118,7 +118,7 @@
 | T77 | pi | harness 发两轮：round1 `turn_start`+首片（6.6s），round2 只发 `turn_start`（首片未到）；另跑一次首轮进行中（从未有已完成轮） | round2 等待期行2 仍含 round1 旧值 `TTFT 6.6s` 且**不含** `TTFT 12s`；首轮进行中则**无 TTFT 段**（**方案 B 守门**：轮进行中不闪空白、不提前显示新值） |
 | T78 | pi | harness 发两轮，round2 补上首个 `message_update` | 行2 含 `TTFT 12s` 且**不含** `TTFT 6.6s`（**首片落地原子覆盖守门**） |
 
-| T80 | 三宿主 | 匹配夹具（743K/117K/R19.6M → CH96.34%、28.42%/1M、CP1、TTFT 12s）下 `COLUMNS/WIDTH=90/81/80/70/65/55` 各跑 cc/qc/pi | 每一档三侧签名（T/C/P）**逐档相同**，且序列为 `TCP TCP -CP -CP --P ---`（**梯子同构守门**；81 是全在的临界点，预算常量差 1 格即暴露） |
+| T80 | 三宿主 | 匹配夹具下 `COLUMNS=90/81/80/70/65/60` 跑 cc/qc/pi | cc 与 pi 签名逐档相同且为 `TCP TCP -CP -CP --P --P`；qc 六档签名钉为 `TCP -CP -CP -CP --P --P`，且 TTFT 先于 CH 丢（**三宿主梯子同构/丢序守门**） |
 | T86 | oc 安装 | 空沙箱 `wren install oc` | `$OPENCODE_CONFIG_DIR/plugins/` 下 `wren-oc.tsx` 与 `wren-oc.ts` 与 payload 逐字节相同；`tui.json` 被创建且 `plugin == ["./plugins/wren-oc.tsx"]` |
 | T87 | oc 安装 | 改掉已装副本后重复 `install oc` | spec 只出现一次；copies 刷回 payload（**幂等守门**） |
 | T88 | oc 安装 | JSONC 夹具（行注释 + 尾注释 + 自定义键 + 两个其他插件）下 install → uninstall | 注释/键/其他条目全程保留，且卸载后文件与安装前**逐字节相同**（**JSONC 保真守门**：走 json.loads/dump 会吞注释、重排序） |
