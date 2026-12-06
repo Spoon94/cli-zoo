@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import signal
 import re
 import subprocess
 import sys
@@ -76,12 +77,93 @@ ZERO_STATE = {
 }
 
 
-def sh(args):
+_GIT = None
+
+
+def _block_signals():
+    """屏蔽后续信号（防宿主连发时重入）。平台不支持时静默跳过。"""
+    mask = getattr(signal, "pthread_sigmask", None)
+    if mask is None:
+        return
+    sigs = set()
+    for _name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        _sig = getattr(signal, _name, None)
+        if _sig is not None:
+            sigs.add(_sig)
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=3)
-        return r.stdout.strip()
+        mask(signal.SIG_BLOCK, sigs)
     except Exception:
+        pass
+
+
+def _kill_git():
+    """杀掉 git 整棵进程树：git 以独立会话启动，进程组组长即自身，killpg
+    连包装脚本 fork 的子孙一起清（只杀直接子进程会漏孤儿）。"""
+    p = _GIT
+    if p is None or p.poll() is not None:
+        return
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except Exception:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    try:
+        p.communicate(timeout=1)
+    except Exception:
+        pass
+
+
+def _pdeathsig():
+    """Linux：wren 被 SIGKILL 时内核连带杀掉 git 本体（PR_SET_PDEATHSIG）。"""
+    try:
+        import ctypes
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
+    except Exception:
+        pass
+
+
+def _git_child_setup(timeout):
+    """fork 后、exec git 前（Popen preexec_fn）：alarm(int(timeout)+1) 兜底
+    （定时器跨 exec 保留；父进程被 SIGKILL 后 git 到点自灭），Linux 另加
+    PR_SET_PDEATHSIG。任何异常都不能影响 git 启动。"""
+    try:
+        signal.alarm(max(1, int(timeout) + 1))
+    except Exception:
+        pass
+    try:
+        if os.uname().sysname == "Linux":
+            _pdeathsig()
+    except Exception:
+        pass
+
+
+def _on_signal(signum, frame):
+    """宿主打断：屏蔽重入、清 git 整棵树、静默 rc=0。"""
+    _block_signals()
+    _kill_git()
+    os._exit(0)
+
+
+def sh(args, timeout=3):
+    """单次外部命令（git）。Popen + 独立会话；超时/异常先杀整棵树再返回 ""。
+    exec 前挂 alarm 兜底（父进程被宿主 SIGKILL 后 git 到点自灭）。"""
+    global _GIT
+    p = None
+    try:
+        kwargs = {"start_new_session": True} if hasattr(os, "killpg") else {}
+        kwargs["preexec_fn"] = lambda: _git_child_setup(timeout)
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, **kwargs)
+        _GIT = p
+        out, _ = p.communicate(timeout=timeout)
+        return out.strip()
+    except Exception:
+        _kill_git()
         return ""
+    finally:
+        _GIT = None
 
 
 def fmt(n):
@@ -827,6 +909,14 @@ def main():
 
 
 if __name__ == "__main__":
+    for _sig_name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        _sig = getattr(signal, _sig_name, None)
+        if _sig is None:
+            continue
+        try:
+            signal.signal(_sig, _on_signal)
+        except Exception:
+            pass
     try:
         main()
     except BrokenPipeError:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 202 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 203 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -6259,6 +6259,103 @@ if [[ "$t202_a" == *"↑1K ↓100 | R900"* && "$t202_b" == *"↑1K ↓10 | R1K C
     pass T202 "[opt-cc-dedup] duplicate id rows net 0; streaming converges to final; no-id rows accumulate; schema_ver=1 cache recomputed"
 else
     fail T202 "a=[$t202_a] b=[$t202_b] c=[$t202_c] d=[$t202_d]"
+fi
+
+
+# ============================================================
+# T203 [opt-git-reap]: cc/qc 的 git 子进程整树回收——假 git fork 带标记孙进程，
+#       超时与 SIGTERM/SIGHUP/SIGINT 打断后无孤儿；子进程 exec 前设了 alarm。
+# ============================================================
+new_box
+t203_ok=1; t203_note=""
+for t203_h in cc qc; do
+    t203_tag="wren203-$t203_h-$$"
+    t203_bin="$BOX/fakegit-$t203_tag"
+    t203_marker="$BOX/alarm-$t203_h"
+    mkdir -p "$t203_bin" "$BOX/c203-$t203_h"
+    cat >"$t203_bin/git" <<EOF2
+#!/usr/bin/env python3
+import os, signal, time
+open("$t203_marker", "w").write(str(signal.alarm(0)))
+if os.fork() == 0:
+    time.sleep(120)
+time.sleep(120)
+EOF2
+    chmod +x "$t203_bin/git"
+    t203_script="$CC_PAYLOAD"
+    [[ "$t203_h" == "qc" ]] && t203_script="$QC_PAYLOAD"
+    t203_res="$(T203_SCRIPT="$t203_script" T203_BIN="$t203_bin" T203_TAG="$t203_tag" \
+        T203_CACHE="$BOX/c203-$t203_h" T203_MARKER="$t203_marker" python3 - <<'T203PY'
+import json, os, signal, subprocess, sys, time
+script, bindir, tag, cache, marker = (os.environ[k] for k in
+    ("T203_SCRIPT", "T203_BIN", "T203_TAG", "T203_CACHE", "T203_MARKER"))
+env = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], NO_COLOR="1",
+           COLUMNS="120", WREN_CACHE_DIR=cache)
+payload = json.dumps({"cwd": "/tmp", "model": {"display_name": "m"}}).encode()
+
+def survivors():
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True,
+                         text=True).stdout
+    return [l for l in out.splitlines() if tag in l and "ps -axo" not in l]
+
+def sweep():
+    subprocess.run(["pkill", "-9", "-f", tag], capture_output=True)
+    time.sleep(0.1)
+
+# 超时路径：sh() 的 timeout=3 → 杀整棵树；进程继续出两行
+t0 = time.monotonic()
+r = subprocess.run([sys.executable, script], input=payload, capture_output=True,
+                   env=env, start_new_session=True, timeout=15)
+dt = time.monotonic() - t0
+time.sleep(0.4)
+left = survivors()
+sweep()
+timeout_ok = (r.returncode == 0 and r.stdout.count(b"\n") == 1 and not r.stderr
+              and not left)
+try:
+    alarm_ok = int(open(marker).read()) > 0
+except Exception:
+    alarm_ok = 0
+# 信号路径：发信号前确认进程树活着，发信号后 rc0、无孤儿
+sig_ok = 1
+detail = []
+for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+    p = subprocess.Popen([sys.executable, script], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=env, start_new_session=True)
+    p.stdin.write(payload)
+    p.stdin.close()
+    deadline = time.time() + 2.5
+    alive = []
+    while time.time() < deadline:
+        alive = survivors()
+        if len(alive) >= 2:
+            break
+        time.sleep(0.05)
+    try:
+        p.send_signal(getattr(signal, name))
+    except Exception:
+        pass
+    out, err = p.communicate(timeout=6)
+    time.sleep(0.4)
+    left = survivors()
+    sweep()
+    if not (len(alive) >= 2 and p.returncode == 0 and not err and not left):
+        sig_ok = 0
+        detail.append((name, len(alive), p.returncode, len(err), len(left)))
+print("%d %d %d %.2f %s" % (timeout_ok, alarm_ok, sig_ok, dt, detail))
+T203PY
+)"
+    read -r t203_tok t203_aok t203_sok t203_dt t203_detail <<<"$t203_res"
+    if [[ "$t203_tok" != "1" || "$t203_aok" != "1" || "$t203_sok" != "1" ]] \
+       || ! awk "BEGIN{exit !($t203_dt < 4.5)}"; then
+        t203_ok=0; t203_note="$t203_note [$t203_h timeout=$t203_tok alarm=$t203_aok sig=$t203_sok dt=$t203_dt $t203_detail]"
+    fi
+done
+if [[ $t203_ok -eq 1 ]]; then
+    pass T203 "[opt-git-reap] cc/qc git tree killed on timeout + TERM/HUP/INT; no orphans; alarm set in child"
+else
+    fail T203 "$t203_note"
 fi
 
 # ---------- 汇总 ----------

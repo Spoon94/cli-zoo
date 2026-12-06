@@ -234,6 +234,7 @@
 | T200 | CH/ctx | agy `current_usage`（2173+12630）、`total_input_tokens` 21165、`used_percentage` 2.018 并存；transcript 回退；仅 used_pct；无窗口 22 | `1.41%/1.0M`（不显示 2.02）；transcript 回退 1.41；仅 used_pct `2.02%/1.0M`；无窗口 `22.00%` 不带斜杠（**D9a**） |
 | T201 | CH/ctx | cc/qc/agy 旧缓存字段齐全、`schema_ver=1`、只缺 `last_cache_w` | 三宿主都全量重算：cc 47.37%、qc 90.00%、agy 47.37%，不显示旧缓存的 10.00%（**字段齐全守卫**） |
 | T202 | cc | 累计账本按 `message.id` 去重：同 id 重复 3 行、同 id 流式更新（1000/900 → 1200/1100）、无 id 两行、`schema_ver=1` 完整旧缓存 | 重复净增 0（`↑1K ↓100 \| R900`）；流式收敛终值（`↑1K ↓10 \| R1K CH47.83%`）；无 id 照常累加（`↑2K ↓20 \| R2K`）；旧版本缓存重算 CH47.37%（**opt-cc-dedup**） |
+| T203 | cc/qc | 假 git fork 带标记孙进程；超时与 SIGTERM/SIGHUP/SIGINT 打断 | 整树清零、无孤儿；超时后仍出两行 rc0；子进程 exec 前 alarm 剩余 >0（**opt-git-reap**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 
