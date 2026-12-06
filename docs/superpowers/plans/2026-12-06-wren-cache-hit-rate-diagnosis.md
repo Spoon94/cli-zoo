@@ -413,3 +413,51 @@ $ dd if="$Q" bs=1 skip=152060000 count=1600 | strings -n 4     # 内嵌 payload 
 | `.ai_task/wren/wren-opencode-research.md:134` | 真机渲染样本：`↑390K ↓12K | R5.5M CH93.41%` |
 
 结论：oc 的 CH 口径是**会话累计**，与其余四宿主的末次请求口径不同；修复方向要么改取末条有效 assistant（与四宿主统一），要么在 README/UI 明确标注 oc 是累计口径。本机无 opencode 会话，端到端数值对拍留待有数据时补。
+
+## 同会话多口径对照表
+
+方法：每个宿主抽 2–3 个真实会话，用仓库里的 payload 实渲染（`NO_COLOR=1 COLUMNS=200`，`WREN_CACHE_DIR` 指向 `/tmp/ch05/cache`，cc/qc/agy 喂 `transcript_path`，pi 用同款 TUI stub harness、`WIDTH=200`）；「末次有效」= 最后一条 usage 非零的 assistant；qc 的真值按 qoder 语义 `cr/input`，其余按 `cr/(input+cr+cw)`；`cr/(cr+cw)` 用末次有效请求算。
+
+| 宿主 / 会话 | 现行显示 | 末次有效真值 | 会话累计（in / out / R） | cr/(cr+cw) | 末次 cr=0 |
+|---|---|---|---|---|---|
+| cc cli-zoo `2cb1a068` | **CH99.93%** | 99.9277%（in=630 cr=870336 cw=0） | 原始 81.7M / 6.2M / 2841.3M → 去重 37.8M / 2.4M / 1500.3M | 100.00% | 隐藏 |
+| cc skill-vault `b689a251` | **CH99.89%** | 99.8891%（524 / 471936 / 0） | 70.8M / 8.3M / 3576.3M → 27.6M / 3.2M / 1558.2M | 100.00% | 隐藏 |
+| cc obsidian `f3f56801` | **CH99.82%** | 99.8193%（901 / 497664 / 0） | 117.5M / 7.9M / 4410.2M → 52.3M / 3.2M / 1924.3M | 100.00% | 隐藏 |
+| qc `cba6d76b` | **CH99.52%** | 99.5246%（439401 / 437312，`cr/in`） | 120.8M / 226K / 117.7M | 100.00% | 隐藏 |
+| qc `e2999e9c` | **CH98.98%** | 98.9834%（267746 / 265024） | 25.5M / 126K / 23.7M | 100.00% | 隐藏 |
+| qc `bcc8b00f` | **CH88.24%** | 88.2442%（26472 / 23360） | 51.9K / 127 / 43.8K | 100.00% | 隐藏 |
+| agy `0a49782b` | **CH97.45%** | 97.4487%（3421 / 130670） | 2.4M / 437K / 74.8M | 100.00% | 隐藏 |
+| agy `20486495` | **CH99.55%** | 99.5488%（2125 / 468862） | 1.1M / 172K / 28.6M | 100.00% | 隐藏 |
+| agy `c831f130` | **CH98.25%** | 98.2543%（3670 / 206564） | 220K / 49K / 3.6M | 100.00% | 隐藏 |
+| pi `pi-kit 12-34-23` | **CH99.70%** | 99.6990%（1532 / 507520） | 24.3M / 890K / 658.3M | 100.00% | 隐藏 |
+| pi `pi-kit 11-47-00` | **none**（末条 aborted 零 usage） | 99.9868%（88 / 664128） | 34.4M / 1.1M / 938.7M | 100.00% | 隐藏（被零条目覆盖） |
+| pi `ai_code 12-05` | **none** | —（唯一 assistant cr=0） | 13K / 3 / 0 | — | **实测隐藏**（cr=0） |
+
+- 12 行里 10 行的「显示 = 末次有效真值」（误差 <0.005）；2 行不显示：pi 的 aborted 零 usage 覆盖 last、pi 新会话 cr=0（后者是设计）。
+- 「末次 cr=0」四宿主统一**隐藏**（代码守卫 `ch_cache > 0` / `cr > 0`），没有宿主显示 CH0.00%；表中 pi 最后一行是实测证据。
+- oc 无本机数据：按 CH-04 代码结论，它用 `session.tokens`（会话累计）算 `CH=read/(input+read+write)`，若填入此表，其「现行显示」对应的是累计列而非末次列。
+
+### 已核实的两项
+
+**部署副本与仓库 HEAD**：四个副本逐字节相同（`cmp -s` 全部 SAME）：`~/.claude/wren-cc` ↔ `wren-cc.py`、`~/.qoder/wren-qc.py`、`~/.gemini/antigravity-cli/wren-agy.py`、`~/.pi/agent/extensions/wren-pi.ts`。也就是说人看到的数值来自与 HEAD 一致的代码，不是旧副本。
+
+**`~/.cache/wren` 样本**：92 个文件。最旧 3 个是**无宿主前缀**的旧格式（2026-09-19 / 09-26 / 09-28，文件名 `14c3267fdc0451ca.json` 等）：字段为 `offset / path / input_t / output_t / cache_r / cache_w / last_prompt_tokens / last_cache_r / compactions / effort / first_ts / post_tokens / triggers`，其中 2 个缺 `ttft_ms`/`turn_user_ts`（更老的 schema），1 个已有（过渡期）。最新 3 个是 `cc-*.json`（2026-12-06 12:39），字段多 `ttft_ms` / `turn_user_ts`。**所有抽查文件都没有 `schema_ver`**，也没有与现行公式冲突的旧口径字段；风险是这些旧键名（无前缀、缺字段）仍会被读取，未来加 `schema_ver` 时需要一次全量重算/清扫。
+
+## 对 A、B、C、D 的回答
+
+**A. 人认为正确的值是什么？——本机数据无法唯一反推；本文件给出可判定的三种口径，建议裁定「末次有效请求」。**
+证据：`cc` 的宿主原生 `current_usage` 被静态证实就是「最后一条有效 assistant 的 usage」（见「## cc」④），`agy` 的 README/字段表、`pi`/`qc` 的 transcript 末次也都指向末次请求；唯一例外是 `oc` 用会话累计（见「## oc」）。判定方法（不依赖人的主观预期）：同一条请求同时取宿主原生 `current_usage`（cc 有、qc 无、agy 待真机）与 transcript 末条，按 `cr/(in+cr+cw)` 对账；本文件的对照表已经在 cc/qc/agy/pi 上做了这一步，10/12 行显示=末次真值。
+
+**B. 哪些场景显示值会偏离真值？** 结论：偏离只发生在五类可枚举场景，且多数是「隐藏」而非「错误数值」。
+1. `cc`：末条是 `<synthetic>` 零 usage（4/144 会话，见「## cc」②）——原生路径会跳过、transcript 回退会隐藏；
+2. `cc`：累计口径未按 `message.id` 去重（2.0–2.5×，见「## cc」①）——只影响 `↑in/↓out/R`，末次 CH 不变；若改累计口径则 CH 同步被放大；
+3. `pi`：末条 aborted/error 零 usage 覆盖 `last`（131 会话，其中 42 个本可显示 CH，见「## pi」②）；
+4. `oc`：用会话累计算 CH（见「## oc」），与其余四宿主不可横向比较；
+5. `agy`：原生 `current_usage.input_tokens` 是否含缓存未静态证实（见「## agy 原生」②）——若含，原生路径会把缓存双算，99% 显示成 ~50%。
+另：`qc` 的 `inp >= cr` 启发式在本机 0 误判（见「## qc」①），`cache_read=0` 时四宿主统一隐藏（D）。
+
+**C. qc 的原生路径删掉还是改对？——删除。**
+证据：qodercli 1.1.97 的 187.7 MB 二进制里 `current_usage` 出现 **0 次**，内嵌 payload 文档的 `context_window` 只有 `total_input_tokens` / `context_window_size` / `used_percentage` / `remaining_percentage`（见「## qc」③）；该分支不可达，且公式与 qoder「input 含缓存」语义相反。若未来某版本新增该字段，应按 `cr/input`（含缓存口径）实现，不能保留 `in+cr+cw` 分母。
+
+**D. `cache_read == 0` 时隐藏 CH、以及 60 列 pane 里被折叠，算不算「不准」？——不算数值错误，是显示策略/布局预算，建议 G1.5 单独裁定。**
+证据：所有宿主都要求 `cr > 0` 才显示（见各节代码位置：cc `ch_cache>0`、pi `tok(cacheRead)>0`、oc `rcTok>0`、agy/qc 同构）；表中 pi 新会话 `cr=0` 实测显示 `none`。60 列折叠是宽档梯子主动丢段（证据文件 §3），不是算错。两者是否需要改（例如 `cr=0` 显示 `CH0.00%`、窄档常显 CH）属于产品口径与布局，需人拍板，超出本次「口径对账」的自动判定范围。
