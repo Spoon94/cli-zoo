@@ -305,7 +305,11 @@ def ref_ctx(host, records, native, post_tokens):
         if not prompt and pct is not None:
             return clamp(q2(pct)), True
     if prompt and window > 0:
-        return clamp(q2(prompt / window * 100.0)), fallback
+        v = q2(prompt / window * 100.0)
+        # D9：qc 与 agy 的实现把结果钳到 [0,100]；cc 维持现状、不钳。
+        # --live 对 cc 强行用 1M 窗口，真实会话的末次请求可以超过 1M
+        #（本机实测 1,011,990），参考值必须跟着实现走，不能越界钳制。
+        return (v if host == "cc" else clamp(v)), fallback
     if pct is not None:
         return clamp(q2(pct)), True
     return None, False
