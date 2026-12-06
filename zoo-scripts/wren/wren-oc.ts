@@ -181,6 +181,10 @@ export type OcInput = {
 	outputTokens: number;
 	cacheRead: number;
 	cacheWrite: number;
+	/** 最近一次有效请求（input+cache_read+cache_creation>0）；缺失 = 无有效请求 */
+	lastInputTokens?: number;
+	lastCacheRead?: number;
+	lastCacheWrite?: number;
 	compactions: number;
 	/** 最近一次请求的上下文占用；null = 未知（显示 `?`） */
 	ctxPercent: number | null;
@@ -299,9 +303,16 @@ export function buildLines(i: OcInput): Segment[][] {
 	const inTok = _n(i.inputTokens), outTok = _n(i.outputTokens), rcTok = _n(i.cacheRead);
 	const ctxPct = typeof i.ctxPercent === "number" && Number.isFinite(i.ctxPercent) ? i.ctxPercent : null;
 	const ctxWin = _n(i.ctxWindow);
+	// D4/D2：CH 取最近一次有效请求（last*），显示判定用累计缓存 + 末条缓存；
+	// 末次 cr==0 显示 CH0.00%，否则按公式，钳 [0,100]。
+	const lastIn = _n(i.lastInputTokens), lastRc = _n(i.lastCacheRead);
+	const lastCw = _n(i.lastCacheWrite);
+	const lastPrompt = lastIn + lastRc + lastCw;
 	const chText =
-		rcTok > 0 && inTok + rcTok + _n(i.cacheWrite) > 0
-			? `CH${quantize2((rcTok / (inTok + rcTok + _n(i.cacheWrite))) * 100).toFixed(2)}%`
+		lastPrompt > 0 && rcTok + _n(i.cacheWrite) + lastRc + lastCw > 0
+			? (lastRc <= 0
+				? "CH0.00%"
+				: `CH${quantize2(Math.max(0, Math.min(100, (lastRc / lastPrompt) * 100))).toFixed(2)}%`)
 			: "";
 	const cpText = i.compactions > 0 ? `CP${i.compactions}` : "";
 	// 上下文占用与 TTFT 也是「整段丢」的语义，窄到放不下就整段不显示，

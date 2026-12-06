@@ -423,7 +423,9 @@ export default function (pi: ExtensionAPI) {
 							output += tok(m.usage.output);
 							cacheRead += tok(m.usage.cacheRead);
 							cacheWrite += tok(m.usage.cacheWrite);
-							last = m;
+							// D1：只有有效请求才更新 last（prompt 0 / aborted / error 跳过）
+							const promptTokens = tok(m.usage.input) + tok(m.usage.cacheRead) + tok(m.usage.cacheWrite);
+							if (promptTokens > 0 && m.stopReason !== "aborted" && m.stopReason !== "error") last = m;
 						}
 					}
 					const model: any = ctx.model;
@@ -462,11 +464,15 @@ export default function (pi: ExtensionAPI) {
 					if (last) {
 						const u = last.usage;
 						const promptTokens = tok(u.input) + tok(u.cacheRead) + tok(u.cacheWrite);
-						// 无缓存会话不显示 CH（与 wren.py 的 ch_cache > 0 条件统一；
-						// CR 轮 7 指出旧的 promptTokens>0 会挂一个恒 0 的 CH0.00%）；
-						// 第七轮 BUG4：tok 净化（负 cacheWrite 不再缩分母虚高 CH）
-						if (promptTokens > 0 && tok(u.cacheRead) > 0)
-							ch = ` CH${quantize2((tok(u.cacheRead) / promptTokens) * 100).toFixed(2)}%`;
+						// D2：会话有过缓存才显示；末次 cr==0 显示 CH0.00%；钳 [0,100]
+						if (promptTokens > 0 && cacheRead + cacheWrite > 0) {
+							const rc = tok(u.cacheRead);
+							if (rc <= 0) ch = " CH0.00%";
+							else {
+								const v = Math.max(0, Math.min(100, (rc / promptTokens) * 100));
+								ch = ` CH${quantize2(v).toFixed(2)}%`;
+							}
+						}
 					}
 					const cp = compactions > 0 ? ` CP${compactions}` : "";
 					// Dracula: token 白、R 白、CH 青、CP 灰、ctx% 三档（>70 黄、>90 红，pi 语义）

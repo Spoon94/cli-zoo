@@ -491,6 +491,10 @@ def run_case(c, workdir):
     host = c["host"]
     records = c["records"]
     ref, has_ref = reference_for(c["ref_host"], records)
+    # Per-case isolation: same transcript path + same cache dir across cases
+    # would let one case's cache offset/state leak into the next.
+    workdir = os.path.join(workdir, re.sub(r"[^A-Za-z0-9_.-]", "_", c["name"]))
+    os.makedirs(workdir, exist_ok=True)
     if c.get("remap"):
         return run_remap_case(c, workdir)
     if host == "pi":
@@ -654,7 +658,7 @@ def live_cc_qc_agy(host):
                       shown, ref, has_ref)
         if host == "agy":
             uuid = os.path.basename(os.path.dirname(os.path.dirname(
-                os.path.dirname(os.path.dirname(path)))))
+                os.path.dirname(path))))  # .../brain/<uuid>/.system_generated/logs/x
             broken = os.path.expanduser(
                 "~/.gemini/antigravity/brain/%s/.system_generated/logs/transcript.jsonl" % uuid)
             p2 = dict(payload, transcript_path=broken)

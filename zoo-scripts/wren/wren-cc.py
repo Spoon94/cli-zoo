@@ -64,7 +64,7 @@ _THINK_SHORT = {"xhigh": "xh", "high": "hi", "medium": "med", "low": "low", "max
 ZERO_STATE = {
     "input_t": 0, "output_t": 0, "cache_r": 0, "cache_w": 0,
     "compactions": 0, "triggers": {"auto": 0, "manual": 0, "unknown": 0},
-    "last_prompt_tokens": 0, "last_cache_r": 0,
+    "last_prompt_tokens": 0, "last_cache_r": 0, "last_cache_w": 0,
     "first_ts": None, "effort": "", "post_tokens": None,
     "ttft_ms": None,   # 最近一次真实 user → 首条 assistant 的落盘延迟（ms）
     "turn_user_ts": None,  # 轮窗口：真实 user 记录的时间戳（排除 tool_result）
@@ -317,10 +317,18 @@ def accumulate(st, d):
         st["output_t"] += tok("output_tokens")
         st["cache_r"] += tok("cache_read_input_tokens")
         st["cache_w"] += tok("cache_creation_input_tokens")
-        st["last_prompt_tokens"] = (tok("input_tokens")
-                                    + tok("cache_read_input_tokens")
-                                    + tok("cache_creation_input_tokens"))
-        st["last_cache_r"] = tok("cache_read_input_tokens")
+        # D1：只有有效请求才更新 last_*（累计账本不变，D6）。
+        prompt = (tok("input_tokens") + tok("cache_read_input_tokens")
+                  + tok("cache_creation_input_tokens"))
+        valid = (not d.get("isSidechain")
+                 and m.get("model") != "<synthetic>"
+                 and d.get("isApiErrorMessage") is not True
+                 and d.get("isUnmetered") is not True
+                 and prompt > 0)
+        if valid:
+            st["last_prompt_tokens"] = prompt
+            st["last_cache_r"] = tok("cache_read_input_tokens")
+            st["last_cache_w"] = tok("cache_creation_input_tokens")
         st["post_tokens"] = None  # 压缩后已有真实请求 → postTokens 过期
         # TTFT：本轮首条 assistant 落盘 − 本轮真实 user 提交。首片常为 thinking 块，
         # 所以这是「首片延迟」语义（含 thinking 耗时），不是严格首 token。
@@ -444,13 +452,14 @@ def main():
     # int() 炸（native_prompt>0 时触发）。非法回落默认窗。
     _cw_size = cw.get("context_window_size")
     ctx_window = _cw_size if (isinstance(_cw_size, int) and _cw_size > 0) else (1_000_000 if "[1m]" in model_name else 200_000)
-    native_prompt = native_cache_r = 0
+    native_prompt = native_cache_r = native_cache_w = 0
     if cu:
         # 同 tok() 纪律（猎杀五轮）：stdin native usage 的 NaN/Infinity 同炸
         _nt = lambda k: (lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool)
                          and (not isinstance(v, float) or math.isfinite(v)) and v > 0 else 0)(cu.get(k, 0))
         native_prompt = _nt("input_tokens") + _nt("cache_read_input_tokens") + _nt("cache_creation_input_tokens")
         native_cache_r = _nt("cache_read_input_tokens")
+        native_cache_w = _nt("cache_creation_input_tokens")
 
     transcript = data.get("transcript_path", "")
 
@@ -523,9 +532,20 @@ def main():
     # native 优先，否则 transcript 末次（压缩后就是压缩前那次，显示旧值而非消失；
     # 与 pi 内置 footer 的压缩后语义一致：ctx% 怕误导走 "?"，CH 描述的是上次
     # 请求的效率，旧值仍是最新真实测量，压缩后首请求会自我修正）。
-    ch_prompt, ch_cache = (native_prompt, native_cache_r) if native_prompt > 0 \
-        else (st["last_prompt_tokens"], st["last_cache_r"])
-    ch = f"CH{ch_cache / ch_prompt * 100:.2f}%" if ch_prompt > 0 and ch_cache > 0 else ""
+    if native_prompt > 0:
+        ch_prompt, ch_cache, ch_cache_w = native_prompt, native_cache_r, native_cache_w
+    else:
+        ch_prompt, ch_cache, ch_cache_w = (st["last_prompt_tokens"],
+                                           st["last_cache_r"],
+                                           st["last_cache_w"])
+    # D2：会话有过缓存才显示；末次 cr==0 显示 CH0.00%，否则按公式；钳 [0,100]。
+    ch = ""
+    if ch_prompt > 0 and (st["cache_r"] + st["cache_w"]
+                          + ch_cache + ch_cache_w) > 0:
+        if ch_cache <= 0:
+            ch = "CH0.00%"
+        else:
+            ch = "CH%.2f%%" % min(100.0, max(0.0, ch_cache / ch_prompt * 100))
 
     # 时长: 原生 cost.total_duration_ms → 回退 transcript 首条时间（cc 侧是宿主实测）。
     # json.load 接受非标 Infinity（isinstance 过、int(inf) 抛 OverflowError 走裸 cwd

@@ -78,7 +78,7 @@ def c(name, text):
 ZERO_STATE = {
     "input_t": 0, "output_t": 0, "cache_r": 0, "cache_w": 0,
     "compactions": 0, "triggers": {"auto": 0, "manual": 0, "unknown": 0},
-    "last_prompt_tokens": 0, "last_cache_r": 0,
+    "last_prompt_tokens": 0, "last_cache_r": 0, "last_cache_w": 0,
     "first_ts": None, "effort": "", "post_tokens": None,
     # TTFT：ttft_ms 是配对成功时落下的存量（等待期/新轮显示上一轮旧值，
     # 与 cc/pi、CH 压缩后同语义）；turn_* 两字段只作配对，不参与渲染
@@ -342,12 +342,14 @@ def accumulate(st, d):
                 cw_v = tok(cc_obj.get("ephemeral_5m_input_tokens") or 0) \
                     + tok(cc_obj.get("ephemeral_1h_input_tokens") or 0)
         st["cache_w"] += cw_v
-        # qoder 的 input_tokens 已含 cache → prompt 直接取 input_tokens；
-        # 若某版本不含（input 明显小于 cache_r），补回 CC 口径
+        # D3：qoder 的 input_tokens 已含 cache，分母直接用 input_tokens，
+        # 不再按 inp/cr 大小猜口径（无退回分支）；D1：input==0 不算有效请求。
         inp = tok(u.get("input_tokens", 0))
         cr = tok(u.get("cache_read_input_tokens", 0))
-        st["last_prompt_tokens"] = inp if inp >= cr else (inp + cr + cw_v)
-        st["last_cache_r"] = cr
+        if inp > 0:
+            st["last_prompt_tokens"] = inp
+            st["last_cache_r"] = cr
+            st["last_cache_w"] = cw_v
         st["post_tokens"] = None  # 压缩后已有真实请求 → postTokens 过期
         e = d.get("effort")
         if isinstance(e, str) and e:  # 非字符串当缺失（对齐 cc 猎杀四轮 #2）
@@ -495,12 +497,6 @@ def main():
                      and (not isinstance(v, float) or math.isfinite(v)) and v > 0) else 0
     native_pct = _num(cw.get("used_percentage")) or None
     ctx_native_tokens = _num(cw.get("total_input_tokens"))
-    cu = cw.get("current_usage") or {}   # 兼容 CC 式字段（qoder 不提供时为空）
-    native_prompt = native_cache_r = 0
-    if isinstance(cu, dict) and cu:
-        native_prompt = (_num(cu.get("input_tokens", 0)) + _num(cu.get("cache_read_input_tokens", 0))
-                         + _num(cu.get("cache_creation_input_tokens", 0)))
-        native_cache_r = _num(cu.get("cache_read_input_tokens", 0))
 
     transcript = data.get("transcript_path", "")
 
@@ -571,12 +567,15 @@ def main():
         if ctx_tokens > 0:
             ctx_pct = f"{ctx_tokens / win * 100:.2f}%/{fmt(win)}"
 
-    # CH: 最近一次请求的缓存效率。qoder 的 input_tokens 已含 cache，
-    # 故 prompt 直接用 last_prompt_tokens（accumulate 里已按含/不含自适应）
+    # CH: 最近一次有效请求；D3 口径 input 含 cache，分母直接用 input。
+    # D2：会话有过缓存才显示；末次 cr==0 显示 CH0.00%；钳 [0,100]。
     ch_prompt, ch_cache = st["last_prompt_tokens"], st["last_cache_r"]
-    if native_prompt > 0:
-        ch_prompt, ch_cache = native_prompt, native_cache_r
-    ch = f"CH{ch_cache / ch_prompt * 100:.2f}%" if ch_prompt > 0 and ch_cache > 0 else ""
+    ch = ""
+    if ch_prompt > 0 and (st["cache_r"] + st["cache_w"]) > 0:
+        if ch_cache <= 0:
+            ch = "CH0.00%"
+        else:
+            ch = "CH%.2f%%" % min(100.0, max(0.0, ch_cache / ch_prompt * 100))
 
     # 时长 = transcript 推算的会话年龄（首条记录 ts → now；宿主不发
     # total_duration_ms，语义见设计文档 §1.1-3）

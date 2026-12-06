@@ -336,7 +336,7 @@ def c(name, text):
 
 ZERO_STATE = {
     "input_t": 0, "output_t": 0, "cache_r": 0,
-    "last_prompt_tokens": 0, "last_cache_r": 0,
+    "last_prompt_tokens": 0, "last_cache_r": 0, "last_cache_w": 0,
     "first_ts": None,
     # TTFT：ttft_ms 是配对成功时落下的存量（等待期/新轮显示上一轮旧值，
     # 与 cc/pi/qc 同语义）；turn_user_ts 只作配对，不参与渲染
@@ -715,15 +715,18 @@ def accumulate(st, d):
         st["input_t"] += i
         st["output_t"] += o
         st["cache_r"] += cr
-        st["last_prompt_tokens"] = i + cr   # agy 的 input 不含 cache（同 CC 口径）
-        st["last_cache_r"] = cr
+        # D1：只有有效请求才更新 last_*（input + cache_read != 0；累计不变）
+        if i + cr > 0:
+            st["last_prompt_tokens"] = i + cr   # agy 的 input 不含 cache
+            st["last_cache_r"] = cr
+            st["last_cache_w"] = 0
         if ts is not None and st["turn_user_ts"] is not None and ts >= st["turn_user_ts"]:
             st["ttft_ms"] = int((ts - st["turn_user_ts"]) * 1000)   # 一轮只配一次
             st["turn_user_ts"] = None
 
 
 _STATE_NUM = ("input_t", "output_t", "cache_r",
-              "last_prompt_tokens", "last_cache_r")
+              "last_prompt_tokens", "last_cache_r", "last_cache_w")
 _STATE_TS = ("first_ts", "ttft_ms", "turn_user_ts")
 
 
@@ -743,6 +746,59 @@ def _sanitize_state(st):
                               or (isinstance(v, float) and not math.isfinite(v))):
             st[k] = None
     return st
+
+
+def _valid_session_id(v):
+    return isinstance(v, str) and bool(re.match(r"^[A-Za-z0-9_-]{8,64}$", v))
+
+
+def resolve_transcript_path(raw, data):
+    """AC9：真机 payload 的 transcript_path 指向旧目录 ~/.gemini/antigravity/
+    （不存在），真实文件在 ~/.gemini/antigravity-cli/ 或 $AGY_CONFIG_DIR 下。
+    三级解析：原路径存在且是普通文件 → 用它；存在但不是普通文件 → 拒绝（不回退，
+    守住设备/FIFO 防护）；不存在 → 取 `/.gemini/antigravity/brain/` 之后的部分
+    重映射到三个基目录，相对段含 .. 拒绝；都没有时用 session_id /
+    conversation_id（白名单）兜底。任何异常都按不可用处理。"""
+    if not isinstance(raw, str) or not raw:
+        return ""
+    try:
+        if os.path.exists(raw):
+            return raw if os.path.isfile(raw) else ""
+    except OSError:
+        return ""
+    bases = []
+    try:
+        cfg = os.environ.get("AGY_CONFIG_DIR")
+        if cfg:
+            bases.append(cfg)
+        bases.append(str(Path.home() / ".gemini" / "antigravity-cli"))
+        bases.append(os.path.dirname(os.path.abspath(__file__)))
+    except Exception:
+        pass
+    marker = "/.gemini/antigravity/brain/"
+    if marker in raw:
+        tail = raw.split(marker, 1)[1]
+        if tail and ".." not in tail.split("/"):
+            for base in bases:
+                try:
+                    cand = os.path.join(base, "brain", tail)
+                    if os.path.isfile(cand):
+                        return cand
+                except OSError:
+                    pass
+    for key in ("session_id", "conversation_id"):
+        sid = data.get(key)
+        if _valid_session_id(sid):
+            for base in bases:
+                try:
+                    cand = os.path.join(base, "brain", sid,
+                                        ".system_generated", "logs",
+                                        "transcript.jsonl")
+                    if os.path.isfile(cand):
+                        return cand
+                except OSError:
+                    pass
+    return ""
 
 
 def scan_transcript(path, budget_s=SCAN_BUDGET_S):
@@ -1003,21 +1059,22 @@ def main():
     native_prompt = (_num(cu.get("input_tokens")) + _num(cu.get("cache_read_input_tokens"))
                      + _num(cu.get("cache_creation_input_tokens")))
     native_cache_r = _num(cu.get("cache_read_input_tokens"))
+    native_cache_w = _num(cu.get("cache_creation_input_tokens"))
 
     tp = data.get("transcript_path")
-    transcript = tp if isinstance(tp, str) else ""   # 非 str 不扫描
+    raw_tp = tp if isinstance(tp, str) else ""
+    transcript = resolve_transcript_path(raw_tp, data) if raw_tp else ""
     # ---- token / TTFT / 时长：agy transcript 增量解析（缓存 agy-<sha1>）----
     # R9：扫描预算取 min(SCAN_BUDGET_S, 剩余硬墙钟)——超时不丢已聚合状态，
     # offset 续读收敛；硬墙钟耗尽时直接用缓存状态、不再读新字节。
     _PHASE = "scan"
     _PHASE_T0 = time.monotonic()
-    if not transcript:
+    if not raw_tp:
         _TRANSCRIPT_KIND = 0
+    elif not transcript:
+        _TRANSCRIPT_KIND = 1
     else:
-        try:
-            _TRANSCRIPT_KIND = 2 if os.path.isfile(transcript) else 1
-        except Exception:
-            _TRANSCRIPT_KIND = 1
+        _TRANSCRIPT_KIND = 2
     scan_budget = min(_scan_budget_s(), max(0.0, remaining()))
     st = scan_transcript(transcript, scan_budget) if transcript else dict(ZERO_STATE)
     _T["scan"] = time.monotonic() - _PHASE_T0
@@ -1107,10 +1164,19 @@ def main():
 
     # CH: 最近一次请求的缓存效率。agy 的 current_usage 与 CC 同口径
     # （input 不含 cache，read/write 单列），故 prompt = input + read + write
-    ch_prompt, ch_cache = st["last_prompt_tokens"], st["last_cache_r"]
     if native_prompt > 0:
-        ch_prompt, ch_cache = native_prompt, native_cache_r
-    ch = f"CH{ch_cache / ch_prompt * 100:.2f}%" if ch_prompt > 0 and ch_cache > 0 else ""
+        ch_prompt, ch_cache, ch_cache_w = native_prompt, native_cache_r, native_cache_w
+    else:
+        ch_prompt, ch_cache, ch_cache_w = (st["last_prompt_tokens"],
+                                           st["last_cache_r"],
+                                           st["last_cache_w"])
+    # D2：会话有过缓存才显示；末次 cr==0 显示 CH0.00%；钳 [0,100]。
+    ch = ""
+    if ch_prompt > 0 and (st["cache_r"] + ch_cache + ch_cache_w) > 0:
+        if ch_cache <= 0:
+            ch = "CH0.00%"
+        else:
+            ch = "CH%.2f%%" % min(100.0, max(0.0, ch_cache / ch_prompt * 100))
 
     # 时长 = transcript 首条 created_at → now（宿主 payload 没有时长字段）；
     # 负值/异常（时钟回拨、毒缓存）不显示，绝不渲染 "-3m"。
