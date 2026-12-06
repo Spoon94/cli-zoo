@@ -113,7 +113,7 @@
 | OP-03 | cc 与 qc 的 git 子进程整树回收与到期兜底 | wren-cc.py、wren-qc.py、wren-test.sh | AC3 | 完成 | perf/wren-optimize-round | 0 |
 | OP-04 | cc 与 qc 的负时长守卫与缓存字段净化 | wren-cc.py、wren-qc.py、wren-test.sh | AC4 | 完成 | perf/wren-optimize-round | 0 |
 | OP-05 | 窄档阈值由 ≤55 提到 ≤65 | 四个 payload、wren-test.sh | AC2 | 完成 | perf/wren-optimize-round | 0 |
-| OP-06 | 安装器把 pyenv shim 绕行推广到 cc 与 qc | zoo-scripts/wren/wren、wren-test.sh | AC5 | 待派 | perf/wren-optimize-round | 0 |
+| OP-06 | 安装器把 pyenv shim 绕行推广到 cc 与 qc | zoo-scripts/wren/wren、wren-test.sh | AC5 | 完成 | perf/wren-optimize-round | 0 |
 | OP-07 | 文档与四张 SVG 同步，新增 AGENTS.md 与 CLAUDE.md 引用 | README.md、README.zh-CN.md、zoo-scripts/wren/README.md、docs/*.svg、AGENTS.md、CLAUDE.md、INSTALL.md | AC9 | 待派 | perf/wren-optimize-round | 0 |
 | OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 0 |
 | OP-09 | 性能与资源约束验证：大 transcript 的 CPU、内存、僵尸进程 | 只跑测量并写交付单，不改 payload | AC10 | 待派 | perf/wren-optimize-round | 0 |
@@ -203,4 +203,6 @@
 | 2026-12-06 | OP-05 交付门 | 通过 | 提交 44cd1f9 改了 6 个文件（四个 payload 各改一个常量，测试脚本、用例书），用例总数 204→205。隔离 worktree 复跑：套件 205/204/0/1，AC2 标记用例 T205 通过，对拍器离线 47 例 0 失败。flint 独立突变：三个 payload 的阈值分别改回 55，60 列都退回宽档、◈ 图标消失。T80 的 qc 序列由六档缩为五档，T73 的 65 档替代旧的 55 档。wren-cc.py 第 713 行的过时注释转 OP-07 顺手改 |
 | 2026-12-06 | 裁定 D10 | 已定 | cc 的 ctx% 统一钳到 [0, 100]，与 qc、agy 及 Claude Code 宿主自身 ATr() 一致（架构师 north 裁定，协调者执行）。联动：wren-cc.py 的 ctx_pct 加钳制；对拍器 ref_ctx 撤销 2f17daf 的 cc 例外、恢复三宿主统一 clamp；套件与对拍器各补一条 cc 1011990/1000000 → 100.00%/1M 的守门用例；OP-07 同步 README。真机风险：该模型名不含 [1m]，若宿主把窗口报成 200000 或缺失，不钳会显示 506.00%/200K。由 OP-06 之后的小卡 OP-06b 承接 |
 | 2026-12-06 | 发现 | 已处理 | --live 第一次出现 1 个失败：真实 cc 会话 d83963df 的末次请求是 1,011,990 token（模型 ocg/deepseek-v4.1-flash，1268 次请求里 14 次超过 1M），对拍器强行用 1M 窗口，参考值钳到 100.00，而 wren-cc.py 按 D9「cc 维持现状」不钳，渲染 101.20%。先修对拍器（提交 2f17daf：cc 的参考不钳，与实现一致），--live 恢复 24 例 0 失败。产品层面的问题留给架构师：cc 的 ctx% 是否也该钳到 100 |
-| 2026-12-06 | 派活 | 进行中 | OP-06 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-06 派给工作者 anvil |
+| 2026-12-06 | OP-06 交付门 | 通过 | 提交 f6b815d 改了 8 个文件（安装器、测试脚本、用例书、INSTALL、testing.md、两张 SVG、README 的 T 范围），用例总数 205→206。anvil 提交后上下文满了，交付单没写出来，flint 直接核验提交。隔离 worktree 复跑：套件 206/205/0/1，AC5 标记用例 T206 通过，T189（bash 3.2 静态守卫）与 T190（系统 bash 3.2 实跑）通过，/bin/bash -n 通过，对拍器离线 47 例、本机 24 例都 0 失败。四个函数泛化与 WREN_PYTHON、WREN_AGY_PYTHON 的优先级符合方案。flint 的突变验证：第一次把条件写成 [[ -n "$py" && false ]]，在 bash 里为真，突变没生效，T206 不红是正确结果；改用恒假的 (( 0 )) 后突变生效（安装器写出裸路径），整套结果见下一行 |
+| 2026-12-06 | 派活 | 进行中 | OP-06b（裁定 D10：cc 的 ctx% 钳到 100）派给工作者 anvil |
