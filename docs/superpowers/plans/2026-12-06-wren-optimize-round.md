@@ -118,7 +118,8 @@
 | OP-07 | 文档与四张 SVG 同步，新增 AGENTS.md 与 CLAUDE.md 引用 | README.md、README.zh-CN.md、zoo-scripts/wren/README.md、docs/*.svg、AGENTS.md、CLAUDE.md、INSTALL.md | AC9 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
 | OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 |
 | OP-09 | 性能与资源约束验证：大 transcript 的 CPU、内存、僵尸进程 | 只跑测量并写交付单，不改 payload | AC10 | 待派 | perf/wren-optimize-round | 0 |
-| OP-10 | cc 与 qc 的冷扫断点续扫与单行上限（裁定 D11） | wren-cc.py、wren-qc.py、wren-perf-bench.py、wren-ch-verify.py、wren-test.sh | AC11 | 待派 | perf/wren-optimize-round | 进行中 | perf/wren-optimize-round | 0 1 |
+| OP-10 | cc 与 qc 的冷扫断点续扫与单行上限（裁定 D11） | wren-cc.py、wren-qc.py、wren-perf-bench.py、wren-ch-verify.py、wren-test.sh | AC11 | 待派 | perf/wren-optimize-round | 完成 | perf/wren-optimize-round | 0 1 |
+| OP-11 | 文档同步：扫描预算、单行上限、信号兜底推广到 cc 与 qc | AGENTS.md、zoo-scripts/wren/README.md、docs/testing.md | AC9 | 待派 | perf/wren-optimize-round | 0 |
 
 依赖：严格串行 OP-01 → OP-02 → … → OP-09 → OP-10。OP-10 在 OP-09 之后，它要改 OP-09 的基准脚本。OP-02、OP-03、OP-04、OP-05 都改 wren-cc.py，OP-02 到 OP-06 都改 wren-test.sh，并行会互相踩。OP-09 只跑测量，放在最后。
 所有卡的工作目录与分支：`~/Code/.worktrees/wren-optimize-round`，`perf/wren-optimize-round`。
@@ -225,4 +226,7 @@
 | 2026-12-06 | 更正 | 记录 | flint 第一轮测量把「取消间隔 1.2 到 2.0 秒」的几档误判成只跑 1 帧就卡住。复查后是测量脚本在某一帧未被取消时就退出了循环，又把没到末尾标成卡住；实际那些帧都是正常退出并推进的。更正后的结论见上一行 |
 | 2026-12-06 | 裁定 D11 修订 | 已定 | 默认扫描预算由 1.0 秒改为 0.3 秒：单帧 0.44 秒，94.5% 的帧能写完，100 MiB 约 42 帧收敛，总 CPU 约 14.8 秒。协调者原倾向 0.2 秒，架构师指出每帧约 0.14 秒的固定开销在 62 帧下合计 8.7 秒，反超扫描本体，总 CPU 升到 17.3 秒，故取 0.3 秒这个拐点。agy 维持 1.0 秒：缺少 agy 的真实触发密度数据，且硬墙钟、git 超时、扫描预算是联合验证过的耦合值。基准必须在默认预算下通过，不许靠调小测试预算凑绿；对拍器 run_py_host 的收敛上限由 30 放宽到 80。接受 cc 与 qc 被信号打断时输出两行兜底：与 agy 及 AGENTS.md 的两行契约一致，清树顺序未变；T203 的信号路径不断言行数，故套件未变红。附两项核对：兜底不查 git（满足）、异常捕获用 BaseException |
 | 2026-12-06 | 核对 | 一半满足 | 兜底函数 _emit_signal_fallback 不查 git，满足。三处 try 捕的是 except Exception，不是裁定要的 except BaseException。flint 实测四种组合（stdout 开着或已被宿主关闭，cc 与 qc 各来一次 SIGTERM）：都是 rc=0、stderr 零字节，没有泄漏，BrokenPipeError 属于 Exception 被第一个 try 接住。所以改 BaseException 是防御性加固而非修 bug，按裁定执行 |
-| 2026-12-06 | 派活 | 进行中 | OP-10 第 1 次退回卡派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-10 第 1 次退回卡派给工作者 anvil |
+| 2026-12-06 | OP-10 交付门 | 通过（第 1 次退回的处理） | 提交 1d7ab71 改了 5 个文件、22 行，正好是退回卡的三处：cc 与 qc 的 SCAN_BUDGET_S 由 1.0 改 0.3（常量与文档字符串同步），基准的 resume 组去掉预算环境变量、改用默认配置，兜底函数三处异常捕获改为 BaseException，对拍器 run_py_host 的收敛上限由 30 放宽到 80，T203 的注释更新而断言未动；断点续扫、单行上限、去重的逻辑一行没动。flint 在隔离 worktree 复核，启动时未设任何 WREN_ 变量：基准通过，冷扫 50 MiB 分 12 帧（cc）与 11 帧（qc）收敛，resume 组 100 MiB 在每帧被取消的条件下 cc 23 帧、qc 20 帧到文件末尾，峰值内存 21 到 22 MiB，giant 组峰值由 219 MiB 降到 36 MiB，git 清树 12 例通过且信号路径两行；对拍器离线 48 例、本机 24 例都 0 失败，本机样本里包含最大的 105 MiB 会话 f3f56801，在 80 帧内收敛；套件 207/206/0/1，T203 与 T207 通过 |
+| 2026-12-06 | 对比 | 证据 | 修复前后直接对比，同一脚本、同样条件（69 MiB，宿主每 1 秒取消一次，默认配置），只换代码版本：修复前的 main 上 cc 冷扫 120 帧全部被取消，offset 始终为 0，每帧零行输出、返回码 -15，121 秒后仍未扫完；修复后 19 帧收敛到 100%，每帧两行、返回码 0，8.5 秒扫完。这是本轮优化最直接的证据 |
+| 2026-12-06 | 派活 | 进行中 | OP-11（文档同步）派给工作者 anvil |
