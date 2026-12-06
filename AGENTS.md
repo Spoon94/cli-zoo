@@ -72,9 +72,10 @@ that cc/qc checkpoint under a 1s host cancel and that a 50 MiB single line is sk
 
 ## Performance and resource constraints
 
-- wren must never take down a host frame: two-line output, `rc=0`, empty stderr. This includes a
-  host signal interrupting the process (SIGTERM/SIGHUP/SIGINT): the handler emits the two-line
-  fallback before exiting.
+- wren must never take down a host frame: two-line output, `rc=0`, empty stderr. For the three
+  statusline commands (cc, qc, agy) this includes a host signal interrupting the process
+  (SIGTERM/SIGHUP/SIGINT): the handler reaps the git tree and emits the two-line fallback before
+  exiting with `rc=0`. pi and oc are in-process plugins and have no signal handler.
 - agy's statusline runner SIGKILLs after ~5.0s from **process creation**; wren's own hard wall clock
   is 3.0s from process creation (pyenv shim time included), enforced with `setitimer` + `killpg`.
 - Transcripts are read incrementally, line by line from the cached byte offset, so memory does not
