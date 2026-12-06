@@ -112,7 +112,7 @@
 | OP-02 | cc 累计账本按 message.id 去重，并递增缓存版本 | wren-cc.py、wren-test.sh | AC1 | 完成 | perf/wren-optimize-round | 0 |
 | OP-03 | cc 与 qc 的 git 子进程整树回收与到期兜底 | wren-cc.py、wren-qc.py、wren-test.sh | AC3 | 完成 | perf/wren-optimize-round | 0 |
 | OP-04 | cc 与 qc 的负时长守卫与缓存字段净化 | wren-cc.py、wren-qc.py、wren-test.sh | AC4 | 完成 | perf/wren-optimize-round | 0 |
-| OP-05 | 窄档阈值由 ≤55 提到 ≤65 | 四个 payload、wren-test.sh | AC2 | 待派 | perf/wren-optimize-round | 0 |
+| OP-05 | 窄档阈值由 ≤55 提到 ≤65 | 四个 payload、wren-test.sh | AC2 | 完成 | perf/wren-optimize-round | 0 |
 | OP-06 | 安装器把 pyenv shim 绕行推广到 cc 与 qc | zoo-scripts/wren/wren、wren-test.sh | AC5 | 待派 | perf/wren-optimize-round | 0 |
 | OP-07 | 文档与四张 SVG 同步，新增 AGENTS.md 与 CLAUDE.md 引用 | README.md、README.zh-CN.md、zoo-scripts/wren/README.md、docs/*.svg、AGENTS.md、CLAUDE.md、INSTALL.md | AC9 | 待派 | perf/wren-optimize-round | 0 |
 | OP-08 | 全量回归、突变测试与验收命令汇总 | 只跑命令并写交付单，另可修测试脚本里的缺陷 | AC7 AC8 | 待派 | perf/wren-optimize-round | 0 |
@@ -199,4 +199,7 @@
 | 2026-12-06 | OP-03 交付门 | 通过 | 提交 0888fb8 改了 9 个文件（wren-cc.py、wren-qc.py 各 +96 行、测试脚本、用例书、INSTALL、testing.md、两张 SVG、README T 范围），用例总数 202→203。隔离 worktree 复跑：套件 203/202/0/1，AC3 标记用例 T203 通过，对拍器离线 47 例 0 失败。flint 独立突变：_kill_git 里去掉 killpg（只杀直接子进程），T203 变红（超时路径 dt=4.09、信号路径仍有残留）。断管验证：cc/qc 的 | true 与 >&- 都是 rc=0、stderr 空 |
 | 2026-12-06 | 派活 | 完成 | OP-04 派给工作者 anvil |
 | 2026-12-06 | OP-04 交付门 | 通过 | 提交 0198e1e 改了 9 个文件，用例总数 203→204。隔离 worktree 复跑：套件 204/203/0/1，AC4 标记用例 T204 通过，对拍器离线 47 例、本机 24 例都 0 失败，Python 3.8 语法通过。flint 独立突变四个全部确认：去掉 age >= 0，未来 first_ts 渲染出 -1615045m；去掉 _sanitize_state，毒缓存让账本变成 ↑0 ↓0（未突变时是 ↑5 ↓1）；qc 整数兜底不钳，显示 150%/200K；窗口判定不排 bool，显示 100.00%/True。未递增 SCHEMA_VER（读时净化）。post_tokens、compactions、triggers 的毒值没有净化，不参与 CH，异常时走兜底渲染 |
-| 2026-12-06 | 派活 | 进行中 | OP-05 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | OP-05 派给工作者 anvil |
+| 2026-12-06 | OP-05 交付门 | 通过 | 提交 44cd1f9 改了 6 个文件（四个 payload 各改一个常量，测试脚本、用例书），用例总数 204→205。隔离 worktree 复跑：套件 205/204/0/1，AC2 标记用例 T205 通过，对拍器离线 47 例 0 失败。flint 独立突变：三个 payload 的阈值分别改回 55，60 列都退回宽档、◈ 图标消失。T80 的 qc 序列由六档缩为五档，T73 的 65 档替代旧的 55 档。wren-cc.py 第 713 行的过时注释转 OP-07 顺手改 |
+| 2026-12-06 | 发现 | 待裁定 | --live 第一次出现 1 个失败：真实 cc 会话 d83963df 的末次请求是 1,011,990 token（模型 ocg/deepseek-v4.1-flash，1268 次请求里 14 次超过 1M），对拍器强行用 1M 窗口，参考值钳到 100.00，而 wren-cc.py 按 D9「cc 维持现状」不钳，渲染 101.20%。先修对拍器（提交 2f17daf：cc 的参考不钳，与实现一致），--live 恢复 24 例 0 失败。产品层面的问题留给架构师：cc 的 ctx% 是否也该钳到 100 |
+| 2026-12-06 | 派活 | 进行中 | OP-06 派给工作者 anvil |
