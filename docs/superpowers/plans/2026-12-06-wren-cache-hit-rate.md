@@ -115,8 +115,8 @@
 | CH-01 | cc 深度核查：去重倍数、无效 usage、子代理、原生路径静态核查 | 只读 + diagnosis.md「cc」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-02 | agy 原生 `current_usage` 的字段名与口径静态核查 | 只读 + diagnosis.md「agy 原生」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
 | CH-03 | pi 端到端对拍：真实会话、provider 分层、无效 usage | 只读 + 沙箱副本 + diagnosis.md「pi」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
-| CH-04 | qc 启发式误判统计、oc 口径确认 | 只读 + diagnosis.md「qc」「oc」 | AC1 | 进行中 | fix/wren-cache-hit-rate | 0 |
-| CH-05 | 汇总诊断与同会话多口径对照表 | diagnosis.md | AC1 | 待派 | fix/wren-cache-hit-rate | 0 |
+| CH-04 | qc 启发式误判统计、oc 口径确认 | 只读 + diagnosis.md「qc」「oc」 | AC1 | 完成 | fix/wren-cache-hit-rate | 0 |
+| CH-05 | 汇总诊断与同会话多口径对照表 | diagnosis.md | AC1 | 进行中 | fix/wren-cache-hit-rate | 0 |
 | CH-06 | 对拍器 `.test_scripts/wren-ch-verify.py`（先建，对未修代码应为红） | 只新增对拍器与夹具 | AC3 AC4 AC9（提供命令） | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 | CH-07 | 五宿主 CH 统一修正（口径以 G1.5 裁定为准） | zoo-scripts/wren/ 五个 payload | AC4 AC6 AC9 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
 | CH-08 | 缓存 `schema_ver` 自迁移 | wren-cc.py / wren-qc.py / wren-agy.py | AC3 AC6 | 待 G1.5 | fix/wren-cache-hit-rate | 0 |
@@ -213,6 +213,8 @@
 | 2026-12-06 | 真机抓取 | 完成 | 协调者用 `WREN_DEBUG_DUMP` 起探针 agy 抓到 23 份 payload（两次模型请求）：原生 `input_tokens` 不含缓存；但 `transcript_path` 指向不存在的 `~/.gemini/antigravity/`，真实文件在 `~/.gemini/antigravity-cli/`，wren-agy 在真机上一直走回退。探针加过一条 `trustedWorkspaces`，已还原。证据提交 2ec34e7 |
 | 2026-12-06 | 方案增补 #1 | 完成 | 架构师 north 新增 AC9（agy transcript 路径重映射与脱敏夹具），并入 CH-06、CH-07、CH-09、CH-10；另给 G1.5 三项技术建议。协调者已合入状态文件 |
 | 2026-12-06 | CH-03 交付门 | 通过 | flint 核验：提交 15dbbeb 只含诊断文件，无残留；独立复核数字逐项吻合（312 会话、6101 条、131 个会话末条为零 usage，其中 42 个本可显示 CH） |
-| 2026-12-06 | 派活 | 进行中 | CH-04 派给工作者 anvil |
+| 2026-12-06 | 派活 | 完成 | CH-04 派给工作者 anvil |
+| 2026-12-06 | CH-04 交付门 | 通过 | flint 核验：提交 76ad513 只含诊断文件，无残留；独立复核 665 条 qoder usage 全部 `inp >= cr` 且 `context_usage_ratio` 按含缓存成立；oc 的 CH 取自会话累计，代码位置属实 |
+| 2026-12-06 | 派活 | 进行中 | CH-05 派给工作者 anvil |
 | 2026-12-06 | 派活 | 完成 | CH-01 派给工作者 anvil，hao 任务 `cc9a30c7b679`；交付提交 d8d9604 |
 | 2026-12-06 | CH-01 交付门 | 通过 | flint 核验：分支头等于交付单 SHA，提交只含诊断文件，无残留；抽查三项结论与诊断一致（末条 synthetic 零 usage 的会话现为 3 个，anvil 当时数到 4 个） |
