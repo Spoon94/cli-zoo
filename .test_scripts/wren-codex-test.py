@@ -73,6 +73,24 @@ def ps_rows():
     return rows
 
 
+def ps_pgid_rows():
+    """Process table with process-group ids (for spawned-group evidence)."""
+    r = subprocess.run(["ps", "-axo", "pgid=,stat=,pid=,args="],
+                       capture_output=True, text=True, timeout=10)
+    rows = []
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 3:
+            continue
+        try:
+            pgid, pid = int(parts[0]), int(parts[2])
+        except ValueError:
+            continue
+        rows.append({"pgid": pgid, "stat": parts[1], "pid": pid,
+                     "args": parts[3] if len(parts) > 3 else ""})
+    return rows
+
+
 def zombie_pids(rows):
     return {row["pid"] for row in rows if row["stat"].startswith("Z")}
 
@@ -84,12 +102,14 @@ class Guard:
         self.marker = marker
         self.baseline = zombie_pids(ps_rows())
         self.children = []
+        self.pgids = set()
 
     def spawn(self, argv, env):
         p = subprocess.Popen(argv, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env=env, start_new_session=True)
         self.children.append(p)
+        self.pgids.add(p.pid)
         return p
 
     def cleanup_proc(self, p, timeout=5.0):
@@ -133,17 +153,25 @@ class Guard:
                        if r["stat"].startswith("Z")
                        and r["pid"] not in self.baseline
                        and r["ppid"] in (1, me))
+        pgid_rows = [r for r in ps_pgid_rows()
+                     if r["pgid"] in self.pgids and r["pid"] != me]
+        pgid_z = [r["pid"] for r in pgid_rows if r["stat"].startswith("Z")]
         alive = [p.pid for p in self.children if p.poll() is None]
-        ok = not marker_rows and not new_z and not alive
+        ok = not marker_rows and not new_z and not alive and not pgid_rows
         print("EVIDENCE: residual child processes=%d (marker=%s); "
+              "pgid processes=%d (groups=%d, pgid zombies=%d); "
               "new zombies=%d (baseline zombies=%d, after=%d)"
-              % (len(marker_rows), self.marker, len(new_z),
+              % (len(marker_rows), self.marker, len(pgid_rows),
+                 len(self.pgids), len(pgid_z), len(new_z),
                  len(self.baseline), len(after_z)))
         if new_z:
             print("EVIDENCE-DETAIL: new zombie pids=%s" % new_z)
         if marker_rows:
             print("EVIDENCE-DETAIL: residual pids=%s"
                   % [r["pid"] for r in marker_rows])
+        if pgid_rows:
+            print("EVIDENCE-DETAIL: pgid residual pids=%s"
+                  % [(r["pid"], r["pgid"], r["stat"]) for r in pgid_rows])
         return ok
 
 
@@ -1472,7 +1500,6 @@ def test_metrics(spawn, base_env, home, tmp, script):
     except AssertionError as exc:
         c12b_fail.append(str(exc))
     assert not c12b_fail, "C12b metric failures: " + " | ".join(c12b_fail)
-
 
 
 def _hang_git_files(tmp):

@@ -247,14 +247,16 @@ pyenv shim 那 0.7–1.0s 也计入。进程创建时刻从内核读：
 随内核版本而异，本项目没有在真实 Linux 上验证过。这道上界是防御性加固：超上界的年龄当作量不到，
 预算退回模块 import 时刻（R8 行为），避免万一算错时每帧都判定预算耗尽、只出兜底两行。
 
-git 以**独立会话**（`start_new_session`）启动：超时与进程被 `SIGTERM` / `SIGHUP` / `SIGINT`
-打断时都按进程组 `killpg` **整棵杀**（对齐 2026-10-12 测试护栏事故的教训——只杀直接
-子进程会漏孤儿）。被打断时先清 git 进程树，再输出兜底两行并 `rc=0`，既不漏进程，
-也不以信号死亡（agy 不记一次失败）。Linux 侧另有 `PR_SET_PDEATHSIG`
+git 以**独立会话**（`start_new_session`）启动：超时、进程被 `SIGTERM` / `SIGHUP` / `SIGINT`
+打断，以及 git 提前退出时都按进程组 `killpg` **整棵杀**（对齐 2026-10-12 测试护栏事故的教训——只杀直接
+子进程会漏孤儿；`communicate` 正常返回后也补一次组清扫，清掉父进程已退出但仍在组内的孙进程）。
+信号重入时 `_kill_git` 在 `p.communicate()` 异常后补 `p.wait()` 兜底；被打断时先清 git 进程树，
+再输出兜底两行并 `rc=0`，既不漏进程，也不以信号死亡（agy 不记一次失败）。Linux 侧另有 `PR_SET_PDEATHSIG`
 （`preexec_fn` 里 `prctl(1, SIGKILL)`）：wren 被 SIGKILL 时内核直接带走 git 本体。
 
 cc 与 qc 侧同样如此（OP-03 起）：`git status` 以独立会话启动，超时、`SIGTERM` / `SIGHUP` /
-`SIGINT` 都先 `killpg` 清掉整棵进程树再输出兜底两行，`rc=0`，不漏孤儿、不以信号死亡。
+`SIGINT` 与 git 早退都先 `killpg` 清掉整棵进程树（早退路径在 `communicate` 返回后补组清扫，
+信号重入的 `_kill_git` 补 `p.wait()` 兜底），再输出兜底两行，`rc=0`，不漏孤儿、不以信号死亡。
 
 **git 自带到期时间（所有 POSIX）**：`preexec_fn` 里、`exec` git 之前
 `alarm(int(软超时) + 1)`（1.5s 软超时 → 2s）。定时器跨 `exec` 保留，而被接管过的信号
@@ -368,14 +370,14 @@ Codex 0.177.4 的接入是实验特性 `tui_extensions_statusline` 加 MCP statu
 |------|------|
 | cwd / git / herdr | cwd 优先快照 `thread.workspace.cwd`，回退 `$CODEX_HOME/state_*.sqlite`；git 在 cwd 执行 `git status --porcelain=v2 --branch`，按 cwd 缓存 7 秒（距最近活动超过 300 秒的空闲期改为 60 秒，任何活动立即恢复 7 秒），子进程超时 ≤0.8 秒且瞬时超时不写负缓存。herdr 坐标不读 `HERDR_*_ID` 环境变量（codex 从不读取它们），而是按上文规则经 `agent list` 解析并显示 `workspace_id:tab_id:pane_id`（归一化重复前缀），候选不唯一或条件不满足时隐藏。 |
 | 模型 / 思考等级 / 徽标 | 模型从快照 `thread.model.display_name/id/provider` 回退 SQLite，思考等级取 `thread.model.reasoning_level` 回退 SQLite，宿主徽标固定为 `codex`。 |
-| 历史路径 | `CODEX_HOME = os.environ.get("CODEX_HOME") or ~/.codex` 是唯一根。`state_*.sqlite` 用 `mode=ro`，全部库共享 0.25 秒查询预算（每连接 timeout 与 `busy_timeout` 取 `min(100ms, 剩余)`），先 `PRAGMA table_info(threads)` 探测字段（无 `threads` 或 `rollout_path` 跳过、缺列当 None，不按文件名版本白名单）；查询结果按 thread_id 缓存（命中 10 秒、未命中 2 秒；已命中的结果在 SQLite 文件变化时立即失效）。rollout 由 SQLite 的 `threads.rollout_path` 定位且必须 realpath 落在 `CODEX_HOME` 内；缺失或越界时只在 `$CODEX_HOME/sessions/` 有界扫描（受 read 截止时间约束、软链同样校验不越界），不使用没有 `rollout_path` 的 `session_index.jsonl`。rollout 文件被替换（dev/ino 变化或 mtime 回退）时重置解析状态。 |
+| 历史路径 | `CODEX_HOME = os.environ.get("CODEX_HOME") or ~/.codex` 是唯一根。`state_*.sqlite` 用 `mode=ro`，按文件名版本号整数倒序尝试（`state_10` 优先于 `state_9`，版本号解析不出来的排最后），全部库共享 0.25 秒查询预算（每连接 timeout 与 `busy_timeout` 取 `min(100ms, 剩余)`），先 `PRAGMA table_info(threads)` 探测字段（无 `threads` 或 `rollout_path` 跳过、缺列当 None，不按文件名版本白名单）；查询结果按 thread_id 缓存（命中 10 秒、未命中 2 秒；已命中的结果在 SQLite 文件变化时立即失效）。rollout 由 SQLite 的 `threads.rollout_path` 定位且必须 realpath 落在 `CODEX_HOME` 内；缺失或越界时只在 `$CODEX_HOME/sessions/` 有界扫描（受 read 截止时间约束、软链同样校验不越界），不使用没有 `rollout_path` 的 `session_index.jsonl`。rollout 文件被替换（dev/ino 变化或 mtime 回退）时重置解析状态。 |
 | ↑in / ↓out / R | Codex 的 `input_tokens` 是 gross input，包含 cached 与 cache_write；`↑in` 取 `other_input_tokens`，缺失时为 gross 减 cached 与 write，`↓out` 取 output，`R` 取 cached。 |
 | CH | 最近一次有效 `last_token_usage`：`cached_input_tokens / input_tokens`。有效记录要求数字非负、`input_tokens > 0` 且不小于 cached+write；按 D2，`session_cr + session_cw + last_cr + last_cw > 0` 才显示，门控通过且末次 cached 为 0 显示 `CH0.00%`，结果钳 `[0,100]`、两位小数半偶舍入。`token_count` 与 `token_usage_record` 并存时同语义取最新，不相加。 |
 | ctx% / 窗口 | 顺序是末次有效 `last_token_usage.input_tokens ÷ 窗口` → `postTokens` → 快照 `used_tokens / context_window_size` → `used_percentage`。窗口缺失就隐藏，不猜 200K，结果钳 `[0,100]`、两位小数半偶舍入；窗口与 CH 同源。 |
 | CPn / TTFT | CPn 计顶层 `compacted` 事件。TTFT 取最新完成 turn 的 `time_to_first_token_ms`，活动 turn 沿用上一完成 turn，切 thread 清空。 |
 | 时长 / cost | 时长是会话年龄，用 `created_at_ms` 或首条 `session_meta` 时间戳到 now，`age >= 0` 才显示。cost 只取快照可选字段，缺失即隐藏，绝不造数。 |
 | 宽度与 UI 上限 | 宽度取自 herdr `pane layout` 的 `rect.width`：≤65 窄档、≥66 宽档（与 cc/qc/agy 一致）；已知宽度时单行上限 `min(120, width - 2)` display cells（`CODEX_FOOTER_MARGIN_CELLS = 2`），未知宽度保持 120。窄档对齐 agy：行 2 用 `|` 无空格连接 `in/out`（无箭头，如 `12K/3K`）、`◈` 两位 CH、四分位图标 `▂▄▆█` + 整数 ctx%、`⏱` TTFT、去掉 `[1m]` 与 ` · ` 短思考等级（`_THINK_SHORT`）的模型、cost；丢弃 R、CP、时长与精确 ctx%；行 1 保留 cwd/git/herdr/codex 徽标（丢时长）。渲染树限制为 JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16；颜色只用 `statusline.d.ts` 允许的 token。 |
-| 资源与降级 | 单次 `resources/read` 总预算 ≤1.5 秒，其中 herdr 查找 0.25 秒（agent list + pane layout 共享，负缓存 5 秒、正缓存 5 秒）、rollout 扫描 0.25 秒、SQLite 只读共享 0.25 秒、sessions 回退同样受 1.5 秒截止时间约束、git ≤0.8 秒；内存状态 LRU 64，单行 >8 MiB 跳过，单行跳过上限 64 MiB，目标 RSS ≤40 MiB。数据故障返回上次树或最小两行合法 UI tree，只有协议级非法才报 JSON-RPC error；stdin EOF、BrokenPipe、TERM/HUP/INT 先清 git 进程组再 rc=0 退出。 |
+| 资源与降级 | 单次 `resources/read` 总预算 ≤1.5 秒，其中 herdr 查找 0.25 秒（agent list + pane layout 共享，负缓存 5 秒、正缓存 5 秒）、rollout 扫描 0.25 秒、SQLite 只读共享 0.25 秒、sessions 回退同样受 1.5 秒截止时间约束、git ≤0.8 秒；内存状态按 cwd/thread/rollout/herdr 分 LRU 64（无只写不读的整树缓存），单行 >8 MiB 跳过，单行跳过上限 64 MiB，目标 RSS ≤40 MiB。数据故障返回上次树或最小两行合法 UI tree，只有协议级非法才报 JSON-RPC error；stdin EOF、BrokenPipe、TERM/HUP/INT 先清 git 进程组再 rc=0 退出。 |
 | 安装 / 卸载 | `wren install codex` 写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline]` 的 `command`/`args`、合并 `env_vars`（追加缺少的 `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`，保留已有元素/顺序，按 TOML 字符串数组解析单双引号/尾逗号/多行，不用 JSON 解码，非法数组拒绝且不动配置）、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`；首次备份 `config.toml.wren-bak`，首次写 sidecar `.wren-codex-state.json`（记录 `env_vars_original` 原文或 null；旧 schema-1 sidecar 缺该字段时重装从当前 config.toml 重新采样原文，不当作 null），重装时 command/args/payload_sha256 与全部原始状态均未变则不重写。卸载只删自身键并在仍是安装值时还原 feature；当前 `env_vars` 仍等于原始数组加追加名时还原原始数组（原文逐字节，原始为 null 则删除键），只剩我们的键时删空表，其它元素不动；缺失或损坏 sidecar 时保守不删。`WREN_PYTHON=auto` 复用 `pick_python`，无 shim 写 `command=payload` 并省略 args，有 shim 或显式路径写 `command+args`。安装后重启 TUI，在 `/experimental` 开启 Custom status line，再用 `/statusline` 选择 provider。 |
 
 ## 安装器行为
@@ -466,7 +468,7 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 ## 测试
 
 测试共 **214** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
-Codex provider 入口（C5 各模式）：`python3 .test_scripts/wren-codex-test.py --protocol --ui --render --metrics --install --signals --bench`；对拍器用 `python3 .test_scripts/wren-ch-verify.py --fixtures --host codex` 或 `--live --host codex`。
+Codex provider 入口（C5 各模式）：`python3 .test_scripts/wren-codex-test.py --protocol --ui --render --metrics --install --signals --bench`；对拍器用 `python3 .test_scripts/wren-ch-verify.py --fixtures --host codex` 或 `--live --host codex`。测试护栏（`wren-codex-test.py` 的 `Guard` 与 `wren-ch-verify.py` 的 `CodexGuard`）记录每次 spawn 的进程组 id，`evidence()` 用 `ps -axo pgid=` 断言这些组内没有任何进程（含僵尸），并保留零残留子进程/零新增僵尸检查。
 CH/ctx 的独立对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具）与
 `--live`（只读扫描本机真实会话）。用例清单见 `.test_task/wren-test.md`，入口汇总见
 `docs/testing.md` 与仓库根的 `AGENTS.md`。
