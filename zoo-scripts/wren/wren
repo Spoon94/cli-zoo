@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren - 把两行 statusline 装到各宿主（Claude Code / pi / Qoder CLI / opencode / Antigravity CLI）。
+# wren - 把两行 statusline 装到各宿主（Claude Code / pi / Qoder CLI / opencode / Antigravity CLI / Codex CLI）。
 #
 # 布局:
 #   行1: ~/cwd | branch ↑a↓b +增 ~删 ✱改 | ws:tab:pane | 宿主徽标 · 时长
@@ -13,8 +13,8 @@
 #   wren-oc.tsx + wren-oc.ts -> <tui.json 同目录>/plugins/   并在 $OPENCODE_TUI_CONFIG 的 plugin 数组里加一条
 #
 # 用法:
-#   wren install [cc|pi|qc|oc|agy|all]
-#   wren uninstall [cc|pi|qc|oc|agy|all]
+#   wren install [cc|pi|qc|oc|agy|codex|all]
+#   wren uninstall [cc|pi|qc|oc|agy|codex|all]
 #   wren -h
 
 set -u

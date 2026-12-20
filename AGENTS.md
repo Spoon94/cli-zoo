@@ -73,7 +73,7 @@ orphan zombies, and re-runs the git-tree cleanup check on timeout and TERM/HUP/I
 that cc/qc checkpoint under a 1s host cancel, Codex rotates more than 64 thread/cwd entries without exceeding its LRU/RSS budget, and that a 50 MiB single line is skipped whole.
 
 - Case catalog: `.test_task/wren-test.md`.
-- **When adding a case**: take the next number (`T208` onwards), append a row to the catalog, and sync
+- **When adding a case**: take the next number (`T214` onwards), append a row to the catalog, and sync
   the total everywhere it appears: the header of `.test_scripts/wren-test.sh`, `docs/testing.md`,
   `INSTALL.md` and `INSTALL.zh-CN.md`, `docs/wren-card.svg` and `docs/wren-card.zh-CN.svg`, and
   `zoo-scripts/wren/README.md`.
@@ -82,9 +82,11 @@ that cc/qc checkpoint under a 1s host cancel, Codex rotates more than 64 thread/
 ## Performance and resource constraints
 
 - wren must never take down a host frame: two-line output, `rc=0`, empty stderr. For the three
-  statusline commands (cc, qc, agy) and the long-lived Codex MCP provider this includes a host signal
-  interrupting the process (SIGTERM/SIGHUP/SIGINT): the handler reaps the git tree and emits the
-  two-line fallback before exiting with `rc=0`. pi and oc are in-process plugins and have no signal handler.
+  statusline commands (cc, qc, agy), a host signal interrupting the process (SIGTERM/SIGHUP/SIGINT)
+  reaps the git tree, emits the two-line fallback, then exits `rc=0`. The long-lived Codex MCP
+  provider, so as not to corrupt the MCP stdio JSON-RPC stream, only reaps the git tree and silently
+  `os._exit(0)` (see `_on_signal` in `wren-codex.py`). pi and oc are in-process plugins and have no
+  signal handler.
 - agy's statusline runner SIGKILLs after ~5.0s from **process creation**; wren's own hard wall clock
   is 3.0s from process creation (pyenv shim time included), enforced with `setitimer` + `killpg`.
 - Transcripts are read incrementally, line by line from the cached byte offset, so memory does not

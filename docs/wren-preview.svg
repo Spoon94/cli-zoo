@@ -4,7 +4,7 @@
        bg #282a36 | comment #6272a4 | purple #bd93f9 | green #50fa7b
        red #ff5555 | yellow #f1fa8c | fg #f8f8f2 | cyan #8be9fd | pink #ff79c6
        Every sample is real output rendered by wren-cc.py / wren-pi.ts / wren-agy.py, not hand-written. -->
-  <rect width="920" height="718" fill="#282a36"/>
+  <rect width="920" height="784" fill="#282a36"/>
   <circle cx="18" cy="16" r="5" fill="#ff5555" opacity="0.85"/>
   <circle cx="34" cy="16" r="5" fill="#f1fa8c" opacity="0.85"/>
   <circle cx="50" cy="16" r="5" fill="#50fa7b" opacity="0.85"/>

@@ -6,9 +6,9 @@
 # 超时: WREN_TEST_CMD_TIMEOUT=30 单命令 / WREN_TEST_TOTAL_TIMEOUT=1200 整套（watchdog）
 #
 # 全程在 mktemp -d 里作业：PREFIX / PI_EXT_DIR / CLAUDE_SETTINGS / QODER_CONFIG_DIR /
-# QODER_SETTINGS / AGY_CONFIG_DIR / AGY_SETTINGS / OPENCODE_CONFIG_DIR / OPENCODE_TUI_CONFIG
-# 九个变量把安装目标全部改道，不会碰到真实的 /usr/local/bin、~/.pi、~/.claude、~/.qoder、
-# ~/.gemini/antigravity-cli、~/.config/opencode。
+# QODER_SETTINGS / AGY_CONFIG_DIR / AGY_SETTINGS / OPENCODE_CONFIG_DIR / OPENCODE_TUI_CONFIG /
+# CODEX_HOME 十个变量把安装目标全部改道，不会碰到真实的 /usr/local/bin、~/.pi、~/.claude、~/.qoder、
+# ~/.gemini/antigravity-cli、~/.config/opencode、~/.codex。
 
 set -u
 
