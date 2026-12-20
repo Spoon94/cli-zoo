@@ -73,6 +73,7 @@ The narrow tier covers 4 hosts. qc needs `WREN_QC_NARROW=1` because the host giv
 
 The codex side uses Codex CLI's experimental `tui_extensions_statusline` feature together with a long-lived MCP statusline provider (`wren-codex.py`).
 The installer forwards `HERDR_SOCKET_PATH` and `HERDR_BIN_PATH` to the provider through `[mcp_servers.wren-statusline] env_vars`; when herdr is running, the provider resolves its `workspace:tab:pane` coordinates and pane width from herdr.
+For exact pane identity without wrapping `codex`, install the Herdr Codex integration (`herdr integration install codex`, check with `herdr integration status`): its SessionStart hook reports `agent_session.value = thread_id`, which the provider matches first (Tier 1). Without the plugin (or with old Herdr / no session value) it falls back to the cwd/title heuristic, and a candidate bound to a different thread id is rejected.
 After `wren install codex`, restart the Codex TUI, enable Custom status line in `/experimental`, and select the `wren-statusline` provider in `/statusline`.
 
 ```bash

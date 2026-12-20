@@ -25,7 +25,7 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
 
 - **Six hosts**: Claude Code (`cc`), pi (`pi`), Qoder CLI (`qc`), opencode (`oc`), Antigravity CLI (`agy`), Codex CLI (`codex`).
   cc/qc/agy are statusline commands (stdin JSON → stdout text); pi is an in-process TS extension;
-  oc is an in-process TUI plugin; codex is a long-lived stdio MCP statusline provider using experimental `tui_extensions_statusline`, and resolves its pane coordinates and width through herdr when available.
+  oc is an in-process TUI plugin; codex is a long-lived stdio MCP statusline provider using experimental `tui_extensions_statusline`, and resolves its pane coordinates and width through herdr when available (Tier 1 exact `agent_session.value == thread_id` from the Herdr Codex integration, Tier 2 cwd/title heuristic).
 - **Output contract**: exactly two lines, `rc=0`, empty stderr, on every path (including broken pipes
   and malformed payloads). Any fallback must still print two lines.
 - **CH (cache hit rate)**: the most recent *valid* request, not the session cumulative.

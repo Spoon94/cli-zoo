@@ -1155,9 +1155,10 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
     (absolute regular executable) or herdr on PATH. Never spawns when the
     socket is missing; passes only HERDR_SOCKET_PATH, PATH and HOME to the
     child. Candidates are codex agents whose cwd/foreground_cwd realpath
-    equals wren's os.getcwd() realpath; one candidate wins, multiple require
-    every candidate to have a named "Name | Project" title and thread_name
-    (trimmed, len>=3) to equal exactly one title's prefix. Returns
+    equals wren's os.getcwd() realpath. Tier 1 matches the unique agent_session
+    value equal to thread_id (Herdr Codex integration); Tier 2 is the existing
+    cwd/title heuristic, rejecting candidates bound to another thread id.
+    Returns
     {"coords": "workspace_id:tab_id:pane_id" or "", "width": int or None}."""
     global _HERDR_CACHE
     if _HERDR_CACHE is None:
@@ -1213,39 +1214,76 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
     agents = res.get("agents") if isinstance(res, dict) else None
     if not isinstance(agents, list):
         return _fail()
-    candidates = []
-    for ent in agents:
-        if not isinstance(ent, dict) or ent.get("agent") != "codex":
-            continue
-        matched = False
+    tid = thread_id if isinstance(thread_id, str) else ""
+    snap_real = ""
+    if isinstance(snap_cwd, str) and snap_cwd.strip():
+        try:
+            snap_real = os.path.realpath(snap_cwd)
+        except Exception:
+            snap_real = ""
+
+    def _cwd_match(ent):
         for k in ("cwd", "foreground_cwd"):
             v = ent.get(k)
             if isinstance(v, str) and v:
                 try:
-                    if os.path.realpath(v) == wren_cwd:
-                        matched = True
-                        break
+                    rp = os.path.realpath(v)
+                    if rp == wren_cwd and (not snap_real or rp == snap_real):
+                        return True
                 except Exception:
                     pass
-        if matched:
+        return False
+
+    def _session_val(ent):
+        sess = ent.get("agent_session")
+        if isinstance(sess, dict):
+            v = sess.get("value")
+            return v if isinstance(v, str) else ""
+        if isinstance(sess, str):
+            return sess
+        return ""
+
+    chosen = None
+    # Tier 1: exact Herdr Codex integration session identity. The thread id
+    # must be globally unique in the agent list and its pane cwd must match.
+    if tid:
+        same = [ent for ent in agents
+                if isinstance(ent, dict) and _session_val(ent) == tid]
+        if len(same) > 1:
+            return _fail()
+        if (len(same) == 1 and same[0].get("agent") == "codex"
+                and _cwd_match(same[0])):
+            chosen = same[0]
+    if chosen is None:
+        # Tier 2: existing cwd/title heuristic. Reject candidates bound to a
+        # different non-empty agent_session (shared-daemon stale env).
+        candidates = []
+        for ent in agents:
+            if not isinstance(ent, dict) or ent.get("agent") != "codex":
+                continue
+            if not _cwd_match(ent):
+                continue
+            sv = _session_val(ent)
+            if sv and sv != tid:
+                continue
             candidates.append(ent)
-    if not candidates:
-        return _fail()
-    if len(candidates) == 1:
-        chosen = candidates[0]
-    else:
-        prefixes = []
-        for ent in candidates:
-            title = ent.get("terminal_title_stripped")
-            if not isinstance(title, str) or " | " not in title:
+        if not candidates:
+            return _fail()
+        if len(candidates) == 1:
+            chosen = candidates[0]
+        else:
+            prefixes = []
+            for ent in candidates:
+                title = ent.get("terminal_title_stripped")
+                if not isinstance(title, str) or " | " not in title:
+                    return _fail()
+                prefixes.append(title.split(" | ", 1)[0].strip())
+            if len(tname) < 3:
                 return _fail()
-            prefixes.append(title.split(" | ", 1)[0].strip())
-        if len(tname) < 3:
-            return _fail()
-        hits = [i for i, p in enumerate(prefixes) if p == tname]
-        if len(hits) != 1:
-            return _fail()
-        chosen = candidates[hits[0]]
+            hits = [i for i, p in enumerate(prefixes) if p == tname]
+            if len(hits) != 1:
+                return _fail()
+            chosen = candidates[hits[0]]
     def _part(v):
         if not isinstance(v, str):
             return ""

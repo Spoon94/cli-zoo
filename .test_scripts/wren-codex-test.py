@@ -3202,12 +3202,15 @@ def test_render(spawn, base_env, home, tmp, script):
             th["usage"] = usage
         return {"thread": th}
 
-    def _c11_ent(ws, tab, pane, title=None, cwd=None, agent="codex"):
+    def _c11_ent(ws, tab, pane, title=None, cwd=None, agent="codex",
+                 session=None):
         d = {"agent": agent, "cwd": cwd or wren_cwd,
              "foreground_cwd": cwd or wren_cwd,
              "workspace_id": ws, "tab_id": tab, "pane_id": pane}
         if title is not None:
             d["terminal_title_stripped"] = title
+        if session is not None:
+            d["agent_session"] = session
         return d
 
     def _c11_list(entries):
@@ -3305,7 +3308,7 @@ def test_render(spawn, base_env, home, tmp, script):
     def _c11_s_unique():
         fake, sock, counter, bindir = _c11_herdr(
             "unique", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
-                       "pane_layout": _c11_layout("p5", 120)})
+                       "pane_layout": _c11_layout("p5", 140)})
         cl = spawn(_c11_env(bindir, sock, fake))
         t0 = time.time()
         _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-unique"), 1)
@@ -3318,7 +3321,7 @@ def test_render(spawn, base_env, home, tmp, script):
         fake, sock, counter, bindir = _c11_herdr(
             "realids", {"agent_list": _c11_list([
                 _c11_ent("wC", "wC:t1", "wC:p1M")]),
-                "pane_layout": _c11_layout("wC:p1M", 120)})
+                "pane_layout": _c11_layout("wC:p1M", 140)})
         cl = spawn(_c11_env(bindir, sock, fake))
         _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-realids"), 1)
         assert "wC:t1:p1M" in lines[0], lines[0]
@@ -3333,7 +3336,7 @@ def test_render(spawn, base_env, home, tmp, script):
             "multi", {"agent_list": _c11_list([
                 _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
                 _c11_ent("w2", "t2", "p2", title="Beta | Proj")]),
-                "pane_layout": _c11_layout("p1", 100)})
+                "pane_layout": _c11_layout("p1", 140)})
         cl = spawn(_c11_env(bindir, sock, fake))
         _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-multi1",
                                               name="Alpha"), 1)
@@ -3348,7 +3351,7 @@ def test_render(spawn, base_env, home, tmp, script):
             "unnamed", {"agent_list": _c11_list([
                 _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
                 _c11_ent("w2", "t2", "p2", title="codex")]),
-                "pane_layout": _c11_layout("p1", 100)})
+                "pane_layout": _c11_layout("p1", 140)})
         cl = spawn(_c11_env(bindir, sock, fake))
         _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-unnamed",
                                               name="Alpha"), 1)
@@ -3359,7 +3362,7 @@ def test_render(spawn, base_env, home, tmp, script):
         fake, sock, counter, bindir = _c11_herdr(
             "zero", {"agent_list": _c11_list([
                 _c11_ent("w1", "t1", "p1", agent="claude")]),
-                "pane_layout": _c11_layout("p1", 100)})
+                "pane_layout": _c11_layout("p1", 140)})
         cl = spawn(_c11_env(bindir, sock, fake))
         _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-zero"), 1)
         assert "w1:t1:p1" not in lines[0], lines[0]
@@ -3368,7 +3371,7 @@ def test_render(spawn, base_env, home, tmp, script):
     def _c11_s_snapcwd():
         fake, sock, counter, bindir = _c11_herdr(
             "snapcwd", {"agent_list": _c11_list([_c11_ent("w1", "t1", "p1")]),
-                        "pane_layout": _c11_layout("p1", 100)})
+                        "pane_layout": _c11_layout("p1", 140)})
         other = os.path.join(tmp, "c11-other")
         os.makedirs(other, exist_ok=True)
         cl = spawn(_c11_env(bindir, sock, fake))
@@ -3379,7 +3382,7 @@ def test_render(spawn, base_env, home, tmp, script):
     def _c11_s_timeout():
         fake, sock, counter, bindir = _c11_herdr(
             "timeout", {"agent_list": _c11_list([_c11_ent("w1", "t1", "p1")]),
-                        "pane_layout": _c11_layout("p1", 100),
+                        "pane_layout": _c11_layout("p1", 140),
                         "sleep_agent": 2.0})
         cl = spawn(_c11_env(bindir, sock, fake))
         snap = _c11_mk(wren_cwd, tid="c11-timeout")
@@ -3454,7 +3457,7 @@ def test_render(spawn, base_env, home, tmp, script):
     def _c11_s_nosocket():
         fake, sock, counter, bindir = _c11_herdr(
             "nosock", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
-                       "pane_layout": _c11_layout("p5", 100)})
+                       "pane_layout": _c11_layout("p5", 140)})
         cl = spawn(_c11_env(bindir, sock, fake, with_sock=False))
         _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-nosock"), 1)
         assert "wX:t1:p5" not in lines[0], lines[0]
@@ -3469,12 +3472,87 @@ def test_render(spawn, base_env, home, tmp, script):
     def _c11_s_binfallback():
         fake, sock, counter, bindir = _c11_herdr(
             "binfb", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
-                      "pane_layout": _c11_layout("p5", 100)})
+                      "pane_layout": _c11_layout("p5", 140)})
         cl = spawn(_c11_env(bindir, sock, "relative/herdr"))
         _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-binfb"), 1)
         assert "wX:t1:p5" in lines[0], lines[0]
         assert _c11_calls(counter) == 2, _c11_calls(counter)
 
+    def _c11_s_exact():
+        fake, sock, counter, bindir = _c11_herdr(
+            "exact", {
+                "agent_list": _c11_list([
+                    _c11_ent("w1", "t1", "p1", title="Alpha | Proj",
+                             session={"value": "other-thread"}),
+                    _c11_ent("w2", "w2:t2", "w2:p2", title="Beta | Proj",
+                             session={"value": "tid-exact"}),
+                ]),
+                "pane_layout": _c11_layout("w2:p2", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="tid-exact",
+                                              name="Alpha"), 1)
+        assert "w2:t2:p2" in lines[0] and "w1:t1:p1" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+        with open(counter) as fh:
+            calls = fh.read()
+        assert "agent list" in calls and "pane layout --pane w2:p2" in calls, \
+            calls
+
+    def _c11_s_stale():
+        fake, sock, counter, bindir = _c11_herdr(
+            "stale", {
+                "agent_list": _c11_list([
+                    _c11_ent("w1", "t1", "p1", title="Alpha | Proj",
+                             session={"value": "stale-other"}),
+                ]),
+                "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="tid-current",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_null_session():
+        fake, sock, counter, bindir = _c11_herdr(
+            "nullsess", {
+                "agent_list": _c11_list([
+                    _c11_ent("w1", "t1", "p1", title="Alpha | Proj",
+                             session=None),
+                ]),
+                "pane_layout": _c11_layout("p1", 140)})
+        ent = _c11_list([_c11_ent("w1", "t1", "p1")])["result"]["agents"][0]
+        ent["agent_session"] = None
+        cfg = os.path.join(tmp, "c11-nullsess", "sock.json")
+        data = json.load(open(cfg, encoding="utf-8"))
+        data["agent_list"] = {"id": "cli:agent:list", "result": {
+            "type": "agent_list", "agents": [ent]}}
+        json.dump(data, open(cfg, "w", encoding="utf-8"))
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="tid-null"), 1)
+        assert "w1:t1:p1" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_dupe_session():
+        fake, sock, counter, bindir = _c11_herdr(
+            "dupesess", {
+                "agent_list": _c11_list([
+                    _c11_ent("w1", "t1", "p1", title="Alpha | Proj",
+                             session={"value": "tid-dup"}),
+                    _c11_ent("w2", "t2", "p2", title="Beta | Proj",
+                             session={"value": "tid-dup"}),
+                ]),
+                "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="tid-dup",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" not in lines[0] and "w2:t2:p2" not in lines[0], \
+            lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    _c11_case("exact", _c11_s_exact)
+    _c11_case("stale", _c11_s_stale)
+    _c11_case("nullsess", _c11_s_null_session)
+    _c11_case("dupesess", _c11_s_dupe_session)
     _c11_case("unique", _c11_s_unique)
     _c11_case("realids", _c11_s_realids)
     _c11_case("multi", _c11_s_multi)
