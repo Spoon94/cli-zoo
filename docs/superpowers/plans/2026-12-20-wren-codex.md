@@ -8,7 +8,7 @@
 - 约束：
   - 两行输出契约不变；payload 保持 Python 3.8 语法；安装器保持 macOS 系统 bash 3.2 可用；CH 与 ctx% 沿用已裁定的口径（CH 取最近一次有效请求；ctx% 取最近一次有效请求的 prompt ÷ 窗口，无窗口不猜 200K，钳 [0,100]）。
   - 性能与资源：常驻进程不得导致 CPU 猛增、不得特别吃内存（RSS 有界）、不得留僵尸进程或孤儿进程；**测试过程中禁止留孤儿进程，也禁止内存泄露**——每个用例与基准跑完都要检查没有残留进程、内存不随轮询增长。
-  - 测试不得触碰用户真实的 `~/.codex` 配置：一切安装/卸载/读取测试都重定向到临时 `CODEX_HOME`。
+  - 测试不得触碰用户真实的 `~/.codex` 配置：一切安装/卸载/读取测试都重定向到临时 `CODEX_HOME`；`wren-test.sh` 的沙箱在把 codex 加进 `all` 之前必须先补上 `CODEX_HOME` 的改道；`wren-codex.py` 的全部状态路径锚定 `CODEX_HOME`，禁止硬编码 `~/.codex`。
   - README 文字改动要同步 `docs/` 下四张 SVG；文档中英互译保持一致。
   - 无人模式（人已下令）：口径与取舍由协调者代裁，架构师复核，人可在合并前推翻。
   - 新分支 `feat/wren-codex-host`，worktree `/Users/spoon/Code/.worktrees/wren-codex`；PR 用 `gh pr create --base main`，**不合并 PR，不 push 到 main**；`gh` 失败如实报告，不绕过。
@@ -144,53 +144,55 @@
 | C1 | MCP stdio 协议骨架与两行 UI tree | wren-codex.py、.test_scripts/wren-codex-test.py | AC1 AC3 | 待派 | feat/wren-codex-host | 0 |
 | C2 | 快照渲染、字段净化与运行时资源约束 | wren-codex.py、wren-codex-test.py | AC3 AC5 | 待派 | feat/wren-codex-host | 0 |
 | C3 | rollout/SQLite 历史层与对拍器第六宿主接入 | wren-codex.py、wren-ch-verify.py、wren-codex-test.py | AC2 AC6 | 待派 | feat/wren-codex-host | 0 |
-| C4 | 安装器 codex 目标（安装与卸载） | zoo-scripts/wren/wren、wren-test.sh、wren-codex-test.py | AC4 AC6 | 待派 | feat/wren-codex-host | 0 |
-| C5 | 全量机检与资源基准（含无孤儿、无泄露） | wren-codex-test.py（或 wren-codex-bench.py）、wren-test.sh、用例书与计数 | AC5 AC6 | 待派 | feat/wren-codex-host | 0 |
+| C4 | 安装器 codex 目标（先补沙箱，再安装与卸载）；登记 T208 | wren-test.sh、zoo-scripts/wren/wren、wren-codex-test.py | AC4 AC6 | 待派 | feat/wren-codex-host | 0 |
+| C5 | 全量机检与资源基准（无孤儿、无泄露）；登记 T209 起 | wren-codex-test.py、wren-test.sh、用例书与计数 | AC5 AC6 | 待派 | feat/wren-codex-host | 0 |
 | C6 | 文档与四张 SVG 从 5 宿主更新到 6 宿主 | README/INSTALL/wren README/AGENTS.md/docs/testing.md、docs/*.svg | AC6 | 待派 | feat/wren-codex-host | 0 |
 
 依赖：严格串行 C1 → C2 → C3 → C4 → C5 → C6。所有卡改同一个 wren-codex.py 与 wren-codex-test.py，并行会互相踩。
 所有卡的工作目录与分支：`/Users/spoon/Code/.worktrees/wren-codex`，`feat/wren-codex-host`。
-新增套件用例从 T208 起编号（T207 已被占用）；交付单的「回执」要写出 AC 命令里可 grep 的标记名。
-测试约束：测试与基准不得留下任何子进程（含 git 与孙进程），不得有内存泄露；每个用例/基准自己负责清理并在交付单里给出无残留的证据。
+用例编号：C4 登记 `T208`；C5 从 `T209` 起登记。交付单的「回执」要写出 AC 命令里可 grep 的标记名。
+测试约束（人追加的硬约束）：测试与基准不得留下任何子进程（含 git 与孙进程），不得有内存泄露。凡驱动长驻 `wren-codex.py` 的测试与对拍器，一律 `start_new_session=True`，`try/finally` 里关 stdin、带超时等待、超时则 `killpg`；每个模式收尾用 `ps` 断言零残留子进程、零新增僵尸。交付单要给出无残留的证据。
+沙箱约束：`wren-test.sh` 的沙箱必须把 `CODEX_HOME` 一并改道，任何用例不得触碰真实的 `~/.codex`。`wren-codex.py` 的全部状态路径锚定 `CODEX_HOME`（`os.environ.get("CODEX_HOME") or ~/.codex`），禁止硬编码。
 交付门：每张卡在隔离 worktree 重跑验收命令，并做至少一次突变验证。
 
 ### C1 MCP 协议骨架与两行 UI tree
 - 目标：wren-codex.py 作为 stdio MCP server 能完成握手，并对 `resources/read` 返回两行 UI tree。
-- 要做的：新增 `zoo-scripts/wren/wren-codex.py`（Python 3.8，只用标准库；stdout 只写 JSON-RPC，日志与错误不得污染 stdout）。按方案「结论」「C0 只读证据补盲」「运行时与资源设计」与官方 `statusline.d.ts`（rust-v0.177.4 的 `codex-rs/skills/src/assets/samples/create-statusline/references/statusline.d.ts`）实现 JSON-RPC 2.0 over stdio：`initialize`、`tools/list`（恰一个合法 statusline entrypoint）、`resources/list`、`resources/read`。read 返回 `col(gap=0)` 下两条 `row`，每条 `wrap=nowrap`、文本 `maxLines=1`。缺 `_meta` 或缺数据返回两行最小树。只有非法 JSON-RPC 方法/参数返回 JSON-RPC error，数据故障一律吞错降级。stdin EOF 干净退出 rc=0。UI 上限：JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16、无 ANSI/control 字符；颜色只用 d.ts 允许的 token。
-- 测试：新增 `.test_scripts/wren-codex-test.py`，提供 `--protocol` 与 `--ui` 两种模式（按方案 AC1、AC3），并支持驱动 wren-codex.py 的 stdio。fixture 全部合成、脱敏。
-- 完成条件：`python3 .test_scripts/wren-codex-test.py --protocol` 与 `--ui` 退出码 0。对拍器两个模式与现有套件不受影响。
+- 要做的：新增 `zoo-scripts/wren/wren-codex.py`（Python 3.8，只用标准库；stdout 只写 JSON-RPC 且每次响应后 flush，日志与错误不得污染 stdout 与 stderr）。按方案「结论」「C0 只读证据补盲」「运行时与资源设计」与官方 `statusline.d.ts`（rust-v0.177.4 的 `codex-rs/skills/src/assets/samples/create-statusline/references/statusline.d.ts`）实现 JSON-RPC 2.0 over stdio：`initialize`、`tools/list`（恰一个合法 statusline entrypoint）、`resources/list`、`resources/read`。read 返回 `col(gap=0)` 下两条 `row`，每条 `wrap=nowrap`、文本 `maxLines=1`。缺 `_meta` 或缺数据返回两行最小树。只有非法 JSON-RPC 方法/参数返回 JSON-RPC error，数据故障一律吞错降级。stdin EOF 干净退出 rc=0。UI 上限：JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16、无 ANSI/control 字符；颜色只用 d.ts 允许的 token。
+- 测试：新增 `.test_scripts/wren-codex-test.py`，提供 `--protocol` 与 `--ui` 两种模式（按方案 AC1、AC3），驱动 wren-codex.py 的 stdio。fixture 全部合成、脱敏。
+- 完成条件：`python3 .test_scripts/wren-codex-test.py --protocol` 与 `--ui` 退出码 0；两个模式收尾的 `ps` 检查为零残留（把证据贴进交付单）。对拍器两个模式与现有套件不受影响。
 - 超时：1800 秒。
 
 ### C2 快照渲染、字段净化与运行时资源约束
 - 目标：把快照里能拿到的指标渲染成两行，并守住长驻进程的资源边界。
-- 要做的：解析快照 `thread`：cwd、模型（display_name/id/provider，回退）、思考等级（reasoning_level，回退）、herdr（HERDR_WORKSPACE_ID/TAB_ID/PANE_ID 缺任一隐藏）、宿主徽标 `codex`、快照里的累计 token、ctx、cost。git：在 cwd 跑 `git status --porcelain=v2 --branch`；按 cwd 缓存 7 秒；独立子超时 ≤0.8 秒；`Popen(start_new_session=True)`，子进程 exec 前设 alarm，超时/异常/信号都 `killpg` 回收；主线程同步执行，不用多线程 preexec。单次 read 总预算 ≤1.5 秒（rollout 扫描 0.25 秒、SQLite `mode=ro` + `busy_timeout=100` 毫秒、git ≤0.8 秒都算在内）。内存状态 LRU 上限 64。文本按显示宽度自截断；行内字段按优先级拼接。
-- 完成条件：`python3 .test_scripts/wren-codex-test.py --render`（快照渲染与资源组）退出码 0；信号与 git 超时后无孤儿进程（ps 检查）；连续多次 read 不重复启动 git（TTL 生效）。
+- 要做的：解析快照 `thread`：cwd、模型（display_name/id/provider，回退）、思考等级（reasoning_level，回退）、herdr（与五宿主同口径：`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID` 有任意一个就显示，用 `any(...)`）、宿主徽标 `codex`、快照里的累计 token、ctx、cost。git：在 cwd 跑 `git status --porcelain=v2 --branch`；按 cwd 缓存 7 秒；独立子超时 ≤0.8 秒；`Popen(start_new_session=True)`，子进程 exec 前设 alarm，超时/异常/信号都 `killpg` 回收；主线程同步执行，不用多线程 preexec。单次 read 总预算 ≤1.5 秒（rollout 扫描 0.25 秒、SQLite `mode=ro` + `busy_timeout=100` 毫秒、git ≤0.8 秒都算在内）。内存状态 LRU 上限 64。文本按显示宽度自截断；行内字段按优先级拼接。单行跳过上限 `MAX_SKIP` 为 64 MiB（措辞与 agy、cc、qc 一致）。
+- 完成条件：`python3 .test_scripts/wren-codex-test.py --render` 退出码 0；信号与 git 超时后无孤儿进程（`ps` 检查）；连续多次 read 不重复启动 git（TTL 生效）。
 - 超时：1800 秒。
 
 ### C3 rollout/SQLite 历史层与对拍器第六宿主接入
 - 目标：从 rollout 与 SQLite 得出 CH、ctx%、CPn、TTFT、时长；对拍器支持 codex。
-- 要做的：按快照 thread id 经 `state_5.sqlite.threads.rollout_path` 定位 rollout（缺失时在 `~/.codex/sessions` 下按日期目录或 session_index 查找）。256 KiB 分块增量读，单行 >8 MiB 跳过、跳过累计 >64 MiB 停止且不越过该行；按 byte offset 续读；文件截断、换 thread、换 rollout 路径时重置状态。解析 `token_count`（含新记录 `token_usage_record.usage` 兼容）、`task_complete`、`compacted`、`session_meta`。按方案「指标映射与口径」表实现：↑in=`input-cached-write`、↓out、R；CH=最新有效 `last_token_usage` 的 cached/input（有效请求：数字非负、input>0、input>=cr+cw；D2 门控 `(session_cr+session_cw+last_cr+last_cw)>0` 否则隐藏，门控通过且 last_cr=0 显示 CH0.00%；钳 [0,100]；两位小数半偶）；CPn=顶层 `compacted` 计数；ctx 顺序=末次有效 `last_token_usage.input_tokens ÷ 窗口` → 整数 postTokens → 快照 used_tokens/窗口 → used_percentage 兜底，窗口缺失隐藏不猜 200K，钳 [0,100]；TTFT=最新完成 turn，切 thread 清空；时长=会话年龄（created_at_ms 或首条时间戳，age>=0）。SQLite 用 `mode=ro` 与 `busy_timeout`。
-- 对拍器 `.test_scripts/wren-ch-verify.py`：新增 codex 宿主（参考实现、fixtures、`--host codex` 选项；`--live --host codex` 只读扫描本机 `~/.codex/sessions`，无会话时 SKIP）。原有五宿主行为不变。
+- 要做的：全部路径锚定 `CODEX_HOME`（`os.environ.get("CODEX_HOME") or ~/.codex`），禁止硬编码。按快照 thread id 经 `$CODEX_HOME/state_*.sqlite` 的 `threads.rollout_path` 定位 rollout（文件名带 schema 版本，做字段探测与安全降级）；缺失时只在 `$CODEX_HOME/sessions/` 下做有界扫描，不用 `session_index.jsonl`（它没有 rollout_path）。256 KiB 分块增量读，单行 >8 MiB 跳过、单行跳过上限 64 MiB；按 byte offset 续读；文件截断、换 thread、换 rollout 路径时重置状态。解析 `token_count`（兼容新记录 `token_usage_record.usage`）、`task_complete`、`compacted`、`session_meta`。按方案「指标映射与口径」表实现：↑in=`input-cached-write`、↓out、R；CH=最新有效 `last_token_usage` 的 cached/input（有效请求：数字非负、input>0、input>=cr+cw；D2 门控 `(session_cr+session_cw+last_cr+last_cw)>0` 否则隐藏，门控通过且 last_cr=0 显示 CH0.00%；钳 [0,100]；两位小数半偶）；CPn=顶层 `compacted` 计数；ctx 顺序=末次有效 `last_token_usage.input_tokens ÷ 窗口` → 整数 postTokens → 快照 used_tokens/窗口 → used_percentage 兜底，窗口缺失隐藏不猜 200K，钳 [0,100]；TTFT=最新完成 turn，切 thread 清空；时长=会话年龄（created_at_ms 或首条时间戳，age>=0）。SQLite 用 `mode=ro` 与 `busy_timeout`。
+- 对拍器 `.test_scripts/wren-ch-verify.py`：新增 codex 宿主（参考实现、fixtures、`--host codex` 选项；`--live --host codex` 只读扫描 `$CODEX_HOME/sessions/`，无会话时 SKIP）。驱动 wren-codex.py 时遵守测试约束里的进程护栏。原有五宿主行为不变。
 - 完成条件：`python3 .test_scripts/wren-codex-test.py --metrics` 退出码 0；`python3 .test_scripts/wren-ch-verify.py --fixtures --host codex` 与 `--live --host codex` 退出码 0；原有 `--fixtures` 与 `--live` 仍退出码 0。
 - 超时：1800 秒。
 
-### C4 安装器 codex 目标
-- 目标：`wren install codex` 与 `wren uninstall codex` 可用、安全、幂等。
-- 要做的：读方案「安装与卸载」一节。`zoo-scripts/wren/wren` 增加 codex target 并加入 `all`；内嵌 Python 3.8 文本级 TOML 编辑器（先 check 零副作用、解引用 symlink、保留注释和行尾与未知键、向已有 [features]/[tui]/[mcp_servers] 表内合并不重复建表头、循环上界 40、临时文件 + `os.replace`）；`$CODEX_HOME` 默认 `~/.codex`；payload 复制到 `$CODEX_HOME/wren-codex.py` 并设可执行；首次备份 `config.toml.wren-bak`（不覆盖）；sidecar `.wren-codex-state.json`（schema、payload hash、写入的 command/args、provider 原态、feature 原态；首次写，重装不覆盖）；`WREN_PYTHON` 三种模式（off 写 command=payload 省略 args；auto 选真 python3 写 command+args `["-u", payload]`；绝对路径先做 ≥3.8 健全性检查；都不写 shell 片段）；写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline] command/args`、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`；卸载只删仍精确指向 wren 的键，feature 只在当前仍是安装值时还原原态，用户改过的保留，sidecar 缺失/损坏时保守不删，正常卸载后清 sidecar；usage 文本；bash 3.2 可用。
-- 测试：`.test_scripts/wren-codex-test.py --install` 与套件 T208 起的用例（临时 CODEX_HOME；已有表、重复键、CRLF、损坏 TOML、WREN_PYTHON 各模式、幂等、还原）。用例数若变化同步到所有出现处。
-- 完成条件：AC4 的命令与 `--install` 退出码 0；`/bin/bash -n zoo-scripts/wren/wren` 通过。
+### C4 安装器 codex 目标（先补沙箱）
+- 目标：`wren install codex` 与 `wren uninstall codex` 可用、安全、幂等；套件沙箱不漏 `CODEX_HOME`。
+- 第一步（必须先做、单独验证）：`.test_scripts/wren-test.sh` 的 `new_box()` 建 `$BOX/codex` 目录，`run_wren()` 与 `run_wrenx()` 加 `CODEX_HOME="$BOX/codex"`。在做这一步之前不得把 codex 加进 `all`，否则既有的 `install all` 用例会改写真实的 `~/.codex/config.toml`。验证方式：加完后跑一次既有套件，确认真实 `~/.codex/config.toml` 的 mtime 与内容未变。
+- 要做的：读方案「安装与卸载」一节。`zoo-scripts/wren/wren` 增加 codex target 并加入 `all`；内嵌 Python 3.8 文本级 TOML 编辑器（先 check 零副作用、解引用 symlink（深度上界 40）、保留注释和行尾与未知键、向已有 `[features]`/`[tui]`/`[mcp_servers]` 表内合并不重复建表头、扫描循环的上界由输入长度驱动、临时文件 + `os.replace`）；`$CODEX_HOME` 默认 `~/.codex`；payload 复制到 `$CODEX_HOME/wren-codex.py` 并设可执行；首次备份 `config.toml.wren-bak`（不覆盖）；sidecar `.wren-codex-state.json`（schema、payload hash、写入的 command/args、provider 原态、feature 原态；首次写，重装不覆盖）；`WREN_PYTHON` 复用安装器现有的 `pick_python`：`off` 与「没有 shim」写裸路径（command=payload，省略 args）；有 shim 或显式路径写 `command+args`（`-u` 加 payload）；都不写 shell 片段；写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline] command/args`、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`；卸载只删仍精确指向 wren 的键，feature 只在当前仍是安装值时还原原态，用户改过的保留，sidecar 缺失/损坏时保守不删，正常卸载后清 sidecar；usage 文本；bash 3.2 可用。
+- 测试：`.test_scripts/wren-codex-test.py --install`（临时 CODEX_HOME；已有表、重复键、CRLF、超过 40 行的配置、损坏 TOML、假 shim 下 `WREN_PYTHON=auto` 的 `command+args`、`off`、绝对路径、幂等、卸载还原）；套件登记 `T208`（codex 安装与卸载）。用例数变化同步到所有出现处。
+- 完成条件：AC4 的命令与 `--install` 退出码 0；`/bin/bash -n zoo-scripts/wren/wren` 通过；`WREN_TEST_RES_FILE=/tmp/wren-codex-res.md bash .test_scripts/wren-test.sh` 退出码 0 且 T208 通过；真实 `~/.codex/config.toml` 未被触碰。
 - 超时：1800 秒。
 
 ### C5 全量机检与资源基准
-- 目标：补齐 AC1 到 AC6 的机检，并证明无孤儿进程、无内存泄露。
-- 要做的：把 `.test_scripts/wren-codex-test.py` 的各模式补全（--protocol --ui --render --metrics --install --signals）；加资源基准（`.test_scripts/wren-codex-bench.py` 或并入测试的 `--bench`）：50 MiB 与 100 MiB 合成 rollout，驱动 wren-codex.py 轮询至 offset EOF；每次 read ≤1.5 秒；连续轮询 CPU 有界；RSS ≤40 MiB；连续多轮轮询内存不增长（泄露检查）；git 超时、SQLite lock、坏 JSON、截断文件、stdin EOF、TERM/HUP/INT 后 rc=0 且无孤儿进程（ps 检查 Z 态与带标记子进程）；测试自身结束不留任何子进程。套件 `.test_scripts/wren-test.sh` 增补 T208 起用例（wren-codex 相关），同步用例书、docs/testing.md、INSTALL、两张 card SVG、wren README 的计数。
-- 完成条件：各模式与 `python3 .test_scripts/wren-perf-bench.py`、`bash .test_scripts/wren-test.sh`、`wren-ch-verify.py --fixtures` 与 `--live` 全部退出码 0；Python 3.8 语法与 `/bin/bash -n` 通过。交付单给出基准实测数字与无残留进程证据。
+- 目标：补齐 AC1 到 AC6 的机检，并用数字证明无孤儿进程、无内存泄露。
+- 要做的：把 `.test_scripts/wren-codex-test.py` 的各模式补全（`--protocol --ui --render --metrics --install --signals --bench`）。`--signals`：git 超时、SQLite lock、坏 JSON、截断文件、stdin EOF、TERM/HUP/INT 之后 rc=0、返回合法两行、`ps` 零残留子进程、零新增僵尸。`--bench`：50 MiB 与 100 MiB 合成 rollout，驱动 wren-codex.py 轮询至 offset EOF；每次 read ≤1.5 秒；连续轮询 CPU 有界；泄露判据：预热后连续 100 次 `resources/read` 并轮换超过 64 个 thread 与 cwd 以触发 LRU 淘汰，全程 RSS ≤40 MiB，末段 RSS 相对预热后的增幅 ≤2 MiB。测试自身结束不留任何子进程。套件 `.test_scripts/wren-test.sh` 从 `T209` 起增补 codex 用例，同步用例书、`docs/testing.md`、`INSTALL.md`、`INSTALL.zh-CN.md`、两张 card SVG、`zoo-scripts/wren/README.md`、`AGENTS.md` 的计数。
+- 完成条件：`python3 .test_scripts/wren-codex-test.py --signals` 与 `--bench` 退出码 0；`bash .test_scripts/wren-test.sh`、`python3 .test_scripts/wren-ch-verify.py --fixtures`、`--live`、`python3 .test_scripts/wren-perf-bench.py` 全部退出码 0；Python 3.8 语法与 `/bin/bash -n` 通过。交付单给出基准实测数字（每次 read 耗时、RSS、增幅）与无残留进程证据。
 - 超时：1800 秒。
 
 ### C6 文档与四张 SVG
 - 目标：文档与四张 SVG 从五宿主更新为六宿主，与代码逐字一致。
-- 要做的：`README.md`、`README.zh-CN.md`（宿主数 5→6、codex 介绍与限制：实验特性、无需窄档、宽度由宿主布局）；`INSTALL.md`、`INSTALL.zh-CN.md`（codex 安装、`WREN_PYTHON`、测试总数）；`zoo-scripts/wren/README.md`（宿主差异表加 codex 列或小节：数据源、CH/ctx 口径、CP、TTFT、时长、cost、限制与降级；环境变量；测试入口）；`AGENTS.md`（五宿主→六宿主、目录、测试入口、性能约束）；`docs/testing.md`（新测试脚本与用例数）；四张 SVG（docs/wren-card.svg、wren-card.zh-CN.svg、wren-preview.svg、wren-preview.zh-CN.svg）从 5 宿主更新为 6 宿主，并用 `qlmanage -t -s 1600` 渲染检查无溢出、无重叠。
-- 完成条件（人工判断）：由 flint 在交付门判。旧说法（五宿主、5 hosts 等）grep 为空或已说明只指既有范围。
+- 要做的：`README.md`、`README.zh-CN.md`（宿主数 5→6、codex 介绍与限制：实验特性、无窄档、宽度由宿主布局）；`INSTALL.md`、`INSTALL.zh-CN.md`（codex 安装、`WREN_PYTHON`、测试总数）；`zoo-scripts/wren/README.md`（宿主差异表加 codex 列或小节：数据源、CH/ctx 口径、CP、TTFT、时长、cost、限制与降级；环境变量表加 `CODEX_HOME`；测试入口）；`AGENTS.md`（五宿主→六宿主、目录、测试入口、性能约束；沙箱变量清单加 `CODEX_HOME`）；`docs/testing.md`（沙箱改道变量由九个改为十个、新测试脚本与用例数）；四张 SVG（`docs/wren-card.svg`、`wren-card.zh-CN.svg`、`wren-preview.svg`、`wren-preview.zh-CN.svg`）从 5 宿主更新为 6 宿主，并用 `qlmanage -t -s 1600` 渲染检查无溢出、无重叠。
+- 完成条件（人工判断）：由 flint 在交付门判。旧说法（五宿主、5 hosts、九个变量）grep 为空。
 - 禁止：不改代码与测试（计数同步除外）。
 - 超时：1800 秒。
 
@@ -202,3 +204,5 @@
 | 2026-12-20 | 方案 v1 | 已审，需修订 | lumen 调研给出 v1（MCP statusline provider 路径）；north 审核：选型接受，但口径（ctx%、时长、CH）、长驻资源与生命周期、TOML 写入方式、宽度与协议上限存在硬缺口，需修订并先做 C0 只读取证 |
 | 2026-12-20 | 派活 | 进行中 | 把 north 审核意见交给 lumen 修订出 v2 |
 | 2026-12-20 | 方案 v2 | 已交，送 G1 | lumen 按 north 意见修订出 v2：C0 取证完成（宽度由宿主 footer 布局、UI 上限 JSON 64 KiB / 叶文本 16 KiB / 节点 256 / 深度 16、token_count 实测 gross input 含 cached、compacted 计 CPn、used_tokens 不扣 12K baseline）；ctx 顺序、时长改为会话年龄、CH 的 D2 门控、TOML 文本编辑器、长驻资源预算都已写入。协调者拆任务清单 C1 到 C6，送 north 过 G1 |
+| 2026-12-20 | G1 | 退回 | north：v2 的 C0 取证、口径、长驻资源模型与模式划分成立，但有 5 处开工前必修的缺口。①高危：wren-test.sh 的 new_box、run_wren、run_wrenx 没有改道 CODEX_HOME，codex 一旦进 all，既有的 install all 用例会改写真实的 ~/.codex/config.toml（协调者核实属实，docs/testing.md 还写着九个变量）；②高危：TOML 编辑器的 40 次扫描上界会截断超过 40 行的配置，须改为输入长度驱动，40 只用于 symlink 深度；③wren-codex.py 全部路径锚定 CODEX_HOME，回退只在 $CODEX_HOME/sessions/ 下有界查找，不用 session_index；④无孤儿无泄露要有量化判据与测试护栏：固定 --signals 与 --bench，驱动长驻进程一律 start_new_session 加 try/finally 与 killpg，收尾 ps 断言零残留，预热后 100 次 read 轮换超过 64 个 thread 与 cwd，RSS ≤40 MiB 且增幅 ≤2 MiB；⑤一致性：WREN_PYTHON=auto 复用 pick_python，herdr 用 any，C4 登记 T208、C5 登记 T209，MAX_SKIP 措辞对齐 |
+| 2026-12-20 | 派活 | 进行中 | 方案原文的修订（①②③④⑤里涉及 v2 的部分）交 lumen 出 v3；任务清单由协调者按五条全部改完并并入本文件 |
