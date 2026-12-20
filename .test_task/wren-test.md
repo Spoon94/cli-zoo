@@ -42,7 +42,7 @@
 | T09 | 安装 | 再跑一次 `wren install` | 备份未被覆盖，仍是最原始那份 |
 | T10 | 安装 | settings.json 不存在 | exit 0，文件被创建且含 `statusLine.command == "wren-cc"` |
 | T11 | 安装 | settings.json 是非法 JSON | exit 1；文件字节未变、`$PREFIX` 与 `$PI_EXT_DIR` 仍为空、无 `.wren-bak` / `.wren-tmp`（**零副作用**） |
-| T12 | 安装 | settings.json 顶层是数组（`[1,2,3]`） | exit 1；文件未变、`$PREFIX` 与 `$PI_EXT_DIR` 为空、无备份与 tmp（与 T11 同强度） |
+| T12 | 安装 | settings.json 顶层是数组（`[1,2,3]`）；statusLine 为非对象且不等于目标命令（cc/qc/agy，B6） | exit 1、不覆盖、零副作用；文件未变、`$PREFIX` 与 `$PI_EXT_DIR` 为空、无备份与 tmp（与 T11 同强度） |
 | T13 | 安装 | 装好后拿真实 statusline JSON 喂 `$PREFIX/wren-cc` | exit 0，输出恰好 2 行，含 `0.18%/200K` 与 `1h5m` |
 | T14 | 安装 | `$PI_EXT_DIR/odo.ts`（旧手工副本）事先已存在 | exit 0，stderr 含 `both footers` 警告 |
 | T15 | 卸载 | `wren uninstall` | 两份副本都被删 |
@@ -119,9 +119,9 @@
 | T80 | 三宿主 | 匹配夹具下 `COLUMNS=90/81/80/70/66` 跑 cc/qc/pi | cc 与 pi 签名逐档相同且为 `TCP TCP -CP -CP --P`；qc 五档签名钉为 `TCP -CP -CP -CP --P`，且 TTFT 先于 CH 丢（**三宿主梯子同构/丢序守门**） |
 | T86 | oc 安装 | 空沙箱 `wren install oc` | `$OPENCODE_CONFIG_DIR/plugins/` 下 `wren-oc.tsx` 与 `wren-oc.ts` 与 payload 逐字节相同；`tui.json` 被创建且 `plugin == ["./plugins/wren-oc.tsx"]` |
 | T87 | oc 安装 | 改掉已装副本后重复 `install oc` | spec 只出现一次；copies 刷回 payload（**幂等守门**） |
-| T88 | oc 安装 | JSONC 夹具（行注释 + 尾注释 + 自定义键 + 两个其他插件）下 install → uninstall | 注释/键/其他条目全程保留，且卸载后文件与安装前**逐字节相同**（**JSONC 保真守门**：走 json.loads/dump 会吞注释、重排序） |
+| T88 | oc 安装 | JSONC 夹具（行注释 + 尾注释 + 自定义键 + 两个其他插件）下 install → uninstall；最后键带行注释时插入（A1） | 注释/键/其他条目全程保留，卸载后文件与安装前**逐字节相同**；A1 逗号落在注释前、剥注释后为合法 JSON（**JSONC 保真守门**：走 json.loads/dump 会吞注释、重排序） |
 | T89 | oc 安装 | 只有 `tui.jsonc`（无 `tui.json`），不显式设 `OPENCODE_TUI_CONFIG` | 接管 `tui.jsonc` 且**不新建** `tui.json`（宿主两个文件都读，用户手写的那个优先） |
-| T90 | oc 卸载 | 数组里另有其他插件；跑两遍 `uninstall oc` | 只摘自己的 spec、只删自己的两个 payload；其他条目原样；第二遍 exit 0 且提示 `left alone` |
+| T90 | oc 卸载 | 数组里另有其他插件；跑两遍 `uninstall oc`；单行含逗号/块注释、多行末项、CRLF 尾项（A2/A3） | 只摘自己的 spec、只删自己的两个 payload；其他条目原样；第二遍 exit 0 且提示 `left alone`；A2/A3 词法删除不破坏字符串/注释、无尾逗号、结果合法 |
 | T91 | oc 卸载 | 人为改掉已装 `wren-oc.tsx` 后卸载 | 被改过的文件保留（`left alone`），但 spec 仍从 `tui.json` 摘掉（**只删自己装的那份**） |
 | T92 | oc 安装 | 配置目录 `chmod 555` 后 `install oc` | exit 1，目录零新增文件（**预检先行、不留半装状态**；root 下 SKIP） |
 | T93 | oc 安装 | `tui.json` 顶层是数组 / `plugin` 数组未闭合 | exit 1，文件字节未变、payload 未装 |
@@ -144,7 +144,7 @@
 | T140 | qc | pty 造 51 列控制终端（`TIOCSCTTY`）、env 剥掉 `COLUMNS` 后跑 qc | 行2 走窄档短形（`743K/117K\|◈…\|m · xh`）（**宽度探测链守门**：COLUMNS env → ctermid 控制终端 → 兜底 80；qoder 宿主实测不注入 COLUMNS） |
 | T110 | 安装 | 裸相对名 env：`CLAUDE_SETTINGS=settings.json`、`OPENCODE_TUI_CONFIG=tui.json`（CWD 落配置）、`QODER_SETTINGS=$BOX/alt/q.json` | 配置与 payload 同目录：cc 在 CWD 且 `$CLAUDE/wren-cc` 不存在、oc payload 在 `./plugins` 且 `$OC/plugins` 不存在、qc 全落 `alt/`（**B-1 分裂落点守门**） |
 | T111 | 安装 | tui.json 的 plugin 数组含对象条目 `{"src": "./plugins/wren-oc.tsx"}` | install 仍追加顶层字符串（数组 = `['./plugins/wren-oc.tsx', {…}]`）；uninstall 只删顶层串、对象原样、文件仍合法（**B-4 嵌套误命中守门**） |
-| T112 | 安装 | settings/tui.json/qc-settings 皆为 symlink（含悬空）后 `install all` | 三链接仍为 `-L`；真实目标内容已写入 statusLine/plugin（**B-5 symlink 顶掉守门**） |
+| T112 | 安装 | settings/tui.json/qc-settings/agy-settings 皆为 symlink（含悬空）后 `install all`，再 `uninstall all` | 链接仍为 `-L`；真实目标内容已写入；卸载按解析后路径清掉 cc/qc/agy/oc 的 `.wren-bak`/`.wren-tmp`（**B-5/B3**） |
 | T113 | 卸载 | 预置 `statusLine: {type, command, padding: 5}` → install → uninstall | `statusLine` 存活且恰为 `{'padding': 5}`、键序 `model\|statusLine`（**B-6 只摘自家键守门**） |
 | T114 | oc | `oneLine`（cc one_line 同字符集）六组样例 ts/py 交叉 + tsx herdr 三段使用 | ts 输出与 python 逐字相同；tsx 三段 grep 到 `oneLine(...)`（**B-2 herdr 压平守门**） |
 | T115 | oc | 结构钉：`session_prompt` 兜底分支的裸 Prompt | 白名单 + ref 全透传（**B-3 兜底丢 props 守门**；行为面由 T101 真机 e2e 兜） |
@@ -194,7 +194,7 @@
 | T160 | 安装 | `wren install agy`，预置 `enabled:false`+padding+stack_with_default | payload 是 exec 副本；`enabled:true`、其它子键保留；备份=原始字节；二次安装幂等 |
 | T161 | 卸载 | 安装后用户设 `enabled:false`；干净安装；用户改 command 三种 | 前两种摘 type/command、保留 false/padding/stack（或整键删）；用户改过的 command left alone |
 | T162 | 安装 | `$AGY_SETTINGS` 非法 JSON | exit 1；settings 未变、未装 payload、无 bak/tmp（零副作用） |
-| T163 | 安装 | `statusLine: true` + `install antigravity` | 归一化成对象（type/command/enabled）；`uninstall agy` 后整键删除（**别名互通**） |
+| T163 | 安装 | `statusLine: true` + `install antigravity`（B6） | 非对象且不等于目标命令 → exit 1 不覆盖、无副作用；合法配置下别名互通（type/command/enabled），`uninstall agy` 后整键删除（**别名互通**） |
 | T164 | 性能 | 标准夹具热运行 3 次 | 最慢 <1.5s（防灾难性回归） |
 | T165 | 缓存 | 同 transcript 先跑 agy，再跑 cc/qc，再跑 agy | 目录里 `agy-`/`cc-`/`qc-` 各一份；agy 输出前后一致（**键隔离**） |
 | T166 | agy | 文本净化：ANSI/OSC/CSI/bidi/零宽空格注入 model/effort/cwd/herdr；ZWNJ；正常文本 | 注入的转义被剥掉、本进程着色保留（`38;2;` 仍在、无注入的裸 `ESC[31m`），剥色后 == NO_COLOR；`Gemevil`/`abcdef · hi`/`abcdef · medium`/`w1:t2:p3` 保留；ZWNJ 保留；正常文本逐字不变 |
@@ -242,7 +242,7 @@
 | T208 | codex 安装 | 已有 `[features]`/`[tui]`/`[mcp_servers.other]` 的 config.toml；`WREN_PYTHON=off` 安装、二次安装、卸载；损坏 TOML 安装 | 合并表不重复表头、feature/provider/MCP 写入、新建 config 0600、根级点号键拒绝、备份与 sidecar、二次安装字节幂等、卸载还原原字节（含外来 server/无尾换行）并清 payload/sidecar/backup；损坏 TOML exit 1 零副作用（**codex-install**） |
 | T209 | codex 协议 | `wren-codex-test.py --protocol --ui`：MCP 方法、唯一 statusline 入口、缺 _meta/坏快照、错误码、UI 两行与四项上限 | 协议与 UI 断言全过、两个模式 PASS、零残留/零新增僵尸（**codex-protocol**） |
 | T210 | codex 口径 | `--metrics`：CH/D2、无效跳过、双记录、ctx 四级与窗口、CP、TTFT、时长、0.25s 多帧收敛、截断、8MiB 行、sqlite 降级/16 锁库共享 0.25s 预算、缺列探测、state 库按版本号整数倒序（state_10 优先 state_9，非数字最后）、无死 _THREAD_STATE、rollout 锚定 CODEX_HOME、sessions 软链越界回退、rollout 替换重置、sessions 回退截止时间、postTokens=0、线程查询缓存（10s/2s，rollout 改名/删除立即失效）、空闲 git 退避、CODEX_HOME | 全部口径断言通过、PASS --metrics、零残留/零新增僵尸（**codex-metrics**） |
-| T211 | codex 安装机检 | `--install`：临时 CODEX_HOME 全场景（合并/CRLF/>40 行/重复键/损坏 TOML/off/shim/绝对路径/幂等/用户改值/损坏 sidecar/symlink；切换解释器重装重写 sidecar、卸载不残留 MCP 配置、同解释器重复安装 sidecar 字节不变；外来同名 server 逐键还原并保留用户新增/修改未知键、丢 sidecar 旧安装无残留、根级点号键拒绝、无尾换行还原、新 config 0600；env_vars 合并 HERDR_SOCKET_PATH/HERDR_BIN_PATH、单双引号/尾逗号/多行解析、非法数组拒绝零副作用、旧 schema-1 sidecar 采样升级后卸载逐字节还原） | PASS --install、零残留证据（**codex-install-check**） |
+| T211 | codex 安装机检 | `--install`：临时 CODEX_HOME 全场景（合并/CRLF/>40 行/重复键/损坏 TOML/off/shim/绝对路径/幂等/用户改值/损坏 sidecar/symlink；切换解释器重装重写 sidecar、卸载不残留 MCP 配置、同解释器重复安装 sidecar 字节不变；外来同名 server 逐键还原并保留用户新增/修改未知键、忽略旧 mcp_block_original、包装脚本含 payload 参数不算旧安装、丢 sidecar 旧安装两形态、根级与表下管理键点号键拒绝、无尾换行还原、新 config 0600；env_vars 合并 HERDR_SOCKET_PATH/HERDR_BIN_PATH、单双引号/尾逗号/多行解析、非法数组拒绝零副作用、旧 schema-1 sidecar 采样升级后卸载逐字节还原；表身份键元组（引号点表不碰撞）、check 探测 payload 目录、相对 CODEX_HOME 规范化、点号空白与多行字符串定界/`#` 不误复制） | PASS --install、零残留证据（**codex-install-check**） |
 | T212 | codex 信号 | `--signals`：假 git 挂起 + 标记孙进程超时与 TERM/HUP/INT；SQLite 排他锁；坏 JSON；截断；stdin EOF | 全部 rc0、合法两行树、stderr 无 traceback、无孤儿/僵尸（**codex-signals**） |
 | T213 | codex 资源 | `--render`：净化/token/ctx/成本、git TTL（空闲退避旋钮）、0.8s 超时、三信号、LRU 70 与 RSS、8 MiB 行、herdr 坐标查找（唯一/多候选标题匹配/未命名/零候选/快照 cwd 不符/超时与 5s 负缓存/无 socket 零调用/无效 bin 回退 PATH/真实 ID 归一化）、窄档 65 与宽档 66、宽度-2 裁剪、layout 失败走宽档 | PASS --render、RSS 有界、零残留/零新增僵尸（**codex-resource**） |
 | T214 | 安装器 | 把 cc/qc/agy 的 settings.json、oc 的 tui.json、codex 的 config.toml 权限设 600 后分别 install；再 uninstall codex | 重写后权限仍为 600（cc/qc/agy/oc/codex 安装与 codex 卸载均保留 600；**install-file-mode**） |

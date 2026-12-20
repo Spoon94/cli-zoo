@@ -104,10 +104,13 @@ class Guard:
         self.children = []
         self.pgids = set()
 
-    def spawn(self, argv, env):
+    def spawn(self, argv, env, cwd=None):
+        kwargs = {}
+        if cwd is not None:
+            kwargs["cwd"] = cwd
         p = subprocess.Popen(argv, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             env=env, start_new_session=True)
+                             env=env, start_new_session=True, **kwargs)
         self.children.append(p)
         self.pgids.add(p.pid)
         return p
@@ -1851,12 +1854,13 @@ def test_bench(spawn, base_env, home, tmp, script):
           "file, stdin EOF, TERM/HUP/INT all clean")
 
 
-def _run_installer(ig, wren_copy, args, env, wren_python=None, timeout=20):
+def _run_installer(ig, wren_copy, args, env, wren_python=None, timeout=20,
+                   cwd=None):
     e = dict(env)
     e.pop("WREN_PYTHON", None)
     if wren_python is not None:
         e["WREN_PYTHON"] = wren_python
-    p = ig.spawn(["bash", wren_copy] + list(args), e)
+    p = ig.spawn(["bash", wren_copy] + list(args), e, cwd=cwd)
     timed_out = False
     out = b""
     err = b""
@@ -2491,6 +2495,247 @@ def test_install(spawn, base_env, home, tmp, script):
     _c11_env_case("upgrade", _c11_env_upgrade)
     _c11_env_case("userchange", _c11_env_user_change)
     assert not c11_fail, "C11 install failures: " + " | ".join(c11_fail)
+
+    # ---- C12a: installer fixes (zero 0.1-0.3, B1, B2, B4, B5) ----
+    c12a_fail = []
+
+    def _c12a_case(name, fn):
+        try:
+            fn()
+        except AssertionError as exc:
+            c12a_fail.append("%s: %s" % (name, exc))
+
+    def _c12a_zero01():
+        ch = os.path.join(tmp, "c12a-z01")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ('[mcp_servers.wren-statusline]\n'
+                'command = "/opt/wrapper"\n'
+                'keep = "yes"')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                            encoding="utf-8"))
+        assert "mcp_block_original" not in st, st
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "zero 0.1 no-trailing-newline restore failed: %r" % open(cfg).read()
+
+        ch2 = os.path.join(tmp, "c12a-z01b")
+        os.makedirs(ch2)
+        cfg2 = os.path.join(ch2, "config.toml")
+        orig2 = ("[features]\n"
+                 "tui_extensions_statusline = false\n"
+                 "\n"
+                 "[tui]\n"
+                 'status_line_provider = {server="old",tool="old"}\n'
+                 "\n"
+                 "[mcp_servers.wren-statusline]\n"
+                 'command = "/opt/wrapper"\n'
+                 'args = ["--real"]\n')
+        open(cfg2, "w", encoding="utf-8").write(orig2)
+        rc, out, err = call(ch2, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        open(cfg2, "a", encoding="utf-8").write("user_added = 42\n")
+        sc2 = os.path.join(ch2, ".wren-codex-state.json")
+        st2 = json.load(open(sc2, encoding="utf-8"))
+        st2["mcp_block_original"] = (
+            '[mcp_servers.wren-statusline]\ncommand = "BOGUS"\n')
+        open(sc2, "w", encoding="utf-8").write(json.dumps(st2))
+        rc, out, err = call(ch2, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg2, encoding="utf-8").read()
+        assert 'command = "/opt/wrapper"' in after, after
+        assert 'args = ["--real"]' in after, after
+        assert "user_added = 42" in after, \
+            "zero 0.1 per-key restore dropped user key: %r" % after
+        assert "BOGUS" not in after, \
+            "zero 0.1 old mcp_block_original was not ignored: %r" % after
+
+    def _c12a_zero02():
+        ch = os.path.join(tmp, "c12a-z02")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        payload = os.path.join(ch, "wren-codex.py")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                'command = "/opt/my-wrapper"\n'
+                'args = ["--audit", "%s"]\n' % payload)
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                            encoding="utf-8"))
+        assert st.get("mcp_command_original") is not None and \
+            st.get("mcp_args_original") is not None, \
+            "zero 0.2 wrapper with payload arg misclassified: %r" % (st,)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "zero 0.2 wrapper not restored: %r" % open(cfg).read()
+
+        # Old install forms (bare payload or ["-u", payload]) stay ours.
+        ch2 = os.path.join(tmp, "c12a-z02b")
+        os.makedirs(ch2)
+        cfg2 = os.path.join(ch2, "config.toml")
+        p2 = os.path.join(ch2, "wren-codex.py")
+        open(cfg2, "w", encoding="utf-8").write(
+            "[mcp_servers.wren-statusline]\n"
+            'command = "/usr/bin/python3"\n'
+            'args = ["-u", "%s"]\n' % p2)
+        rc, out, err = call(ch2, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        rc, out, err = call(ch2, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert "wren-statusline" not in open(cfg2, encoding="utf-8").read(), \
+            "zero 0.2 old [-u, payload] install left residue"
+
+    def _c12a_zero03():
+        bads = [
+            '[mcp_servers]\nwren-statusline.command = "/x"\n',
+            '[tui]\nstatus_line_provider.x = 1\n',
+            '[features]\ntui_extensions_statusline.x = 1\n',
+        ]
+        for i, body in enumerate(bads):
+            ch = os.path.join(tmp, "c12a-z03-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            open(cfg, "w", encoding="utf-8").write(body)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 1, "zero 0.3 accepted: %r rc=%r" % (body, rc)
+            assert "dotted key" in err and "table header" in err, err
+            assert open(cfg, encoding="utf-8").read() == body, \
+                "zero 0.3 changed config"
+            assert os.listdir(ch) == ["config.toml"], \
+                "zero 0.3 side effects: %r" % os.listdir(ch)
+
+    def _c12a_b1():
+        ch = os.path.join(tmp, "c12a-b1a")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = '["mcp_servers.wren-statusline"]\nx = 1\n'
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        assert '["mcp_servers.wren-statusline"]' in text and \
+            "[mcp_servers.wren-statusline]" in text and "x = 1" in text, text
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "B1 quoted table restore failed: %r" % open(cfg).read()
+
+        ch2 = os.path.join(tmp, "c12a-b1b")
+        os.makedirs(ch2)
+        cfg2 = os.path.join(ch2, "config.toml")
+        orig2 = '[mcp_servers."a.b"]\nx=1\n[mcp_servers.a.b]\ny=2\n'
+        open(cfg2, "w", encoding="utf-8").write(orig2)
+        rc, out, err = call(ch2, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        rc, out, err = call(ch2, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg2, "rb").read() == orig2.encode("utf-8"), \
+            "B1 dot collision restore failed: %r" % open(cfg2).read()
+
+    def _c12a_b2():
+        ch = os.path.join(tmp, "c12a-b2-ro")
+        rw = os.path.join(tmp, "c12a-b2-rw")
+        os.makedirs(ch)
+        os.makedirs(rw)
+        real_cfg = os.path.join(rw, "config.toml")
+        open(real_cfg, "w", encoding="utf-8").write("[features]\n")
+        os.symlink(real_cfg, os.path.join(ch, "config.toml"))
+        env = env_for(ch)
+        dirs = {
+            "CLAUDE_CONFIG_DIR": os.path.join(tmp, "c12a-b2-claude"),
+            "CLAUDE_SETTINGS": os.path.join(tmp, "c12a-b2-claude",
+                                            "settings.json"),
+            "PI_EXT_DIR": os.path.join(tmp, "c12a-b2-pi"),
+            "QODER_CONFIG_DIR": os.path.join(tmp, "c12a-b2-qoder"),
+            "QODER_SETTINGS": os.path.join(tmp, "c12a-b2-qoder",
+                                           "settings.json"),
+            "AGY_CONFIG_DIR": os.path.join(tmp, "c12a-b2-agy"),
+            "AGY_SETTINGS": os.path.join(tmp, "c12a-b2-agy", "settings.json"),
+            "OPENCODE_CONFIG_DIR": os.path.join(tmp, "c12a-b2-oc"),
+            "OPENCODE_TUI_CONFIG": os.path.join(tmp, "c12a-b2-oc",
+                                                "tui.json"),
+        }
+        env.update(dirs)
+        os.chmod(ch, 0o555)
+        try:
+            rc, out, err, to = _run_installer(
+                ig, wren_copy, ["install", "all"], env, "off")
+        finally:
+            os.chmod(ch, 0o755)
+        assert not to and rc == 1, (rc, out, err)
+        assert "cannot write" in err, err
+        assert not os.path.exists(
+            os.path.join(dirs["CLAUDE_CONFIG_DIR"], "wren-cc")), \
+            "B2 half-installed cc payload before codex payload dir probe"
+
+    def _c12a_b4():
+        work = os.path.join(tmp, "c12a-b4-work")
+        os.makedirs(work)
+        env = env_for(os.path.join(work, "unused"))
+        env["CODEX_HOME"] = "./mycodex/"
+        rc, out, err, to = _run_installer(
+            ig, wren_copy, ["install", "codex"], env, "off", cwd=work)
+        assert not to and rc == 0, (rc, out, err)
+        payload = os.path.join(work, "mycodex", "wren-codex.py")
+        cfg = os.path.join(work, "mycodex", "config.toml")
+        assert os.path.isfile(payload), "B4 relative CODEX_HOME payload missing"
+        text = open(cfg, encoding="utf-8").read()
+        assert "/./" not in text and "//" not in text, \
+            "B4 relative CODEX_HOME not normalized: %r" % text
+        rc, out, err, to = _run_installer(
+            ig, wren_copy, ["uninstall", "codex"], env, "off", cwd=work)
+        assert not to and rc == 0, (rc, out, err)
+        assert not os.path.exists(payload), "B4 uninstall left payload"
+
+    def _c12a_b5():
+        cases = [
+            ("spaces", "[a . b]\nx . y = 1\n"),
+            ("mlquote", 's = """hello""""\n'),
+        ]
+        for i, (name, orig) in enumerate(cases):
+            ch = os.path.join(tmp, "c12a-b5-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            open(cfg, "w", encoding="utf-8").write(orig)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, "B5 %s rejected: %r" % (name, err)
+            rc, out, err = call(ch, ["uninstall", "codex"])
+            assert rc == 0, (rc, out, err)
+            assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+                "B5 %s restore failed: %r" % (name, open(cfg).read())
+        ch = os.path.join(tmp, "c12a-b5-mlhash")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ('[tui]\n'
+                'status_line_provider = """\n'
+                'line1\n'
+                'hello # not comment """\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        assert "# not comment" not in text, \
+            "B5 multiline # copied as comment: %r" % text
+        assert 'status_line_provider = {server="wren-statusline",' in text, text
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "B5 multiline restore failed: %r" % open(cfg).read()
+
+    _c12a_case("zero01", _c12a_zero01)
+    _c12a_case("zero02", _c12a_zero02)
+    _c12a_case("zero03", _c12a_zero03)
+    _c12a_case("b1", _c12a_b1)
+    _c12a_case("b2", _c12a_b2)
+    _c12a_case("b4", _c12a_b4)
+    _c12a_case("b5", _c12a_b5)
+    assert not c12a_fail, "C12a install failures: " + " | ".join(c12a_fail)
 
     ev_ok = ig.evidence()
     assert ev_ok, "installer left residual children or new zombies"

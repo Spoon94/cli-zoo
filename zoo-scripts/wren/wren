@@ -143,6 +143,11 @@ if os.path.exists(path):
             fail("%s is not valid JSON, refusing to touch it: %s" % (path, exc))
     if not isinstance(data, dict):
         fail("%s top level is not an object, refusing to touch it" % path)
+    if ("statusLine" in data and data.get("statusLine") is not None
+            and not isinstance(data.get("statusLine"), dict)
+            and data.get("statusLine") != cmd):
+        fail("%s statusLine is not an object and differs from the wren "
+             "command, refusing to overwrite" % path)
 
 if mode == "check":
     # 可写性探针：真到 write 阶段才发现不可写的话，那会儿已经装了一半。
@@ -412,6 +417,205 @@ def normalize_array_seg(seg):
     return seg
 
 
+def lex_jsonc(s, start, end):
+    """Tokenize JSONC in [start, end): ws, comments, strings, punctuation and
+    literal runs, with absolute offsets into s."""
+    toks = []
+    i = start
+    while i < end:
+        ch = s[i]
+        if ch in " \t\r\n":
+            j = i + 1
+            while j < end and s[j] in " \t\r\n":
+                j += 1
+            toks.append(("ws", i, j))
+            i = j
+        elif ch == "/" and i + 1 < end and s[i + 1] == "/":
+            j = s.find("\n", i + 2)
+            if j < 0 or j > end:
+                j = end
+            toks.append(("line_comment", i, j))
+            i = j
+        elif ch == "/" and i + 1 < end and s[i + 1] == "*":
+            j = s.find("*/", i + 2)
+            if j < 0 or j + 2 > end:
+                j = end
+            else:
+                j += 2
+            toks.append(("block_comment", i, j))
+            i = j
+        elif ch == '"':
+            j = min(skip_string(s, i), end)
+            toks.append(("string", i, j))
+            i = j
+        elif ch in "{}[]:,":
+            toks.append((ch, i, i + 1))
+            i += 1
+        else:
+            j = i + 1
+            while j < end and s[j] not in " \t\r\n{}[]:,\"/":
+                j += 1
+            toks.append(("literal", i, j))
+            i = j
+    return toks
+
+
+def _sig_left(toks, idx):
+    j = idx - 1
+    while j >= 0 and toks[j][0] in ("ws", "line_comment", "block_comment"):
+        j -= 1
+    return j
+
+
+def _sig_right(toks, idx):
+    j = idx + 1
+    while j < len(toks) and toks[j][0] in ("ws", "line_comment", "block_comment"):
+        j += 1
+    return j if j < len(toks) else -1
+
+
+def _array_string_token(s, pos, close, value):
+    toks = lex_jsonc(s, pos + 1, close)
+    depth = 0
+    for idx, (kind, st, en) in enumerate(toks):
+        if kind in ("{", "["):
+            depth += 1
+        elif kind in ("}", "]"):
+            depth -= 1
+        elif depth == 0 and kind == "string":
+            raw = s[st:en]
+            try:
+                import json as _json
+                val = _json.loads(raw)
+            except Exception:
+                val = raw[1:-1] if len(raw) >= 2 else raw
+            if val == value:
+                return toks, idx
+    return toks, -1
+
+
+def strip_array_trailing_comma(s, pos, close):
+    """Remove a top-level trailing comma before the closing bracket."""
+    toks = lex_jsonc(s, pos + 1, close)
+    depth = 0
+    last = None
+    for idx, (kind, st, en) in enumerate(toks):
+        if kind in ("ws", "line_comment", "block_comment"):
+            continue
+        if kind in ("{", "["):
+            if depth == 0:
+                last = (kind, st, en)
+            depth += 1
+        elif kind in ("}", "]"):
+            depth -= 1
+            if depth == 0:
+                last = (kind, st, en)
+        elif depth == 0:
+            last = (kind, st, en)
+    if last is not None and last[0] == ",":
+        return s[:last[1]] + s[last[2]:], True
+    return s, False
+
+
+def remove_array_string(s, pos, close, value):
+    """Remove the top-level string element `value` from array s[pos:close+1]
+    by lexical token boundaries; return (new_s, removed)."""
+    toks, ti = _array_string_token(s, pos, close, value)
+    if ti < 0:
+        return s, False
+    ts, te = toks[ti][1], toks[ti][2]
+    # Pretty-printed whole-line element: delete the line (keeps existing
+    # byte-exact uninstall for one-element-per-line arrays).
+    line_start = s.rfind("\n", 0, ts) + 1
+    line_end = s.find("\n", te)
+    line_end = len(s) if line_end < 0 else line_end + 1
+    line_start = max(line_start, pos + 1)
+    line_end = min(line_end, close + 1)
+    line_part = s[line_start:line_end]
+    whole_line = (line_start <= ts and te <= line_end and
+                  all(ch in " \t\r\n," for ch in
+                      s[line_start:ts] + s[te:line_end]))
+    prev = _sig_left(toks, ti)
+    nxt = _sig_right(toks, ti)
+    prev_comma = toks[prev] if prev >= 0 and toks[prev][0] == "," else None
+    next_comma = toks[nxt] if nxt >= 0 and toks[nxt][0] == "," else None
+    cuts = []
+    if whole_line:
+        cuts.append((line_start, line_end))
+        if "," not in line_part and prev_comma is not None:
+            cuts.append((prev_comma[1], prev_comma[2]))
+    else:
+        cuts.append((ts, te))
+        if prev_comma is not None:
+            cuts.append((prev_comma[1], prev_comma[2]))
+        elif next_comma is not None:
+            cuts.append((next_comma[1], next_comma[2]))
+    for a, b in sorted(cuts, reverse=True):
+        s = s[:a] + s[b:]
+    close2 = close - sum(b - a for a, b in cuts)
+    s, _ = strip_array_trailing_comma(s, pos, close2)
+    return s, True
+
+
+def insert_plugin_key(s, pos, close, quoted):
+    """Insert a "plugin": [quoted] member into the root object; the comma is
+    placed right after the last value token, before any following comment."""
+    toks = lex_jsonc(s, pos + 1, close)
+    top = []
+    j = 0
+    while j < len(toks):
+        kind, st, en = toks[j]
+        if kind in ("ws", "line_comment", "block_comment"):
+            j += 1
+            continue
+        if kind in ("{", "["):
+            want = "}" if kind == "{" else "]"
+            d = 1
+            m = j + 1
+            while m < len(toks) and d > 0:
+                if toks[m][0] == kind:
+                    d += 1
+                elif toks[m][0] == want:
+                    d -= 1
+                m += 1
+            end_off = toks[m - 1][2] if m > 0 else en
+            top.append((kind, st, end_off))
+            j = m
+        else:
+            top.append((kind, st, en))
+            j += 1
+    trailing_comma = bool(top) and top[-1][0] == ","
+    need_comma = bool(top) and not trailing_comma
+    last_val_end = None
+    if top:
+        if trailing_comma:
+            if len(top) >= 2:
+                last_val_end = top[-2][2]
+        else:
+            last_val_end = top[-1][2]
+    if need_comma and last_val_end is not None:
+        s = s[:last_val_end] + "," + s[last_val_end:]
+        close += 1
+    # Insert the new member on its own line before the closing brace.
+    nl = "\r\n" if "\r\n" in s else "\n"
+    line_start = s.rfind("\n", 0, close) + 1
+    if line_start > pos + 1 and s[line_start:close].strip() == "":
+        at = line_start
+        indent = s[line_start:close]
+    else:
+        at = close
+        indent = "  "
+    prefix = s[:at]
+    if prefix.endswith("\r\n"):
+        lead = ""
+    elif prefix.endswith("\n"):
+        lead = ""
+    else:
+        lead = nl
+    member = indent + '"plugin": [%s]' % quoted + nl
+    return s[:at] + lead + member + s[at:]
+
+
 def find_string(s, start, end, value):
     """在数组元素区间 [start, end) 里找**顶层**字符串字面量 value；返回 (起, 止) 或 None。
     只认数组顶层的字符串元素（B-4）：嵌套对象/数组里的同值字符串（如
@@ -503,18 +707,12 @@ try:
         if hit is None:
             print("leftalone")
             sys.exit(0)
-        # 在数组内部做删除：占整行的一条连同该行一起删（pretty-print 场景逐字还原），
-        # 行内写法则删 token 再清掉多余逗号；数组空则归零为 []
-        seg = raw[pos + 1:close]
-        ts, te = hit[0] - (pos + 1), hit[1] - (pos + 1)
-        line_start = seg.rfind("\n", 0, ts) + 1
-        line_end = seg.find("\n", te)
-        line_end = len(seg) if line_end < 0 else line_end + 1
-        if all(ch in " \t\r\n," for ch in seg[line_start:ts] + seg[te:line_end]):
-            new_seg = seg[:line_start] + seg[line_end:]
-        else:
-            new_seg = normalize_array_seg(seg[:ts] + seg[te:])
-        body = raw[:pos] + "[" + ("" if skip_ws_comments(new_seg, 0) >= len(new_seg) else new_seg) + "]" + raw[close + 1:]
+        # 按词法单元区间删除元素与相邻逗号（优先前面的逗号）；整行元素
+        # 连同该行一起删（pretty-print 场景逐字还原），空数组归零为 []。
+        body, removed = remove_array_string(raw, pos, close, spec)
+        if not removed:
+            print("leftalone")
+            sys.exit(0)
         if body != raw:
             tmp = path + ".wren-tmp"
             with open(tmp, "w", encoding="utf-8", newline="") as fh:
@@ -552,14 +750,16 @@ try:
                     body = body[:after] + quoted + ",\n" + indent + body[after:]
                 else:
                     body = body[:pos + 1] + quoted + ", " + body[pos + 1:]
+                p2 = value_pos(body, "plugin")
+                c2 = close_of(body, p2, "[", "]") if p2 is not None else -1
+                if c2 > 0:
+                    body, _ = strip_array_trailing_comma(body, p2, c2)
         else:
+            open_pos = skip_ws_comments(body, 0)
             close = root_close(body)
-            if close < 0:
+            if close < 0 or open_pos >= len(body) or body[open_pos] != "{":
                 fail("%s is not a JSON object, refusing to touch it" % path)
-            head, tail = body[:close], body[close:]
-            stripped = head.rstrip()
-            need_comma = not (stripped.endswith("{") or stripped.endswith(","))
-            body = stripped + ("," if need_comma else "") + '\n  "plugin": [%s]\n' % quoted + tail
+            body = insert_plugin_key(body, open_pos, close, quoted)
     else:
         body = '{\n  "$schema": "https://opencode.ai/tui.json",\n  "plugin": [%s]\n}\n' % quoted
 
@@ -781,10 +981,11 @@ payload = os.environ["WREN_CODEX_PAYLOAD"]
 py_path = os.environ.get("WREN_CODEX_PYTHON", "")
 mode = os.environ["WREN_CODEX_MODE"]
 sidecar_path = os.environ["WREN_CODEX_SIDECAR"]
-backup_path = cfg_path + ".wren-bak"
+backup_path = ""
 SCHEMA = 1
 PROVIDER_VAL = '{server="wren-statusline",tool="statusline"}'
-SERVER_TABLE = "mcp_servers.wren-statusline"
+SERVER_TABLE = ("mcp_servers", "wren-statusline")
+SERVER_TABLE_KEY = "mcp_servers.wren-statusline"
 OUR_ENV_VARS = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]
 
 
@@ -875,7 +1076,9 @@ def parse_key_path(s):
             if s[i] != ".":
                 raise ValueError("invalid key separator")
             i += 1
-            if i >= n or s[i] in " \t":
+            while i < n and s[i] in " \t":
+                i += 1
+            if i >= n:
                 raise ValueError("trailing dot in key")
     if not parts:
         raise ValueError("empty key")
@@ -957,15 +1160,21 @@ def scan_value(lines, start_i, start_col):
                     j += 2
                     continue
                 if body.startswith('"""', j):
+                    q = j
+                    while q < len(body) and body[q] == '"':
+                        q += 1
                     state = "normal"
-                    j += 3
+                    j = q
                     continue
                 j += 1
                 continue
             if state == "mlliteral":
                 if body.startswith("'''", j):
+                    q = j
+                    while q < len(body) and body[q] == "'":
+                        q += 1
                     state = "normal"
-                    j += 3
+                    j = q
                     continue
                 j += 1
                 continue
@@ -1036,7 +1245,7 @@ def parse_doc(text):
     stmts = []
     seen_tables = set()
     seen_keys = set()
-    cur = ""
+    cur = ()
     i = 0
     while i < len(lines):
         body = strip_eol(lines[i])
@@ -1053,9 +1262,9 @@ def parse_doc(text):
             rest = stripped[close + 1:].strip()
             if rest and not rest.startswith("#"):
                 raise ValueError("trailing characters after table header")
-            name = ".".join(parse_key_path(stripped[1:close]))
+            name = parse_key_path(stripped[1:close])
             if name in seen_tables:
-                raise ValueError("duplicate table [%s]" % name)
+                raise ValueError("duplicate table [%s]" % ".".join(name))
             seen_tables.add(name)
             tables.append({"name": name, "header_i": i})
             cur = name
@@ -1067,7 +1276,7 @@ def parse_doc(text):
         key = parse_key_path(body[:eq].strip())
         canon = (cur, key)
         if canon in seen_keys:
-            raise ValueError("duplicate key %s in [%s]" % (".".join(key), cur))
+            raise ValueError("duplicate key %s in [%s]" % (".".join(key), _tbl_text(cur)))
         seen_keys.add(canon)
         end_i = scan_value(lines, i, eq + 1)
         stmts.append({"table": cur, "key": key, "first": i, "last": end_i})
@@ -1080,25 +1289,70 @@ def parse_doc(text):
 
 def strip_comments_value(raw):
     out = []
-    inq = None
+    state = "normal"
     i = 0
     n = len(raw)
     while i < n:
         ch = raw[i]
-        if inq:
-            if inq == '"' and ch == "\\" and i + 1 < n:
+        if state in ("basic", "mlbasic"):
+            if ch == "\\" and i + 1 < n:
                 out.append(raw[i:i + 2])
                 i += 2
                 continue
-            if ch == inq:
-                inq = None
+            if state == "basic":
+                if ch == '"':
+                    state = "normal"
+                out.append(ch)
+                i += 1
+                continue
+            if raw.startswith('"""', i):
+                q = i
+                while q < n and raw[q] == '"':
+                    q += 1
+                out.append(raw[i:q])
+                state = "normal"
+                i = q
+                continue
             out.append(ch)
             i += 1
             continue
-        if ch in "\"'":
-            inq = ch
+        if state == "literal":
+            if ch == "'":
+                state = "normal"
             out.append(ch)
             i += 1
+            continue
+        if state == "mlliteral":
+            if raw.startswith("'''", i):
+                q = i
+                while q < n and raw[q] == "'":
+                    q += 1
+                out.append(raw[i:q])
+                state = "normal"
+                i = q
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            if raw.startswith('"""', i):
+                state = "mlbasic"
+                out.append('"""')
+                i += 3
+            else:
+                state = "basic"
+                out.append(ch)
+                i += 1
+            continue
+        if ch == "'":
+            if raw.startswith("'''", i):
+                state = "mlliteral"
+                out.append("'''")
+                i += 3
+            else:
+                state = "literal"
+                out.append(ch)
+                i += 1
             continue
         if ch == "#":
             j = raw.find("\n", i)
@@ -1126,40 +1380,113 @@ def stmt_raw(doc, st):
     return "".join(doc["lines"][st["first"]:st["last"] + 1])
 
 
-def trailing_comment(body):
-    inq = None
+def _comment_after_value(text, min_i=0):
+    state = "normal"
     i = 0
-    n = len(body)
+    n = len(text)
     while i < n:
-        ch = body[i]
-        if inq:
-            if inq == '"' and ch == "\\":
+        ch = text[i]
+        if state in ("basic", "mlbasic"):
+            if ch == "\\":
                 i += 2
                 continue
-            if ch == inq:
-                inq = None
-        else:
-            if ch in "\"'":
-                inq = ch
-            elif ch == "#":
-                return body[i:].rstrip("\r\n")
+            if state == "basic":
+                if ch == '"':
+                    state = "normal"
+                i += 1
+                continue
+            if text.startswith('"""', i):
+                q = i
+                while q < n and text[q] == '"':
+                    q += 1
+                state = "normal"
+                i = q
+                continue
+            i += 1
+            continue
+        if state == "literal":
+            if ch == "'":
+                state = "normal"
+            i += 1
+            continue
+        if state == "mlliteral":
+            if text.startswith("'''", i):
+                q = i
+                while q < n and text[q] == "'":
+                    q += 1
+                state = "normal"
+                i = q
+                continue
+            i += 1
+            continue
+        if ch == '"':
+            if text.startswith('"""', i):
+                state = "mlbasic"
+                i += 3
+            else:
+                state = "basic"
+                i += 1
+            continue
+        if ch == "'":
+            if text.startswith("'''", i):
+                state = "mlliteral"
+                i += 3
+            else:
+                state = "literal"
+                i += 1
+            continue
+        if ch == "#":
+            if i >= min_i:
+                j = text.find("\n", i)
+                if j < 0:
+                    j = n
+                return text[i:j].rstrip("\r")
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
         i += 1
     return ""
+
+
+def trailing_comment(body):
+    return _comment_after_value(body, 0)
+
+
+def stmt_trailing_comment(doc, st):
+    if st["first"] == st["last"]:
+        return trailing_comment(strip_eol(doc["lines"][st["first"]]))
+    lines = doc["lines"][st["first"]:st["last"] + 1]
+    raw = "".join(lines)
+    last_start = len(raw) - len(lines[-1])
+    return _comment_after_value(raw, last_start)
 
 
 def norm_compact(v):
     return re.sub(r"\s+", "", v)
 
 
+def _tbl_tuple(table):
+    if isinstance(table, tuple):
+        return table
+    return (table,) if table else ()
+
+
+def _tbl_text(table):
+    return ".".join(_tbl_tuple(table))
+
+
 def find_stmt(doc, table, key):
+    tbl = _tbl_tuple(table)
+    k = (key,) if isinstance(key, str) else tuple(key)
     out = [s for s in doc["stmts"]
-           if s["table"] == table and s["key"] == (key,)]
+           if s["table"] == tbl and s["key"] == k]
     return out[0] if out else None
 
 
 def find_table(doc, name):
+    want = _tbl_tuple(name)
     for t in doc["tables"]:
-        if t["name"] == name:
+        if t["name"] == want:
             return t
     return None
 
@@ -1182,7 +1509,7 @@ def set_key(text, table, key, value):
         eol = eol_of(last_line) or doc["eol"]
         first_line = doc["lines"][st["first"]]
         indent = first_line[:len(first_line) - len(first_line.lstrip(" \t"))]
-        comment = trailing_comment(strip_eol(last_line))
+        comment = stmt_trailing_comment(doc, st)
         newline = make_kv(key, value, eol, indent, comment)
         lines = doc["lines"][:st["first"]] + [newline] + doc["lines"][st["last"] + 1:]
         return "".join(lines)
@@ -1195,10 +1522,18 @@ def set_key(text, table, key, value):
             lines[idx - 1] = lines[idx - 1] + eol
         lines.insert(idx, make_kv(key, value, eol))
         return "".join(lines)
+    if doc["tables"]:
+        idx = min(t["header_i"] for t in doc["tables"])
+        lines = doc["lines"][:]
+        if idx > 0 and not lines[idx - 1].endswith("\n"):
+            lines[idx - 1] = lines[idx - 1] + eol
+        lines.insert(idx, "[" + _tbl_text(table) + "]" + eol +
+                     make_kv(key, value, eol))
+        return "".join(lines)
     out = text
     if out and not out.endswith("\n"):
         out += eol
-    out += "[" + table + "]" + eol + make_kv(key, value, eol)
+    out += "[" + _tbl_text(table) + "]" + eol + make_kv(key, value, eol)
     return out
 
 
@@ -1215,7 +1550,8 @@ def maybe_drop_empty_table(text, table, existed):
     if existed:
         return text
     doc = parse_doc(text)
-    if any(s["table"] == table for s in doc["stmts"]):
+    tbl_key = _tbl_tuple(table)
+    if any(s["table"] == tbl_key for s in doc["stmts"]):
         return text
     tbl = find_table(doc, table)
     if tbl is None:
@@ -1235,7 +1571,7 @@ def restore_stmt(text, table, key, original_raw):
     if st is None:
         return text
     repl = split_lines(original_raw)
-    if repl and not repl[-1].endswith("\n") and st["last"] + 1 < len(doc["lines"]):
+    if repl and not repl[-1].endswith("\n"):
         repl[-1] = repl[-1] + doc["eol"]
     lines = doc["lines"][:st["first"]] + repl + doc["lines"][st["last"] + 1:]
     return "".join(lines)
@@ -1253,7 +1589,7 @@ def restore_or_insert(text, table, key, original_raw, after_key=None):
     if tbl is None:
         return text
     repl = split_lines(original_raw)
-    if repl and not repl[-1].endswith("\n") and tbl["header_i"] + 1 < len(doc["lines"]):
+    if repl and not repl[-1].endswith("\n"):
         repl[-1] = repl[-1] + doc["eol"]
     lines = doc["lines"][:]
     idx = tbl["header_i"] + 1
@@ -1419,7 +1755,7 @@ def env_vars_array_toml(names):
 def sidecar_state_changed(old, new):
     keys = ("command", "args", "payload_sha256", "feature_original",
             "provider_original", "mcp_command_original", "mcp_args_original",
-            "mcp_block_original", "orig_no_trailing_newline", "tables_existed")
+            "orig_no_trailing_newline", "tables_existed")
     for k in keys:
         if old.get(k) != new.get(k):
             return True
@@ -1432,12 +1768,26 @@ def sidecar_state_changed(old, new):
 
 def reject_root_dotted(doc):
     for st in doc["stmts"]:
-        if st["table"] == "" and len(st["key"]) >= 2 and st["key"][0] in (
+        if st["table"] == () and len(st["key"]) >= 2 and st["key"][0] in (
                 "tui", "features", "mcp_servers"):
             key = ".".join(st["key"])
             raise ValueError(
                 "root dotted key %s is not allowed; use a [%s] table header "
                 "instead" % (key, ".".join(st["key"][:-1])))
+        if len(st["key"]) >= 2:
+            first = st["key"][0]
+            managed = ((st["table"] == ("mcp_servers",)
+                        and first == "wren-statusline")
+                       or (st["table"] == ("tui",)
+                           and first == "status_line_provider")
+                       or (st["table"] == ("features",)
+                           and first == "tui_extensions_statusline"))
+            if managed:
+                key = ".".join(st["key"])
+                sub = _tbl_text(st["table"]) + "." + first
+                raise ValueError(
+                    "dotted key %s under [%s] is not allowed; use a [%s] "
+                    "table header instead" % (key, _tbl_text(st["table"]), sub))
 
 
 def _sidecar_valid(state):
@@ -1453,6 +1803,7 @@ def _sidecar_valid(state):
 
 
 resolved = resolve_link(cfg_path)
+backup_path = resolved + ".wren-bak"
 
 
 def read_config():
@@ -1476,6 +1827,7 @@ if mode == "check":
     except ValueError as exc:
         fail("%s is not valid TOML, refusing to touch it: %s" % (cfg_path, exc))
     probe_parent(resolved)
+    probe_parent(payload)
     sys.exit(0)
 
 if mode == "write":
@@ -1508,19 +1860,17 @@ if mode == "write":
     flags = {
         "features": find_table(doc, "features") is not None,
         "tui": find_table(doc, "tui") is not None,
-        SERVER_TABLE: srv_tbl is not None,
+        SERVER_TABLE_KEY: srv_tbl is not None,
     }
     feature_original = stmt_raw(doc, feat_st) if feat_st is not None else None
     provider_original = stmt_raw(doc, prov_st) if prov_st is not None else None
     env_vars_original = env_vars_raw(doc, env_st)
     mcp_command_original = None
     mcp_args_original = None
-    mcp_block_original = None
     orig_no_trailing_newline = bool(text) and not text.endswith("\n")
     if old_valid:
         mcp_command_original = old_state.get("mcp_command_original")
         mcp_args_original = old_state.get("mcp_args_original")
-        mcp_block_original = old_state.get("mcp_block_original")
         orig_no_trailing_newline = bool(
             old_state.get("orig_no_trailing_newline", False))
         # Upgrade from a schema-1 sidecar that predates env_vars management:
@@ -1533,18 +1883,16 @@ if mode == "write":
         args_st = find_stmt(doc, SERVER_TABLE, "args")
         cmd_val = dec_str(stmt_value(doc, cmd_st)) if cmd_st is not None else None
         args_val = dec_args(stmt_value(doc, args_st)) if args_st is not None else None
-        ours = (cmd_val == payload
-                or (isinstance(args_val, list) and payload in args_val))
+        ours = ((cmd_val == payload and args_val is None)
+                or (isinstance(args_val, list)
+                    and args_val == ["-u", payload]))
         if ours:
-            flags[SERVER_TABLE] = False   # lost-sidecar old install: drop on uninstall
+            flags[SERVER_TABLE_KEY] = False   # lost-sidecar old install: drop on uninstall
         else:
             if cmd_st is not None:
                 mcp_command_original = stmt_raw(doc, cmd_st)
             if args_st is not None:
                 mcp_args_original = stmt_raw(doc, args_st)
-            if mcp_command_original is not None or mcp_args_original is not None:
-                mcp_block_original = "".join(
-                    doc["lines"][srv_tbl["header_i"]:srv_tbl["end_i"]])
 
     new_text = set_key(text, "features", "tui_extensions_statusline", "true")
     new_text = set_key(new_text, "tui", "status_line_provider", PROVIDER_VAL)
@@ -1623,7 +1971,6 @@ if mode == "write":
                 "provider_original": provider_original,
                 "mcp_command_original": mcp_command_original,
                 "mcp_args_original": mcp_args_original,
-                "mcp_block_original": mcp_block_original,
                 "env_vars_original": env_vars_original,
                 "orig_no_trailing_newline": orig_no_trailing_newline,
                 "tables_existed": flags,
@@ -1638,7 +1985,6 @@ if mode == "write":
                 "provider_original": old_state.get("provider_original"),
                 "mcp_command_original": old_state.get("mcp_command_original"),
                 "mcp_args_original": old_state.get("mcp_args_original"),
-                "mcp_block_original": old_state.get("mcp_block_original"),
                 "env_vars_original": env_vars_original,
                 "orig_no_trailing_newline": bool(
                     old_state.get("orig_no_trailing_newline", False)),
@@ -1699,20 +2045,9 @@ if mode == "uninstall":
         else:
             new_text = remove_key(new_text, SERVER_TABLE, "command")
         if isinstance(args_orig, str):
-            after_key = "command" if isinstance(cmd_orig, str) else None
-            block_orig = state.get("mcp_block_original")
-            if after_key and isinstance(block_orig, str):
-                try:
-                    bdoc = parse_doc(block_orig)
-                    bcmd = find_stmt(bdoc, SERVER_TABLE, "command")
-                    bargs = find_stmt(bdoc, SERVER_TABLE, "args")
-                    if bcmd is not None and bargs is not None \
-                            and bargs["first"] < bcmd["first"]:
-                        after_key = None
-                except ValueError:
-                    pass
-            new_text = restore_or_insert(new_text, SERVER_TABLE, "args",
-                                         args_orig, after_key=after_key)
+            new_text = restore_or_insert(
+                new_text, SERVER_TABLE, "args", args_orig,
+                after_key="command" if isinstance(cmd_orig, str) else None)
         else:
             new_text = remove_key(new_text, SERVER_TABLE, "args")
     # env_vars: restore original raw array only when current still equals
@@ -1728,7 +2063,7 @@ if mode == "uninstall":
                     orig_names = []
                 else:
                     odoc = parse_doc(orig_raw)
-                    ost = find_stmt(odoc, "", "env_vars")
+                    ost = find_stmt(odoc, (), "env_vars")
                     if ost is None:
                         raise ValueError("original env_vars raw missing")
                     orig_names = env_vars_value(odoc, ost)
@@ -1742,7 +2077,7 @@ if mode == "uninstall":
                 pass
     if mcp_ours:
         new_text = maybe_drop_empty_table(new_text, SERVER_TABLE,
-                                          bool(flags.get(SERVER_TABLE, False)))
+                                          bool(flags.get(SERVER_TABLE_KEY, False)))
     # provider: restore original only if still our installed value
     doc = parse_doc(new_text)
     prov_st = find_stmt(doc, "tui", "status_line_provider")
@@ -1952,6 +2287,7 @@ cmd_install() {
 cmd_uninstall() {
     local target="$1"
     local dir cc_payload pi_payload qc_payload agy_payload oc_payload oc_core codex_payload sidecar oc_legacy codex_result
+    local cc_real qc_real agy_real oc_real codex_real
     dir="$(script_dir)"
     cc_payload="$dir/wren-cc.py"
     pi_payload="$dir/wren-pi.ts"
@@ -1979,7 +2315,8 @@ cmd_uninstall() {
             log_err "[oc] python3 not found; $OC_TUI_CONFIG not touched"
         fi
 
-        for sidecar in "$OC_TUI_CONFIG.wren-bak" "$OC_TUI_CONFIG.wren-tmp"; do
+        oc_real="$(resolve_target "$OC_TUI_CONFIG")"
+        for sidecar in "$oc_real.wren-bak" "$oc_real.wren-tmp"; do
             [[ -e "$sidecar" ]] || continue
             if rm -f "$sidecar" 2>/dev/null; then
                 log_info "[oc] removed $sidecar"
@@ -1999,7 +2336,8 @@ cmd_uninstall() {
                 log_info "[codex] sidecar unknown or corrupted; configuration and payload left alone"
             else
                 remove_payload "$CODEX_CMD" "$codex_payload" "codex"
-                for sidecar in "$CODEX_SIDECAR" "$CODEX_SIDECAR.wren-tmp" "$CODEX_CONFIG.wren-bak" "$CODEX_CONFIG.wren-tmp"; do
+                codex_real="$(resolve_target "$CODEX_CONFIG")"
+                for sidecar in "$CODEX_SIDECAR" "$CODEX_SIDECAR.wren-tmp" "$codex_real.wren-bak" "$codex_real.wren-tmp"; do
                     [[ -e "$sidecar" ]] || continue
                     if rm -f "$sidecar" 2>/dev/null; then
                         log_info "[codex] removed $sidecar"
@@ -2031,7 +2369,8 @@ cmd_uninstall() {
             log_err "[qc] python3 not found; $QODER_SETTINGS not touched"
         fi
 
-        for sidecar in "$QODER_SETTINGS.wren-bak" "$QODER_SETTINGS.wren-tmp"; do
+        qc_real="$(resolve_target "$QODER_SETTINGS")"
+        for sidecar in "$qc_real.wren-bak" "$qc_real.wren-tmp"; do
             [[ -e "$sidecar" ]] || continue
             if rm -f "$sidecar" 2>/dev/null; then
                 log_info "[qc] removed $sidecar"
@@ -2054,7 +2393,8 @@ cmd_uninstall() {
             log_err "[agy] python3 not found; $AGY_SETTINGS not touched"
         fi
 
-        for sidecar in "$AGY_SETTINGS.wren-bak" "$AGY_SETTINGS.wren-tmp"; do
+        agy_real="$(resolve_target "$AGY_SETTINGS")"
+        for sidecar in "$agy_real.wren-bak" "$agy_real.wren-tmp"; do
             [[ -e "$sidecar" ]] || continue
             if rm -f "$sidecar" 2>/dev/null; then
                 log_info "[agy] removed $sidecar"
@@ -2083,7 +2423,8 @@ cmd_uninstall() {
         fi
 
         # 清掉 cc 侧的副产物：安装时留的备份，以及写失败可能残留的临时文件
-        for sidecar in "$CLAUDE_SETTINGS.wren-bak" "$CLAUDE_SETTINGS.wren-tmp"; do
+        cc_real="$(resolve_target "$CLAUDE_SETTINGS")"
+        for sidecar in "$cc_real.wren-bak" "$cc_real.wren-tmp"; do
             [[ -e "$sidecar" ]] || continue
             if rm -f "$sidecar" 2>/dev/null; then
                 log_info "[cc] removed $sidecar"
@@ -2120,6 +2461,25 @@ normalize_target() {
             exit 2
             ;;
     esac
+}
+
+normalize_abs_path() {
+    local p="$1" out="" part
+    case "$p" in
+        /*) ;;
+        *) p="$PWD/$p" ;;
+    esac
+    local IFS='/'
+    set -f
+    for part in $p; do
+        case "$part" in
+            ""|.) ;;
+            ..) out="${out%/*}" ;;
+            *) out="$out/$part" ;;
+        esac
+    done
+    set +f
+    printf '%s' "${out:-/}"
 }
 
 main() {
@@ -2182,11 +2542,8 @@ main() {
     OC_SPEC="./plugins/wren-oc.tsx"
     OC_CMD="$OC_DIR/plugins/wren-oc.tsx"
     OC_CORE="$OC_DIR/plugins/wren-oc.ts"
-    local codex_cfg="${CODEX_HOME:-$HOME/.codex}"
-    case "$codex_cfg" in
-        /*) ;;
-        *) codex_cfg="$PWD/$codex_cfg" ;;
-    esac
+    local codex_cfg
+    codex_cfg="$(normalize_abs_path "${CODEX_HOME:-$HOME/.codex}")"
     CODEX_CONFIG="$codex_cfg/config.toml"
     CODEX_CMD="$codex_cfg/wren-codex.py"
     CODEX_SIDECAR="$codex_cfg/.wren-codex-state.json"

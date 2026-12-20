@@ -50,8 +50,17 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
 - **Installer**: copies payloads (hosts never depend on this repo), only touches `statusLine`/`plugin`
   keys and Codex TOML keys, backs up settings once to `<settings>.wren-bak` (Codex uses
   `config.toml.wren-bak` plus `.wren-codex-state.json`), is idempotent, and uninstalls only its own
-  writes. `WREN_PYTHON` (`off`/`auto`/absolute path) picks the cc/qc/agy/codex interpreter and bypasses
-  pyenv shims; Codex uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`) into its server table, and `WREN_AGY_PYTHON` overrides agy only.
+  writes. A non-object `statusLine` that differs from the wren command is refused, not overwritten;
+  backups/tmp files are cleaned through the resolved symlink target; the opencode `plugin` array is
+  edited by JSONC lexical tokens (strings/comments/commas); relative `CODEX_HOME` is normalized to an
+  absolute path. Codex TOML table identity is a key tuple (quoted dotted table names do not collide),
+  dotted keys under managed tables are rejected, `check` also probes the payload directory, key paths
+  allow spaces around dots, and multi-line TOML strings are scanned with quote-run delimiters. Foreign
+  same-name MCP servers are restored per key (`command`/`args` raw statements; old
+  `mcp_block_original` is ignored) and only the two wren-written forms count as ours. `WREN_PYTHON`
+  (`off`/`auto`/absolute path) picks the cc/qc/agy/codex interpreter and bypasses pyenv shims; Codex
+  uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`) into
+  its server table, and `WREN_AGY_PYTHON` overrides agy only.
 
 ## Tests and acceptance
 

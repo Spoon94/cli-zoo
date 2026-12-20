@@ -378,13 +378,15 @@ Codex 0.177.4 的接入是实验特性 `tui_extensions_statusline` 加 MCP statu
 | 时长 / cost | 时长是会话年龄，用 `created_at_ms` 或首条 `session_meta` 时间戳到 now，`age >= 0` 才显示。cost 只取快照可选字段，缺失即隐藏，绝不造数。 |
 | 宽度与 UI 上限 | 宽度取自 herdr `pane layout` 的 `rect.width`：≤65 窄档、≥66 宽档（与 cc/qc/agy 一致）；已知宽度时单行上限 `min(120, width - 2)` display cells（`CODEX_FOOTER_MARGIN_CELLS = 2`），未知宽度保持 120。窄档对齐 agy：行 2 用 `|` 无空格连接 `in/out`（无箭头，如 `12K/3K`）、`◈` 两位 CH、四分位图标 `▂▄▆█` + 整数 ctx%、`⏱` TTFT、去掉 `[1m]` 与 ` · ` 短思考等级（`_THINK_SHORT`）的模型、cost；丢弃 R、CP、时长与精确 ctx%；行 1 保留 cwd/git/herdr/codex 徽标（丢时长）。渲染树限制为 JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16；颜色只用 `statusline.d.ts` 允许的 token。 |
 | 资源与降级 | 单次 `resources/read` 总预算 ≤1.5 秒，其中 herdr 查找 0.25 秒（agent list + pane layout 共享，负缓存 5 秒、正缓存 5 秒）、rollout 扫描 0.25 秒、SQLite 只读共享 0.25 秒、sessions 回退同样受 1.5 秒截止时间约束、git ≤0.8 秒；内存状态按 cwd/thread/rollout/herdr 分 LRU 64（无只写不读的整树缓存），单行 >8 MiB 跳过，单行跳过上限 64 MiB，目标 RSS ≤40 MiB。数据故障返回上次树或最小两行合法 UI tree，只有协议级非法才报 JSON-RPC error；stdin EOF、BrokenPipe、TERM/HUP/INT 先清 git 进程组再 rc=0 退出。 |
-| 安装 / 卸载 | `wren install codex` 写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline]` 的 `command`/`args`、合并 `env_vars`（追加缺少的 `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`，保留已有元素/顺序，按 TOML 字符串数组解析单双引号/尾逗号/多行，不用 JSON 解码，非法数组拒绝且不动配置）、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`；首次备份 `config.toml.wren-bak`，首次写 sidecar `.wren-codex-state.json`（记录 `env_vars_original` 原文或 null；旧 schema-1 sidecar 缺该字段时重装从当前 config.toml 重新采样原文，不当作 null），重装时 command/args/payload_sha256 与全部原始状态均未变则不重写。卸载只删自身键并在仍是安装值时还原 feature；当前 `env_vars` 仍等于原始数组加追加名时还原原始数组（原文逐字节，原始为 null 则删除键），只剩我们的键时删空表，其它元素不动；缺失或损坏 sidecar 时保守不删。`WREN_PYTHON=auto` 复用 `pick_python`，无 shim 写 `command=payload` 并省略 args，有 shim 或显式路径写 `command+args`。安装后重启 TUI，在 `/experimental` 开启 Custom status line，再用 `/statusline` 选择 provider。 |
+| 安装 / 卸载 | `wren install codex` 写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline]` 的 `command`/`args`、合并 `env_vars`（追加缺少的 `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`，保留已有元素/顺序，按 TOML 字符串数组解析单双引号/尾逗号/多行，不用 JSON 解码，非法数组拒绝且不动配置）、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`；备份 `config.toml.wren-bak`（写在解引用后的真实路径一侧），写 sidecar `.wren-codex-state.json`（记录 `env_vars_original` 原文或 null；旧 schema-1 sidecar 缺该字段时重装从当前 config.toml 重新采样原文，不当作 null）；重装时 command/args/payload_sha256 与全部原始状态均未变则保持 sidecar 字节不变，任一变化则重写（C7-2）。卸载只删自身键并在仍是安装值时还原 feature；当前 `command`/`args` 仍等于我们写的值时，用 `mcp_command_original`/`mcp_args_original` 原文逐键还原（原本没有 args 就删掉我们加的那条，语句保证以换行结尾），表内其它键与用户安装后新增的键一律不动，旧 sidecar 的 `mcp_block_original` 读取时忽略；当前 `env_vars` 仍等于原始数组加追加名时还原原始数组（原文逐字节，原始为 null 则删除键），只剩我们的键时删空表；缺失或损坏 sidecar 时保守不删。表身份用键元组（`["mcp_servers.wren-statusline"]` 不与 `[mcp_servers.wren-statusline]` 碰撞，`[mcp_servers."a.b"]` 与 `[mcp_servers.a.b]` 并存）；根级与 `[mcp_servers]`/`[tui]`/`[features]` 下以管理键为首段的点号键拒绝；`check` 同时探测 payload 目录可写；相对 `CODEX_HOME` 规范化为绝对路径；点号两侧空白合法，多行字符串按定界引号识别（`#` 不当尾注释复制）；丢失 sidecar 的旧安装只认 `command == payload` 且无 args，或 `args == ["-u", payload]` 两种形态。`WREN_PYTHON=auto` 复用 `pick_python`，无 shim 写 `command=payload` 并省略 args，有 shim 或显式路径写 `command+args`。安装后重启 TUI，在 `/experimental` 开启 Custom status line，再用 `/statusline` 选择 provider。 |
 
 ## 安装器行为
 
-改配置之前会先校验。`settings.json` 解析失败、或它所在目录不可写，都在产生任何副作用之前 exit 1。
+改配置之前会先校验。`settings.json` 解析失败、顶层不是对象、`statusLine` 不是对象且不等于要写的命令、
+或它所在目录不可写，都在产生任何副作用之前 exit 1。
 写入时只动 `statusLine` 一个键，其余键和它们的顺序原样保留，已有 `statusLine` 是对象时往里合并。
-首次安装把原文件留底到 `<settings>.wren-bak`，重复安装不覆盖。落盘是写 `.wren-tmp` 再 `os.replace`。
+首次安装把原文件留底到 `<settings>.wren-bak`，重复安装不覆盖；卸载按解引用后的真实路径清理
+`.wren-bak` / `.wren-tmp`（cc/qc/agy/oc/codex 一致）。落盘是写 `.wren-tmp` 再 `os.replace`。
 
 卸载只删自己的东西。目标链接不是指向本工具 payload 的、`statusLine` 不指向 `wren-cc` 的，只提示
 `left alone` 不动。`install` 和 `uninstall` 重复执行都退出 0。
@@ -408,7 +410,10 @@ wren 的裸路径（单引号完整路径串）就认（T160-T163、T181/T182 �
 oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<tui 配置同目录>/plugins/`，
 并在 `tui.json` / `tui.jsonc` 的 `plugin` 数组里加一条 `./plugins/wren-oc.tsx`。因为宿主只把 TUI 插件当 npm 包安装
 （`opencode plugin <本地文件>` 会找 `package.json` 而失败），配置是 wren 自己做**文本级定向编辑**：
-保留注释与排版，不重新序列化；多行数组插到首元素前一行，行内数组插到 `[` 后，因此卸载能逐字节还原。
+保留注释与排版，不重新序列化；用 JSONC 词法扫描（字符串转义、行/块注释、空白、逗号）定位 `plugin`
+数组元素边界，插入/删除按词法单元区间操作：对象插入的逗号落在最后一个值词法单元之后、其后注释之前；
+删除元素连同相邻逗号一起删（优先前面的），空数组、多行、CRLF、尾随逗号都处理；无注释结果须为合法 JSON，
+有注释时剥注释后须为合法 JSON。
 未显式设 `OPENCODE_TUI_CONFIG` 时：已存在的 `tui.jsonc` 优先接管（用户手写的那个），两个都没有则新建 `tui.json`。
 宿主两个文件都读并分层合并，所以只改其中一个不会跟另一个打架。卸载后可能留下空的 `"plugin": []`（宿主视为无插件）。
 
