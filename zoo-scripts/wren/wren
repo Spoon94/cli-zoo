@@ -785,6 +785,7 @@ backup_path = cfg_path + ".wren-bak"
 SCHEMA = 1
 PROVIDER_VAL = '{server="wren-statusline",tool="statusline"}'
 SERVER_TABLE = "mcp_servers.wren-statusline"
+OUR_ENV_VARS = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]
 
 
 def fail(msg):
@@ -1240,6 +1241,32 @@ def restore_stmt(text, table, key, original_raw):
     return "".join(lines)
 
 
+def restore_or_insert(text, table, key, original_raw, after_key=None):
+    """Per-key restore: replace an existing statement in place, or re-insert
+    a removed original statement (e.g. args dropped by a bare-payload
+    install) without touching other keys in the table."""
+    doc = parse_doc(text)
+    st = find_stmt(doc, table, key)
+    if st is not None:
+        return restore_stmt(text, table, key, original_raw)
+    tbl = find_table(doc, table)
+    if tbl is None:
+        return text
+    repl = split_lines(original_raw)
+    if repl and not repl[-1].endswith("\n") and tbl["header_i"] + 1 < len(doc["lines"]):
+        repl[-1] = repl[-1] + doc["eol"]
+    lines = doc["lines"][:]
+    idx = tbl["header_i"] + 1
+    if after_key:
+        ast = find_stmt(doc, table, after_key)
+        if ast is not None:
+            idx = ast["last"] + 1
+    if idx > 0 and lines and not lines[idx - 1].endswith("\n"):
+        lines[idx - 1] = lines[idx - 1] + doc["eol"]
+    lines[idx:idx] = repl
+    return "".join(lines)
+
+
 def probe_parent(path):
     parent = os.path.dirname(path) or "."
     probe_dir = parent
@@ -1284,6 +1311,125 @@ def dec_args(val):
         return None
 
 
+def _toml_basic_string(s, i):
+    out = []
+    n = len(s)
+    i += 1
+    while i < n:
+        ch = s[i]
+        if ch == '"':
+            return "".join(out), i + 1
+        if ch == "\\":
+            if i + 1 >= n:
+                raise ValueError("unterminated escape")
+            e = s[i + 1]
+            simple = {"b": "\b", "t": "\t", "n": "\n", "f": "\f",
+                      "r": "\r", '"': '"', "\\": "\\"}
+            if e in simple:
+                out.append(simple[e])
+                i += 2
+                continue
+            if e in ("u", "U"):
+                ln = 4 if e == "u" else 8
+                hx = s[i + 2:i + 2 + ln]
+                if len(hx) != ln or any(c not in "0123456789abcdefABCDEF"
+                                        for c in hx):
+                    raise ValueError("bad unicode escape")
+                cp = int(hx, 16)
+                if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                    raise ValueError("bad unicode scalar")
+                out.append(chr(cp))
+                i += 2 + ln
+                continue
+            raise ValueError("unknown escape")
+        if ch in "\r\n":
+            raise ValueError("newline in basic string")
+        out.append(ch)
+        i += 1
+    raise ValueError("unterminated basic string")
+
+
+def parse_toml_string_array(val):
+    """Parse a TOML array of strings (single/double quotes, trailing comma,
+    multi-line). No JSON decoder: reject anything that is not a string array."""
+    s = val.strip()
+    if len(s) < 2 or s[0] != "[" or s[-1] != "]":
+        raise ValueError("not a TOML string array")
+    i = 1
+    end = len(s) - 1
+    out = []
+    while i < end and s[i] in " \t\r\n":
+        i += 1
+    if i == end:
+        return out
+    while True:
+        while i < end and s[i] in " \t\r\n":
+            i += 1
+        if i >= end:
+            raise ValueError("unterminated array")
+        ch = s[i]
+        if ch == '"':
+            item, i = _toml_basic_string(s, i)
+        elif ch == "'":
+            j = s.find("'", i + 1)
+            if j < 0 or j > end:
+                raise ValueError("unterminated literal string")
+            item = s[i + 1:j]
+            if "\n" in item or "\r" in item:
+                raise ValueError("newline in literal string")
+            i = j + 1
+        else:
+            raise ValueError("array elements must be strings")
+        out.append(item)
+        while i < end and s[i] in " \t\r\n":
+            i += 1
+        if i == end:
+            return out
+        if s[i] != ",":
+            raise ValueError("expected comma")
+        i += 1
+        while i < end and s[i] in " \t\r\n":
+            i += 1
+        if i == end:
+            return out
+        if s[i] == ",":
+            raise ValueError("empty array element")
+
+
+def env_vars_value(doc, st):
+    return parse_toml_string_array(stmt_value(doc, st))
+
+
+def env_vars_raw(doc, st):
+    return stmt_raw(doc, st) if st is not None else None
+
+
+def merge_env_vars(names):
+    merged = list(names)
+    for n in OUR_ENV_VARS:
+        if n not in merged:
+            merged.append(n)
+    return merged
+
+
+def env_vars_array_toml(names):
+    return "[" + ", ".join(json.dumps(n, ensure_ascii=False) for n in names) + "]"
+
+
+def sidecar_state_changed(old, new):
+    keys = ("command", "args", "payload_sha256", "feature_original",
+            "provider_original", "mcp_command_original", "mcp_args_original",
+            "mcp_block_original", "orig_no_trailing_newline", "tables_existed")
+    for k in keys:
+        if old.get(k) != new.get(k):
+            return True
+    if "env_vars_original" not in old:
+        return True
+    if old.get("env_vars_original") != new.get("env_vars_original"):
+        return True
+    return False
+
+
 def reject_root_dotted(doc):
     for st in doc["stmts"]:
         if st["table"] == "" and len(st["key"]) >= 2 and st["key"][0] in (
@@ -1300,7 +1446,10 @@ def _sidecar_valid(state):
             and (state.get("args") is None
                  or (isinstance(state.get("args"), list)
                      and all(isinstance(a, str) for a in state.get("args"))))
-            and isinstance(state.get("tables_existed"), dict))
+            and isinstance(state.get("tables_existed"), dict)
+            and ("env_vars_original" not in state
+                 or state.get("env_vars_original") is None
+                 or isinstance(state.get("env_vars_original"), str)))
 
 
 resolved = resolve_link(cfg_path)
@@ -1319,7 +1468,11 @@ def read_config():
 if mode == "check":
     text = read_config()
     try:
-        reject_root_dotted(parse_doc(text))
+        doc = parse_doc(text)
+        reject_root_dotted(doc)
+        env_st = find_stmt(doc, SERVER_TABLE, "env_vars")
+        if env_st is not None:
+            env_vars_value(doc, env_st)
     except ValueError as exc:
         fail("%s is not valid TOML, refusing to touch it: %s" % (cfg_path, exc))
     probe_parent(resolved)
@@ -1330,6 +1483,8 @@ if mode == "write":
     try:
         doc = parse_doc(text)
         reject_root_dotted(doc)
+        env_st = find_stmt(doc, SERVER_TABLE, "env_vars")
+        existing_env_names = env_vars_value(doc, env_st) if env_st is not None else []
     except ValueError as exc:
         fail("%s is not valid TOML, refusing to touch it: %s" % (cfg_path, exc))
     if not py_path:
@@ -1357,6 +1512,7 @@ if mode == "write":
     }
     feature_original = stmt_raw(doc, feat_st) if feat_st is not None else None
     provider_original = stmt_raw(doc, prov_st) if prov_st is not None else None
+    env_vars_original = env_vars_raw(doc, env_st)
     mcp_command_original = None
     mcp_args_original = None
     mcp_block_original = None
@@ -1367,6 +1523,11 @@ if mode == "write":
         mcp_block_original = old_state.get("mcp_block_original")
         orig_no_trailing_newline = bool(
             old_state.get("orig_no_trailing_newline", False))
+        # Upgrade from a schema-1 sidecar that predates env_vars management:
+        # re-sample the current config's raw env_vars instead of treating the
+        # missing field as null (which would delete a user array on uninstall).
+        if "env_vars_original" in old_state:
+            env_vars_original = old_state.get("env_vars_original")
     elif not sidecar_exists and srv_tbl is not None:
         cmd_st = find_stmt(doc, SERVER_TABLE, "command")
         args_st = find_stmt(doc, SERVER_TABLE, "args")
@@ -1395,6 +1556,10 @@ if mode == "write":
         new_text = set_key(new_text, SERVER_TABLE, "args", args_val)
     else:
         new_text = remove_key(new_text, SERVER_TABLE, "args")
+    merged_env = merge_env_vars(existing_env_names)
+    if env_st is None or merged_env != existing_env_names:
+        new_text = set_key(new_text, SERVER_TABLE, "env_vars",
+                           env_vars_array_toml(merged_env))
     try:
         parse_doc(new_text)
     except ValueError as exc:
@@ -1459,27 +1624,28 @@ if mode == "write":
                 "mcp_command_original": mcp_command_original,
                 "mcp_args_original": mcp_args_original,
                 "mcp_block_original": mcp_block_original,
+                "env_vars_original": env_vars_original,
                 "orig_no_trailing_newline": orig_no_trailing_newline,
                 "tables_existed": flags,
             })
         elif old_valid:
-            if (old_state.get("command") != command
-                    or old_state.get("args") != args
-                    or old_state.get("payload_sha256") != digest):
-                _write_sidecar({
-                    "schema": SCHEMA,
-                    "payload_sha256": digest,
-                    "command": command,
-                    "args": args,
-                    "feature_original": old_state.get("feature_original"),
-                    "provider_original": old_state.get("provider_original"),
-                    "mcp_command_original": old_state.get("mcp_command_original"),
-                    "mcp_args_original": old_state.get("mcp_args_original"),
-                    "mcp_block_original": old_state.get("mcp_block_original"),
-                    "orig_no_trailing_newline": bool(
-                        old_state.get("orig_no_trailing_newline", False)),
-                    "tables_existed": old_state.get("tables_existed"),
-                })
+            new_state = {
+                "schema": SCHEMA,
+                "payload_sha256": digest,
+                "command": command,
+                "args": args,
+                "feature_original": old_state.get("feature_original"),
+                "provider_original": old_state.get("provider_original"),
+                "mcp_command_original": old_state.get("mcp_command_original"),
+                "mcp_args_original": old_state.get("mcp_args_original"),
+                "mcp_block_original": old_state.get("mcp_block_original"),
+                "env_vars_original": env_vars_original,
+                "orig_no_trailing_newline": bool(
+                    old_state.get("orig_no_trailing_newline", False)),
+                "tables_existed": old_state.get("tables_existed"),
+            }
+            if sidecar_state_changed(old_state, new_state):
+                _write_sidecar(new_state)
         # invalid/corrupt existing sidecar: leave untouched, do not
         # fabricate original state.
     except OSError as exc:
@@ -1499,7 +1665,10 @@ if mode == "uninstall":
             or not (state.get("args") is None
                     or (isinstance(state.get("args"), list)
                         and all(isinstance(a, str) for a in state.get("args"))))
-            or not isinstance(state.get("tables_existed"), dict)):
+            or not isinstance(state.get("tables_existed"), dict)
+            or not ("env_vars_original" not in state
+                    or state.get("env_vars_original") is None
+                    or isinstance(state.get("env_vars_original"), str))):
         print("conservative")
         sys.exit(0)
     text = read_config()
@@ -1524,19 +1693,56 @@ if mode == "uninstall":
     if mcp_ours:
         cmd_orig = state.get("mcp_command_original")
         args_orig = state.get("mcp_args_original")
-        block_orig = state.get("mcp_block_original")
-        if block_orig is not None and (cmd_orig is not None or args_orig is not None):
-            doc = parse_doc(new_text)
-            tbl = find_table(doc, SERVER_TABLE)
-            if tbl is not None:
-                lines = doc["lines"][:tbl["header_i"]] + split_lines(block_orig) + \
-                    doc["lines"][tbl["end_i"]:]
-                new_text = "".join(lines)
+        if isinstance(cmd_orig, str):
+            new_text = restore_or_insert(new_text, SERVER_TABLE, "command",
+                                         cmd_orig)
         else:
             new_text = remove_key(new_text, SERVER_TABLE, "command")
+        if isinstance(args_orig, str):
+            after_key = "command" if isinstance(cmd_orig, str) else None
+            block_orig = state.get("mcp_block_original")
+            if after_key and isinstance(block_orig, str):
+                try:
+                    bdoc = parse_doc(block_orig)
+                    bcmd = find_stmt(bdoc, SERVER_TABLE, "command")
+                    bargs = find_stmt(bdoc, SERVER_TABLE, "args")
+                    if bcmd is not None and bargs is not None \
+                            and bargs["first"] < bcmd["first"]:
+                        after_key = None
+                except ValueError:
+                    pass
+            new_text = restore_or_insert(new_text, SERVER_TABLE, "args",
+                                         args_orig, after_key=after_key)
+        else:
             new_text = remove_key(new_text, SERVER_TABLE, "args")
-            new_text = maybe_drop_empty_table(new_text, SERVER_TABLE,
-                                              bool(flags.get(SERVER_TABLE, False)))
+    # env_vars: restore original raw array only when current still equals
+    # original + the names we appended; original null means delete the key.
+    if "env_vars_original" in state:
+        orig_raw = state.get("env_vars_original")
+        cur_doc = parse_doc(new_text)
+        cur_env_st = find_stmt(cur_doc, SERVER_TABLE, "env_vars")
+        if cur_env_st is not None:
+            try:
+                cur_names = env_vars_value(cur_doc, cur_env_st)
+                if orig_raw is None:
+                    orig_names = []
+                else:
+                    odoc = parse_doc(orig_raw)
+                    ost = find_stmt(odoc, "", "env_vars")
+                    if ost is None:
+                        raise ValueError("original env_vars raw missing")
+                    orig_names = env_vars_value(odoc, ost)
+                if cur_names == merge_env_vars(orig_names):
+                    if orig_raw is None:
+                        new_text = remove_key(new_text, SERVER_TABLE, "env_vars")
+                    else:
+                        new_text = restore_stmt(new_text, SERVER_TABLE,
+                                                "env_vars", orig_raw)
+            except ValueError:
+                pass
+    if mcp_ours:
+        new_text = maybe_drop_empty_table(new_text, SERVER_TABLE,
+                                          bool(flags.get(SERVER_TABLE, False)))
     # provider: restore original only if still our installed value
     doc = parse_doc(new_text)
     prov_st = find_stmt(doc, "tui", "status_line_provider")

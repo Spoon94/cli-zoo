@@ -2158,6 +2158,31 @@ def test_install(spawn, base_env, home, tmp, script):
             "B1a foreign server not restored byte-for-byte: %r" % open(cfg).read()
     except AssertionError as exc:
         c10_fail.append(str(exc))
+    # B1c: per-key restore keeps unknown keys added/modified after install
+    try:
+        ch = os.path.join(tmp, "c10-b1-foreign-keys")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                'command = "/opt/wrapper"\n'
+                'args = ["--real", "/some/path"]\n'
+                'keep = "yes"\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        text = text.replace('keep = "yes"', 'keep = "changed"\nadded = 7')
+        assert "added = 7" in text, text
+        open(cfg, "w", encoding="utf-8").write(text)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read()
+        assert 'command = "/opt/wrapper"' in after, after
+        assert 'args = ["--real", "/some/path"]' in after, after
+        assert 'keep = "changed"' in after and "added = 7" in after, \
+            "B1c unknown keys wiped by block restore: %r" % after
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
     # B1b: old install with lost sidecar is treated as ours (no residue)
     try:
         ch = os.path.join(tmp, "c10-b1-lost")
@@ -2232,6 +2257,174 @@ def test_install(spawn, base_env, home, tmp, script):
     except AssertionError as exc:
         c10_fail.append(str(exc))
     assert not c10_fail, "C10 install failures: " + " | ".join(c10_fail)
+
+    # ---- C11: env_vars merge/restore + old schema-1 upgrade ----
+    import ast as _ast
+    c11_fail = []
+
+    def _c11_env_val(text):
+        m = re.search(r'env_vars\s*=\s*(\[[^\]]*\])', text, re.S)
+        assert m is not None, "env_vars missing in %r" % text
+        return _ast.literal_eval(m.group(1))
+
+    def _c11_env_case(name, fn):
+        try:
+            fn()
+        except AssertionError as exc:
+            c11_fail.append("%s: %s" % (name, exc))
+
+    def _c11_env_fresh():
+        ch = os.path.join(tmp, "c11-env-fresh")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        cfg = os.path.join(ch, "config.toml")
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        text = open(cfg, encoding="utf-8").read()
+        assert _c11_env_val(text) == ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+        st = json.load(open(sc, encoding="utf-8"))
+        assert "env_vars_original" in st and st["env_vars_original"] is None, st
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+        assert "env_vars" not in after and "wren-statusline" not in after, after
+
+    def _c11_env_existing():
+        ch = os.path.join(tmp, "c11-env-existing")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("# top\n"
+                "[features]\n"
+                "tui_extensions_statusline = false\n"
+                "\n"
+                "[mcp_servers.wren-statusline]\n"
+                'env_vars = ["KEEP", "OTHER",]\n'
+                "\n"
+                "[other]\n"
+                "x = 1\n")
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        assert _c11_env_val(text) == [
+            "KEEP", "OTHER", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        st = json.load(open(sc, encoding="utf-8"))
+        assert st.get("env_vars_original") == 'env_vars = ["KEEP", "OTHER",]\n', st
+        before = open(cfg, "rb").read()
+        sc_before = open(sc, "rb").read()
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == before, "env_vars reinstall changed config"
+        assert open(sc, "rb").read() == sc_before, "env_vars reinstall changed sidecar"
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "env_vars uninstall not byte-exact: %r" % open(cfg).read()
+
+    def _c11_env_single():
+        ch = os.path.join(tmp, "c11-env-single")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                "env_vars = [\n"
+                "  'SINGLE_A',\n"
+                "  'SINGLE_B',\n"
+                "]\n")
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        assert _c11_env_val(text) == [
+            "SINGLE_A", "SINGLE_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "single-quoted env_vars not restored: %r" % open(cfg).read()
+
+    def _c11_env_reject():
+        bads = ['env_vars = ["A", 1]', 'env_vars = ["A" "B"]',
+                'env_vars = "A"']
+        for i, bad in enumerate(bads):
+            ch = os.path.join(tmp, "c11-env-bad-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            body = ("[features]\ntui_extensions_statusline = false\n"
+                    "[mcp_servers.wren-statusline]\n" + bad + "\n")
+            open(cfg, "w", encoding="utf-8").write(body)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 1, "bad env_vars accepted: %r rc=%r" % (bad, rc)
+            assert "refusing to touch it" in err, err
+            assert open(cfg, encoding="utf-8").read() == body, \
+                "bad env_vars changed config"
+            assert os.listdir(ch) == ["config.toml"], \
+                "bad env_vars left side effects: %r" % os.listdir(ch)
+
+    def _c11_env_upgrade():
+        ch = os.path.join(tmp, "c11-env-upgrade")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("# top\n"
+                "[features]\n"
+                "tui_extensions_statusline = false\n"
+                "\n"
+                "[tui]\n"
+                'status_line_provider = {server="old",tool="old"}\n'
+                "\n"
+                "[mcp_servers.wren-statusline]\n"
+                'env_vars = ["USER_A", "USER_B",]\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        st = json.load(open(sc, encoding="utf-8"))
+        assert "env_vars_original" in st, "new sidecar missing env_vars_original"
+        del st["env_vars_original"]
+        open(sc, "w", encoding="utf-8").write(json.dumps(st))
+        cur = open(cfg, encoding="utf-8").read()
+        reverted = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                          'env_vars = ["USER_A", "USER_B",]', cur, count=1)
+        open(cfg, "w", encoding="utf-8").write(reverted)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st2 = json.load(open(sc, encoding="utf-8"))
+        assert st2.get("env_vars_original") == \
+            'env_vars = ["USER_A", "USER_B",]\n', st2
+        merged = open(cfg, encoding="utf-8").read()
+        assert _c11_env_val(merged) == [
+            "USER_A", "USER_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], merged
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "old-sidecar upgrade uninstall not byte-exact: %r" % open(cfg).read()
+
+    def _c11_env_user_change():
+        ch = os.path.join(tmp, "c11-env-userchange")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                'env_vars = ["USER_A",]\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        text2 = text.replace(
+            '["USER_A", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]',
+            '["USER_A", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "USER_NEW"]')
+        assert text2 != text, text
+        open(cfg, "w", encoding="utf-8").write(text2)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read()
+        assert "USER_NEW" in after and "HERDR_SOCKET_PATH" in after, after
+
+    _c11_env_case("fresh", _c11_env_fresh)
+    _c11_env_case("existing", _c11_env_existing)
+    _c11_env_case("single", _c11_env_single)
+    _c11_env_case("reject", _c11_env_reject)
+    _c11_env_case("upgrade", _c11_env_upgrade)
+    _c11_env_case("userchange", _c11_env_user_change)
+    assert not c11_fail, "C11 install failures: " + " | ".join(c11_fail)
 
     ev_ok = ig.evidence()
     assert ev_ok, "installer left residual children or new zombies"
