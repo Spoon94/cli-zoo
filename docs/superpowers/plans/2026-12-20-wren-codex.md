@@ -290,3 +290,4 @@
 | 2026-12-21 | C12a 最终修复 | 通过 | 提交 5ebd034 修复安装器 JSONC/TOML 边界；lumen 终审发现 CRLF 混合与 rollout 两个 P2，提交 15500b7 修复原 EOL/注释/尾逗号逐字节还原、sessions 候选截止排序和同 inode rollout 内容指纹刷新。红绿证据：JSONC 0/23、TOML 0/40，Codex 六模式全 PASS，全量套件 Total 214、Pass 213、Fail 0、Skip 1 |
 | 2026-12-21 | G4 最终终审 | 双通过 | north 在 5ebd034 上首次通过，lumen 对 5ebd034 退回 1 个 P1 与 2 个 P2；15500b7 修复后 north 复审通过，lumen 最终复审通过。最终头独立验证：herdr/窄档/超时/负缓存全 PASS，JSONC 0/23，TOML 0/40，六模式残余进程/进程组/僵尸均为 0，全量 214/213/0/1 |
 | 2026-12-21 | G3 | 已完成 | 按用户目标：C9 到 C12a、README 指标逐项文档、独立差分与最终双架构师复审均完成。下一步推送 `fix/wren-install-file-mode` 并以新 PR 等待用户审核，不合并、不推 main |
+| 2026-12-21 | 最终头确认（north） | 通过 | north 在 HEAD 16bc90c 上确认 15500b7 的 CRLF JSONC、sessions 候选、同 inode rollout 三处修复无新问题；独立证据闭环为 JSONC 0/23、TOML 0/40、六模式全 PASS、全量 214/213/0/1。north 与 lumen 均已在最终修复头通过 |
