@@ -1284,6 +1284,25 @@ def dec_args(val):
         return None
 
 
+def reject_root_dotted(doc):
+    for st in doc["stmts"]:
+        if st["table"] == "" and len(st["key"]) >= 2 and st["key"][0] in (
+                "tui", "features", "mcp_servers"):
+            key = ".".join(st["key"])
+            raise ValueError(
+                "root dotted key %s is not allowed; use a [%s] table header "
+                "instead" % (key, ".".join(st["key"][:-1])))
+
+
+def _sidecar_valid(state):
+    return (isinstance(state, dict) and state.get("schema") == SCHEMA
+            and isinstance(state.get("command"), str)
+            and (state.get("args") is None
+                 or (isinstance(state.get("args"), list)
+                     and all(isinstance(a, str) for a in state.get("args"))))
+            and isinstance(state.get("tables_existed"), dict))
+
+
 resolved = resolve_link(cfg_path)
 
 
@@ -1300,7 +1319,7 @@ def read_config():
 if mode == "check":
     text = read_config()
     try:
-        parse_doc(text)
+        reject_root_dotted(parse_doc(text))
     except ValueError as exc:
         fail("%s is not valid TOML, refusing to touch it: %s" % (cfg_path, exc))
     probe_parent(resolved)
@@ -1310,6 +1329,7 @@ if mode == "write":
     text = read_config()
     try:
         doc = parse_doc(text)
+        reject_root_dotted(doc)
     except ValueError as exc:
         fail("%s is not valid TOML, refusing to touch it: %s" % (cfg_path, exc))
     if not py_path:
@@ -1318,15 +1338,52 @@ if mode == "write":
     else:
         command = py_path
         args = ["-u", payload]
+    sidecar_exists = os.path.exists(sidecar_path)
+    old_state = None
+    if sidecar_exists:
+        try:
+            with open(sidecar_path, "r", encoding="utf-8") as fh:
+                old_state = json.load(fh)
+        except Exception:
+            old_state = None
+    old_valid = _sidecar_valid(old_state)
     feat_st = find_stmt(doc, "features", "tui_extensions_statusline")
     prov_st = find_stmt(doc, "tui", "status_line_provider")
+    srv_tbl = find_table(doc, SERVER_TABLE)
     flags = {
         "features": find_table(doc, "features") is not None,
         "tui": find_table(doc, "tui") is not None,
-        SERVER_TABLE: find_table(doc, SERVER_TABLE) is not None,
+        SERVER_TABLE: srv_tbl is not None,
     }
     feature_original = stmt_raw(doc, feat_st) if feat_st is not None else None
     provider_original = stmt_raw(doc, prov_st) if prov_st is not None else None
+    mcp_command_original = None
+    mcp_args_original = None
+    mcp_block_original = None
+    orig_no_trailing_newline = bool(text) and not text.endswith("\n")
+    if old_valid:
+        mcp_command_original = old_state.get("mcp_command_original")
+        mcp_args_original = old_state.get("mcp_args_original")
+        mcp_block_original = old_state.get("mcp_block_original")
+        orig_no_trailing_newline = bool(
+            old_state.get("orig_no_trailing_newline", False))
+    elif not sidecar_exists and srv_tbl is not None:
+        cmd_st = find_stmt(doc, SERVER_TABLE, "command")
+        args_st = find_stmt(doc, SERVER_TABLE, "args")
+        cmd_val = dec_str(stmt_value(doc, cmd_st)) if cmd_st is not None else None
+        args_val = dec_args(stmt_value(doc, args_st)) if args_st is not None else None
+        ours = (cmd_val == payload
+                or (isinstance(args_val, list) and payload in args_val))
+        if ours:
+            flags[SERVER_TABLE] = False   # lost-sidecar old install: drop on uninstall
+        else:
+            if cmd_st is not None:
+                mcp_command_original = stmt_raw(doc, cmd_st)
+            if args_st is not None:
+                mcp_args_original = stmt_raw(doc, args_st)
+            if mcp_command_original is not None or mcp_args_original is not None:
+                mcp_block_original = "".join(
+                    doc["lines"][srv_tbl["header_i"]:srv_tbl["end_i"]])
 
     new_text = set_key(text, "features", "tui_extensions_statusline", "true")
     new_text = set_key(new_text, "tui", "status_line_provider", PROVIDER_VAL)
@@ -1343,21 +1400,11 @@ if mode == "write":
     except ValueError as exc:
         fail("internal TOML edit produced invalid text: %s" % exc)
 
-    sidecar_exists = os.path.exists(sidecar_path)
     try:
         with open(payload, "rb") as fh:
             digest = hashlib.sha256(fh.read()).hexdigest()
     except OSError:
         digest = ""
-
-    def _sidecar_valid(state):
-        return (isinstance(state, dict) and state.get("schema") == SCHEMA
-                and isinstance(state.get("command"), str)
-                and (state.get("args") is None
-                     or (isinstance(state.get("args"), list)
-                         and all(isinstance(a, str)
-                                 for a in state.get("args"))))
-                and isinstance(state.get("tables_existed"), dict))
 
     def _write_sidecar(state):
         sdir = os.path.dirname(sidecar_path) or "."
@@ -1385,14 +1432,21 @@ if mode == "write":
         parent = os.path.dirname(resolved) or "."
         if parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
-        if new_text != text or not os.path.exists(resolved):
+        existed_before = os.path.exists(resolved)
+        if new_text != text or not existed_before:
             tmp = resolved + ".wren-tmp"
             with open(tmp, "w", encoding="utf-8", newline="") as fh:
                 fh.write(new_text)
-            try:
-                os.chmod(tmp, os.stat(resolved).st_mode)
-            except OSError:
-                pass
+            if existed_before:
+                try:
+                    os.chmod(tmp, os.stat(resolved).st_mode)
+                except OSError:
+                    pass
+            else:
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
             os.replace(tmp, resolved)
         if not sidecar_exists:
             _write_sidecar({
@@ -1402,30 +1456,32 @@ if mode == "write":
                 "args": args,
                 "feature_original": feature_original,
                 "provider_original": provider_original,
+                "mcp_command_original": mcp_command_original,
+                "mcp_args_original": mcp_args_original,
+                "mcp_block_original": mcp_block_original,
+                "orig_no_trailing_newline": orig_no_trailing_newline,
                 "tables_existed": flags,
             })
-        else:
-            old_state = None
-            try:
-                with open(sidecar_path, "r", encoding="utf-8") as fh:
-                    old_state = json.load(fh)
-            except Exception:
-                old_state = None
-            if _sidecar_valid(old_state):
-                if (old_state.get("command") != command
-                        or old_state.get("args") != args
-                        or old_state.get("payload_sha256") != digest):
-                    _write_sidecar({
-                        "schema": SCHEMA,
-                        "payload_sha256": digest,
-                        "command": command,
-                        "args": args,
-                        "feature_original": old_state.get("feature_original"),
-                        "provider_original": old_state.get("provider_original"),
-                        "tables_existed": old_state.get("tables_existed"),
-                    })
-            # invalid/corrupt existing sidecar: leave untouched, do not
-            # fabricate original state.
+        elif old_valid:
+            if (old_state.get("command") != command
+                    or old_state.get("args") != args
+                    or old_state.get("payload_sha256") != digest):
+                _write_sidecar({
+                    "schema": SCHEMA,
+                    "payload_sha256": digest,
+                    "command": command,
+                    "args": args,
+                    "feature_original": old_state.get("feature_original"),
+                    "provider_original": old_state.get("provider_original"),
+                    "mcp_command_original": old_state.get("mcp_command_original"),
+                    "mcp_args_original": old_state.get("mcp_args_original"),
+                    "mcp_block_original": old_state.get("mcp_block_original"),
+                    "orig_no_trailing_newline": bool(
+                        old_state.get("orig_no_trailing_newline", False)),
+                    "tables_existed": old_state.get("tables_existed"),
+                })
+        # invalid/corrupt existing sidecar: leave untouched, do not
+        # fabricate original state.
     except OSError as exc:
         fail("cannot write %s: %s" % (cfg_path, exc.strerror or exc))
     print(backup or "")
@@ -1466,10 +1522,21 @@ if mode == "uninstall":
             if dec_args(stmt_value(doc, args_st)) == state["args"]:
                 mcp_ours = True
     if mcp_ours:
-        new_text = remove_key(new_text, SERVER_TABLE, "command")
-        new_text = remove_key(new_text, SERVER_TABLE, "args")
-        new_text = maybe_drop_empty_table(new_text, SERVER_TABLE,
-                                          bool(flags.get(SERVER_TABLE, False)))
+        cmd_orig = state.get("mcp_command_original")
+        args_orig = state.get("mcp_args_original")
+        block_orig = state.get("mcp_block_original")
+        if block_orig is not None and (cmd_orig is not None or args_orig is not None):
+            doc = parse_doc(new_text)
+            tbl = find_table(doc, SERVER_TABLE)
+            if tbl is not None:
+                lines = doc["lines"][:tbl["header_i"]] + split_lines(block_orig) + \
+                    doc["lines"][tbl["end_i"]:]
+                new_text = "".join(lines)
+        else:
+            new_text = remove_key(new_text, SERVER_TABLE, "command")
+            new_text = remove_key(new_text, SERVER_TABLE, "args")
+            new_text = maybe_drop_empty_table(new_text, SERVER_TABLE,
+                                              bool(flags.get(SERVER_TABLE, False)))
     # provider: restore original only if still our installed value
     doc = parse_doc(new_text)
     prov_st = find_stmt(doc, "tui", "status_line_provider")
@@ -1485,6 +1552,11 @@ if mode == "uninstall":
                                 state.get("feature_original"))
     new_text = maybe_drop_empty_table(new_text, "features",
                                       bool(flags.get("features", False)))
+    if state.get("orig_no_trailing_newline"):
+        if new_text.endswith("\r\n"):
+            new_text = new_text[:-2]
+        elif new_text.endswith("\n"):
+            new_text = new_text[:-1]
     try:
         parse_doc(new_text)
     except ValueError:

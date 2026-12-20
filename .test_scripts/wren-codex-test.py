@@ -2100,6 +2100,113 @@ def test_install(spawn, base_env, home, tmp, script):
         c72_fail.append(str(exc))
     assert not c72_fail, " | ".join(c72_fail)
 
+    # ---- C10 B1-B4 regression assertions ----
+    c10_fail = []
+    # B1a: foreign same-name server restored byte-for-byte on uninstall
+    try:
+        ch = os.path.join(tmp, "c10-b1-foreign")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("# top comment\n"
+                "[features]\n"
+                "tui_extensions_statusline = false\n"
+                "\n"
+                "[mcp_servers.wren-statusline]\n"
+                'command = "/opt/wrapper"\n'
+                'args = ["--real", "/some/path"]\n'
+                'keep = "yes"\n'
+                "\n"
+                "[mcp_servers.wren-statusline.env]\n"
+                'API_KEY = "x"\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                            encoding="utf-8"))
+        assert st.get("mcp_command_original") is not None and \
+            st.get("mcp_args_original") is not None, \
+            "B1a foreign command/args not recorded: %r" % (st,)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "B1a foreign server not restored byte-for-byte: %r" % open(cfg).read()
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B1b: old install with lost sidecar is treated as ours (no residue)
+    try:
+        ch = os.path.join(tmp, "c10-b1-lost")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        payload = os.path.join(ch, "wren-codex.py")
+        open(cfg, "w", encoding="utf-8").write(
+            "[mcp_servers.wren-statusline]\ncommand = \"%s\"\n" % payload)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                            encoding="utf-8"))
+        assert st.get("mcp_command_original") is None and \
+            st.get("mcp_args_original") is None, \
+            "B1b lost-sidecar old install misclassified: %r" % (st,)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read()
+        assert "wren" not in after and "status_line_provider" not in after \
+            and "tui_extensions_statusline" not in after, \
+            "B1b uninstall left residue: %r" % after
+        assert not os.path.exists(payload) and \
+            not os.path.exists(os.path.join(ch, ".wren-codex-state.json"))
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B2: root-level dotted keys for tui/features/mcp_servers are rejected
+    try:
+        dot_cases = [
+            'tui.status_line_provider = {server="x",tool="y"}',
+            "features.tui_extensions_statusline = true",
+            'mcp_servers.wren-statusline.command = "/x"',
+        ]
+        for i, line in enumerate(dot_cases):
+            ch = os.path.join(tmp, "c10-b2-dot-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            body = line + "\n[features]\ntui_extensions_statusline = false\n"
+            open(cfg, "w", encoding="utf-8").write(body)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 1, "B2 dotted key accepted: %r rc=%r" % (line, rc)
+            assert line.split(".")[0] in err and "table header" in err, \
+                "B2 error lacks key/header hint: %r" % err
+            assert open(cfg, encoding="utf-8").read() == body, \
+                "B2 dotted config changed"
+            assert os.listdir(ch) == ["config.toml"], \
+                "B2 dotted config left side effects: %r" % os.listdir(ch)
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B3: original file without trailing newline restores without one
+    try:
+        ch = os.path.join(tmp, "c10-b3-nonl")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = b"[features]\ntui_extensions_statusline = false\n[other]\nx = 1"
+        open(cfg, "wb").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig, \
+            "B3 trailing newline changed: %r" % open(cfg, "rb").read()
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B4: newly created codex config.toml is 0600
+    try:
+        ch = os.path.join(tmp, "c10-b4-mode")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        mode = os.stat(os.path.join(ch, "config.toml")).st_mode & 0o777
+        assert mode == 0o600, "B4 new config mode=%o expected 600" % mode
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    assert not c10_fail, "C10 install failures: " + " | ".join(c10_fail)
+
     ev_ok = ig.evidence()
     assert ev_ok, "installer left residual children or new zombies"
 
