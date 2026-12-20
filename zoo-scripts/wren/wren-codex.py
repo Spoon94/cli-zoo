@@ -514,7 +514,8 @@ def _resolve_thread(thread_id, deadline):
     if not _rollout_in_codex_home(path):
         path = None
     if path is None:
-        info["rollout_path"] = _scan_sessions(thread_id)
+        found = _scan_sessions(thread_id)
+        info["rollout_path"] = found if _rollout_in_codex_home(found) else None
     else:
         info["rollout_path"] = path
     return info

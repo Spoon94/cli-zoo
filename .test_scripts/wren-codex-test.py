@@ -1153,6 +1153,52 @@ def test_metrics(spawn, base_env, home, tmp, script):
         c7_fail.append(str(exc))
 
     assert not c7_fail, "C7 failures: " + " | ".join(c7_fail)
+    # C8: sessions/ fallback must apply the same CODEX_HOME containment check
+    c8_fail = []
+    try:
+        ch8a = os.path.join(tmp, "c8-symlink-out")
+        os.makedirs(ch8a, exist_ok=True)
+        tid8a = "t-c8-out"
+        outside8 = os.path.join(tmp, "outside-c8",
+                                "rollout-2026-01-01T00-00-00-%s.jsonl" % tid8a)
+        write_ev(outside8, [ev_tc(U(1000, 900, 0, 10),
+                                  U(1000, 900, 0, 10), ordinal=1)])
+        link8a = rollout_file(ch8a, tid8a)
+        os.makedirs(os.path.dirname(link8a), exist_ok=True)
+        os.symlink(outside8, link8a)
+        env8a = dict(base_env)
+        env8a["CODEX_HOME"] = ch8a
+        c8a = spawn(env8a)
+        reply = c8a.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model", thread_id=tid8a)}}))
+        _t, lines, _x = tree_from_reply(reply, "C8a sessions symlink out")
+        assert "CH90.00%" not in lines[1] and "CH" not in lines[1], \
+            "C8a consumed sessions symlink escaping CODEX_HOME: %r" % (lines[1],)
+    except AssertionError as exc:
+        c8_fail.append(str(exc))
+    try:
+        ch8b = os.path.join(tmp, "c8-symlink-in")
+        os.makedirs(ch8b, exist_ok=True)
+        tid8b = "t-c8-in"
+        target8b = os.path.join(ch8b, "sessions", "2026", "01", "01",
+                                "rollout-2026-01-02T00-00-00-%s.jsonl" % tid8b)
+        write_ev(target8b, [ev_tc(U(1000, 900, 0, 10),
+                                  U(1000, 900, 0, 10), ordinal=1)])
+        link8b = rollout_file(ch8b, tid8b)
+        os.symlink(target8b, link8b)
+        env8b = dict(base_env)
+        env8b["CODEX_HOME"] = ch8b
+        c8b = spawn(env8b)
+        reply = c8b.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model", thread_id=tid8b)}}))
+        _t, lines, _x = tree_from_reply(reply, "C8b sessions symlink in")
+        assert "CH90.00%" in lines[1], \
+            "C8b rejected in-home sessions symlink: %r" % (lines[1],)
+    except AssertionError as exc:
+        c8_fail.append(str(exc))
+    assert not c8_fail, "C8 failures: " + " | ".join(c8_fail)
 
 
 def _hang_git_files(tmp):
