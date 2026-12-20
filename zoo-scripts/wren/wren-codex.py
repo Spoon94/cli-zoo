@@ -100,7 +100,6 @@ _BIDI_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200b]")
 _SH_FAILED = object()   # sh() sentinel: timeout or spawn exception (not a normal exit)
 _GIT = None
 _GIT_CACHE = None
-_THREAD_STATE = None
 _ROLLOUT_STATE = None
 _LAST_TREE = None
 _THREAD_CACHE = None
@@ -454,6 +453,16 @@ def _parse_iso_ts(value):
         return None
 
 
+def _state_db_key(path):
+    """Order state_<version>.sqlite by numeric version descending; names
+    without a numeric version sort last."""
+    base = os.path.basename(path)
+    m = re.match(r"^state_(\d+)\.sqlite$", base)
+    if m:
+        return (0, -int(m.group(1)), base)
+    return (1, 0, base)
+
+
 def _sqlite_thread(thread_id, deadline):
     """Read-only lookup in $CODEX_HOME/state_*.sqlite under a shared 0.25s
     budget. Each database probes PRAGMA table_info(threads): a missing table
@@ -464,7 +473,7 @@ def _sqlite_thread(thread_id, deadline):
         return {}
     try:
         dbs = sorted(glob.glob(os.path.join(_CODEX_HOME, "state_*.sqlite")),
-                     reverse=True)
+                     key=_state_db_key)
     except Exception:
         dbs = []
     stage_deadline = min(deadline, time.monotonic() + SQLITE_BUDGET_S)
@@ -576,7 +585,7 @@ def _sqlite_sig():
     out = []
     try:
         for db in sorted(glob.glob(os.path.join(_CODEX_HOME, "state_*.sqlite")),
-                         reverse=True):
+                         key=_state_db_key):
             try:
                 st = os.stat(db)
                 out.append((db, st.st_mtime_ns, st.st_size))
@@ -1454,9 +1463,7 @@ def _render_snapshot(state, deadline):
 
 def render_from_meta(meta, deadline):
     """Resolve the snapshot from params._meta, swallowing all data faults."""
-    global _LAST_TREE, _THREAD_STATE
-    if _THREAD_STATE is None:
-        _THREAD_STATE = _LRU(LRU_CAPACITY)
+    global _LAST_TREE
     if not isinstance(meta, dict):
         return _minimal_tree()
     state = meta.get(STATE_META_KEY)
@@ -1471,11 +1478,6 @@ def render_from_meta(meta, deadline):
     if tree is None:
         return _minimal_tree()
     _LAST_TREE = _copy_tree(tree)
-    thread = state.get("thread")
-    if isinstance(thread, dict):
-        tid = thread.get("id")
-        if isinstance(tid, str) and tid:
-            _THREAD_STATE.put(tid, _copy_tree(tree))
     return tree
 
 

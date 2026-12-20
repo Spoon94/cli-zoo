@@ -1435,6 +1435,45 @@ def test_metrics(spawn, base_env, home, tmp, script):
 
     assert not c10_fail, "C10 metric failures: " + " | ".join(c10_fail)
 
+    # ---- C12b: numeric state db order + dead tree cache removal ----
+    c12b_fail = []
+    try:
+        ch = os.path.join(tmp, "c12b-db-order")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c12b-order"
+        for name, model in (("state_9.sqlite", "OLD9"),
+                            ("state_10.sqlite", "NEW10"),
+                            ("state_bad.sqlite", "BAD")):
+            db = os.path.join(ch, name)
+            con = sqlite3.connect(db)
+            try:
+                con.execute(
+                    "CREATE TABLE threads (id TEXT, rollout_path TEXT, "
+                    "cwd TEXT, model TEXT, reasoning_effort TEXT, "
+                    "created_at_ms INTEGER, updated_at_ms INTEGER)")
+                con.execute(
+                    "INSERT INTO threads VALUES (?,?,?,?,?,?,?)",
+                    (tid, "/nonexistent", "/tmp", model, "", 0, 0))
+                con.commit()
+            finally:
+                con.close()
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid, model="")
+        assert "NEW10" in l2 and "OLD9" not in l2 and "BAD" not in l2, \
+            "C12b A1 state db order wrong: %r" % l2
+    except AssertionError as exc:
+        c12b_fail.append(str(exc))
+    try:
+        src = open(PAYLOAD, encoding="utf-8").read()
+        assert "_THREAD_STATE" not in src, \
+            "C12b A2 dead _THREAD_STATE still present"
+    except AssertionError as exc:
+        c12b_fail.append(str(exc))
+    assert not c12b_fail, "C12b metric failures: " + " | ".join(c12b_fail)
+
+
 
 def _hang_git_files(tmp):
     hangbin = os.path.join(tmp, "hangbin")
