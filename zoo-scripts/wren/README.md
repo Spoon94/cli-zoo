@@ -405,7 +405,7 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 
 ## 测试
 
-测试共 **208** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
+测试共 **213** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
 Codex provider 入口（C5 各模式）：`python3 .test_scripts/wren-codex-test.py --protocol --ui --render --metrics --install --signals --bench`；对拍器用 `python3 .test_scripts/wren-ch-verify.py --fixtures --host codex` 或 `--live --host codex`。
 CH/ctx 的独立对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具）与
 `--live`（只读扫描本机真实会话）。用例清单见 `.test_task/wren-test.md`，入口汇总见

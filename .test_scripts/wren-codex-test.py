@@ -929,6 +929,356 @@ def test_metrics(spawn, base_env, home, tmp, script):
 
 
 
+
+def _hang_git_files(tmp):
+    hangbin = os.path.join(tmp, "hangbin")
+    os.makedirs(hangbin, exist_ok=True)
+    hlog = os.path.join(tmp, "hang.log")
+    open(hlog, "w").close()
+    _write_exec(os.path.join(hangbin, "git"),
+                "#!/bin/sh\n"
+                "printf 'x\\n' >> \"$FAKE_GIT_LOG\"\n"
+                + shlex.quote(sys.executable)
+                + " -c 'import time; time.sleep(60)' \"$FAKE_GIT_TAG\" &\n"
+                "sleep 60\n")
+    return hangbin, hlog
+
+
+def test_signals(spawn, base_env, home, tmp, script):
+    """Failure paths: git timeout/signals with tagged grandchild, SQLite lock,
+    bad JSON, truncated rollout, stdin EOF; rc=0, valid two-line tree where a
+    reply is due, empty stderr, and no residual children/zombies."""
+    os.makedirs(tmp, exist_ok=True)
+    nogit = os.path.join(tmp, "nogit")
+    gdir = os.path.join(tmp, "gitdir")
+    os.makedirs(gdir, exist_ok=True)
+    hangbin, hlog = _hang_git_files(tmp)
+    ch_hang = os.path.join(tmp, "codex-hang")
+    os.makedirs(ch_hang, exist_ok=True)
+
+    def hang_env(tag):
+        e = dict(base_env)
+        e["PATH"] = hangbin + os.pathsep + base_env.get("PATH", "")
+        e["FAKE_GIT_LOG"] = hlog
+        e["FAKE_GIT_TAG"] = tag
+        e["CODEX_HOME"] = ch_hang
+        return e
+
+    # git timeout: ~0.8s, valid tree, tagged grandchild gone, server alive
+    tag = "codexsig-%d-timeout" % os.getpid()
+    cg = spawn(hang_env(tag))
+    t0 = time.monotonic()
+    reply = cg.request(read_result(
+        1, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(gdir, "Model")}}),
+        timeout=5.0)
+    dt = time.monotonic() - t0
+    assert 0.5 <= dt <= 1.5, "signals git timeout read took %.2fs" % dt
+    _t, lines, _x = tree_from_reply(reply, "signals git timeout")
+    assert "main" not in lines[0] and lines[0].endswith(" | codex"), lines[0]
+    assert_tag_gone(tag, 1.5, "signals git timeout")
+    pong = cg.request({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+    assert pong.get("result") == {}, "server unhealthy after git timeout"
+
+    # SQLite exclusive lock: read degrades quickly to a valid tree
+    ch_lock = os.path.join(tmp, "codex-lock")
+    os.makedirs(ch_lock, exist_ok=True)
+    db = os.path.join(ch_lock, "state_5.sqlite")
+    con = sqlite3.connect(db, isolation_level=None)
+    try:
+        con.execute(
+            "CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, "
+            "model TEXT, reasoning_effort TEXT, created_at_ms INTEGER, "
+            "updated_at_ms INTEGER)")
+        con.execute(
+            "INSERT INTO threads VALUES ('t-lock', '/nonexistent', ?, "
+            "'Model', '', 0, 0)", (gdir,))
+        con.execute("BEGIN EXCLUSIVE")
+        env_lock = dict(base_env)
+        env_lock["CODEX_HOME"] = ch_lock
+        cl = spawn(env_lock)
+        t0 = time.monotonic()
+        reply = cl.request(read_result(
+            1, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                gdir, "Model", thread_id="t-lock")}}), timeout=5.0)
+        dt = time.monotonic() - t0
+        assert dt <= 1.2, "sqlite lock read took %.2fs" % dt
+        _t, lines, _x = tree_from_reply(reply, "sqlite lock")
+        assert len(lines) == 2
+    finally:
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass
+        con.close()
+
+    # bad JSON / invalid lines in rollout are skipped; valid lines still count
+    ch_bad = os.path.join(tmp, "codex-badjson")
+    t_bad = "t-badjson"
+    rpath = rollout_file(ch_bad, t_bad)
+    os.makedirs(os.path.dirname(rpath), exist_ok=True)
+    with open(rpath, "wb") as fh:
+        fh.write(b"{not json at all\n")
+        fh.write(b"\xff\xfe{\"broken\": \n")
+        fh.write((json.dumps(ev_tc(U(1000, 500, 0, 10),
+                                   U(1000, 500, 0, 10), ordinal=1)) + "\n").encode())
+        fh.write(b"{\"unterminated\": \n")
+    env_bad = dict(base_env)
+    env_bad["CODEX_HOME"] = ch_bad
+    cb = spawn(env_bad)
+    reply = cb.request(read_result(
+        1, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+            nogit, "Model", thread_id=t_bad)}}))
+    _t, lines, _x = tree_from_reply(reply, "bad json rollout")
+    assert "CH50.00%" in lines[1], lines[1]
+    # malformed JSON-RPC line on stdin -> -32700, then still serves
+    cb.send_raw(b"{bad stdin json\n")
+    er = cb.read_line(timeout=5.0)
+    assert er.get("error", {}).get("code") == -32700, er
+    pong = cb.request({"jsonrpc": "2.0", "id": 3, "method": "ping"})
+    assert pong.get("result") == {}
+
+    # truncated rollout (partial last line without newline)
+    ch_tr = os.path.join(tmp, "codex-trunc")
+    t_tr = "t-truncsig"
+    rpath = rollout_file(ch_tr, t_tr)
+    os.makedirs(os.path.dirname(rpath), exist_ok=True)
+    with open(rpath, "wb") as fh:
+        fh.write((json.dumps(ev_tc(U(1000, 250, 0, 10),
+                                   U(1000, 250, 0, 10), ordinal=1)) + "\n").encode())
+        fh.write(b'{"type":"event_msg","payload":{"type":"token_c')
+    env_tr = dict(base_env)
+    env_tr["CODEX_HOME"] = ch_tr
+    ctr = spawn(env_tr)
+    reply = ctr.request(read_result(
+        1, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+            nogit, "Model", thread_id=t_tr)}}))
+    _t, lines, _x = tree_from_reply(reply, "truncated rollout")
+    assert "CH25.00%" in lines[1], lines[1]
+
+    # stdin EOF: clean rc=0, empty stderr, no output
+    env_eof = dict(base_env)
+    env_eof["CODEX_HOME"] = os.path.join(tmp, "codex-eof")
+    os.makedirs(env_eof["CODEX_HOME"], exist_ok=True)
+    ceof = spawn(env_eof)
+    fin = ceof.finish(timeout=5.0)
+    assert not fin["timed_out"] and fin["rc"] == 0, fin
+    assert fin["stderr"] == b"" and fin["extra"] == b"", fin
+
+    # SIGTERM/SIGHUP/SIGINT during a hung git read: two-line reply already
+    # observed in the session, then clean rc=0, empty stderr, whole tree gone
+    for sig_name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        sig = getattr(signal, sig_name)
+        tag = "codexsig-%d-%s" % (os.getpid(), sig_name)
+        cs = spawn(hang_env(tag))
+        _t, lines, _x = tree_from_reply(cs.request(read_result(
+            10, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model")}})), "pre-signal read")
+        assert len(lines) == 2
+        cs.send_obj(read_result(
+            11, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(gdir, "Model")}}))
+        deadline = time.time() + 3.0
+        while time.time() < deadline and not tag_rows(tag):
+            time.sleep(0.02)
+        assert tag_rows(tag), "hung git did not start for %s" % sig_name
+        os.kill(cs.p.pid, sig)
+        fin = cs.finish(timeout=5.0)
+        assert not fin["timed_out"], "%s: server did not exit" % sig_name
+        assert fin["rc"] == 0, "%s: rc=%r" % (sig_name, fin["rc"])
+        assert fin["stderr"] == b"", "%s: stderr=%r" % (sig_name, fin["stderr"])
+        assert b"Traceback" not in fin["stderr"]
+        assert_tag_gone(tag, 1.5, "signals " + sig_name)
+
+
+def _proc_cputime(pid):
+    r = subprocess.run(["ps", "-o", "cputime=", "-p", str(pid)],
+                       capture_output=True, text=True, timeout=10)
+    s = r.stdout.strip()
+    if not s:
+        return 0.0
+    days = 0
+    if "-" in s:
+        d, s = s.split("-", 1)
+        days = int(d)
+    parts = s.split(":")
+    if len(parts) == 3:
+        secs = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    elif len(parts) == 2:
+        secs = int(parts[0]) * 60 + float(parts[1])
+    else:
+        secs = float(parts[0])
+    return days * 86400 + secs
+
+
+def _bench_rollout(path, thread_id, target_bytes):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pad = "x" * 120
+    size = 0
+    i = 0
+    with open(path, "w", encoding="utf-8") as fh:
+        first = json.dumps(ev_session(thread_id))
+        fh.write(first + "\n")
+        size += len(first) + 1
+        while size < target_bytes:
+            if i % 500 == 0 and i % 5000 != 0:
+                line = json.dumps(ev_tc(U(1000 + i, 400 + (i % 100), 0, 10),
+                                        U(1000 + i, 400 + (i % 100), 0, 10),
+                                        window=200000, ordinal=i + 1)) + "\n"
+            elif i % 700 == 0:
+                line = json.dumps(ev_tur(U(1200 + i, 600, 0, 12),
+                                         U(1200 + i, 600, 0, 12),
+                                         ordinal=i + 1)) + "\n"
+            elif i % 5000 == 0 and i > 0:
+                line = json.dumps(ev_compacted(ordinal=i + 1)) + "\n"
+            elif i % 4000 == 0 and i > 0:
+                line = json.dumps(ev_task_complete(6600, ordinal=i + 1)) + "\n"
+            else:
+                line = ('{"timestamp":"2026-01-01T00:00:00Z","ordinal":%d,'
+                        '"type":"response_item","payload":{"type":"message",'
+                        '"content":"%s"}}\n' % (i, pad))
+            fh.write(line)
+            size += len(line.encode("utf-8"))
+            i += 1
+        # final unique markers: CH87.50% and TTFT 12s
+        fh.write(json.dumps(ev_tc(U(8000, 7000, 0, 5),
+                                  U(1000000, 900000, 0, 500),
+                                  window=200000, ordinal=i + 10)) + "\n")
+        fh.write(json.dumps(ev_task_complete(12345, ordinal=i + 11)) + "\n")
+    return os.path.getsize(path)
+
+
+def test_bench(spawn, base_env, home, tmp, script):
+    """50/100 MiB rollout convergence, per-read <=1.5s, hot/incr CPU <=20% of
+    cold, 100-read LRU rotation RSS bound, plus failure-path recheck."""
+    nogit = os.path.join(tmp, "nogit")
+    seq = [0]
+
+    def next_id():
+        seq[0] += 1
+        return 10000 + seq[0]
+
+    for size_mb in (50, 100):
+        ch = os.path.join(tmp, "codex-bench-%d" % size_mb)
+        os.makedirs(ch, exist_ok=True)
+        tid = "bench-%d" % size_mb
+        path = rollout_file(ch, tid)
+        actual = _bench_rollout(path, tid, size_mb * 1024 * 1024)
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        cl = spawn(env)
+        pid = cl.p.pid
+
+        def poll(marker, max_reads):
+            durs = []
+            lines = ["", ""]
+            for _ in range(max_reads):
+                t0 = time.monotonic()
+                reply = cl.request(read_result(
+                    next_id(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                        nogit, "Model", thread_id=tid)}}), timeout=5.0)
+                dt = time.monotonic() - t0
+                durs.append(dt)
+                assert dt <= 1.5, "%dMiB read %.3fs > 1.5s" % (size_mb, dt)
+                _t, lines, _x = tree_from_reply(reply, "bench %d" % size_mb)
+                if marker in lines[1]:
+                    return len(durs), durs, lines
+            raise AssertionError("%dMiB rollout did not converge to %r in %d "
+                                 "reads (last=%r)" % (size_mb, marker, max_reads, lines[1]))
+
+        cpu0 = _proc_cputime(pid)
+        cold_reads, cold_d, _ = poll("CH87.50%", 260)
+        cpu1 = _proc_cputime(pid)
+        cold_cpu = cpu1 - cpu0
+        assert cold_cpu > 0, "cold CPU not measurable"
+        # hot: 20 reads at EOF
+        hot_d = []
+        for _ in range(20):
+            t0 = time.monotonic()
+            reply = cl.request(read_result(
+                next_id(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                    nogit, "Model", thread_id=tid)}}), timeout=5.0)
+            dt = time.monotonic() - t0
+            assert dt <= 1.5, "hot read %.3fs > 1.5s" % dt
+            hot_d.append(dt)
+            _t, lines, _x = tree_from_reply(reply, "bench hot")
+        hot_cpu = _proc_cputime(pid) - cpu1
+        assert hot_cpu <= 0.20 * cold_cpu, \
+            "%dMiB hot CPU %.3fs > 20%% of cold %.3fs" % (size_mb, hot_cpu, cold_cpu)
+        # incremental: append 1 MiB then poll to new marker CH62.50%
+        cpu2 = _proc_cputime(pid)
+        pad = "y" * 120
+        with open(path, "a", encoding="utf-8") as fh:
+            written = 0
+            j = 0
+            while written < 1024 * 1024:
+                line = ('{"timestamp":"2026-01-01T00:00:00Z","ordinal":%d,'
+                        '"type":"response_item","payload":{"type":"message",'
+                        '"content":"%s"}}\n' % (j, pad))
+                fh.write(line)
+                written += len(line.encode("utf-8"))
+                j += 1
+            fh.write(json.dumps(ev_tc(U(8000, 5000, 0, 5),
+                                      U(1000000, 905000, 0, 500),
+                                      window=200000, ordinal=j + 1)) + "\n")
+        incr_reads, incr_d, _ = poll("CH62.50%", 40)
+        incr_cpu = _proc_cputime(pid) - cpu2
+        assert incr_cpu <= 0.20 * cold_cpu, \
+            "%dMiB incr CPU %.3fs > 20%% of cold %.3fs" % (size_mb, incr_cpu, cold_cpu)
+        max_read = max(cold_d + hot_d + incr_d)
+        print("BENCH %dMiB(file=%dB): cold_reads=%d max_read=%.3fs avg=%.3fs "
+              "cold_cpu=%.2fs; hot_reads=20 hot_cpu=%.2fs(%.1f%%); "
+              "incr_reads=%d incr_cpu=%.2fs(%.1f%%)"
+              % (size_mb, actual, cold_reads, max_read,
+                 sum(cold_d) / len(cold_d), cold_cpu,
+                 hot_cpu, hot_cpu / cold_cpu * 100.0,
+                 incr_reads, incr_cpu, incr_cpu / cold_cpu * 100.0))
+
+        # leak phase: warmup, then 100 reads rotating >64 threads and cwds
+        leak_dirs = [os.path.join(tmp, "leakdirs-%d" % size_mb, "d%d" % i)
+                     for i in range(70)]
+        for d in leak_dirs:
+            os.makedirs(d, exist_ok=True)
+
+        def leak_read(k):
+            st = snapshot(leak_dirs[k % 70], "Model",
+                          thread_id="leak-%d-%d" % (size_mb, k % 70))
+            t0 = time.monotonic()
+            reply = cl.request(read_result(
+                next_id(), {"uri": URI, "_meta": {STATE_META_KEY: st}}),
+                timeout=5.0)
+            dt = time.monotonic() - t0
+            assert dt <= 1.5, "leak read %.3fs > 1.5s" % dt
+            _t, lines, _x = tree_from_reply(reply, "bench leak")
+            assert len(lines) == 2
+
+        for k in range(5):
+            leak_read(k)
+        rss_warm = rss_kb(pid)
+        max_rss = rss_warm
+        for k in range(100):
+            leak_read(5 + k)
+            if k % 5 == 4:
+                r = rss_kb(pid)
+                if r > max_rss:
+                    max_rss = r
+        rss_end = rss_kb(pid)
+        assert rss_warm > 0 and rss_end > 0, "could not read server RSS"
+        assert max_rss <= 40 * 1024, \
+            "%dMiB RSS %.1f MiB > 40 MiB" % (size_mb, max_rss / 1024.0)
+        growth = rss_end - rss_warm
+        assert growth <= 2048, \
+            "%dMiB RSS grew %d KiB after warmup (>2 MiB)" % (size_mb, growth)
+        print("BENCH %dMiB RSS: warm=%dKiB end=%dKiB max=%dKiB delta=%+dKiB "
+              "(100 reads, 70 threads/cwds)" % (size_mb, rss_warm, rss_end,
+                                                max_rss, growth))
+
+    # failure paths rechecked in bench mode (from the card's bench criteria)
+    sig_tmp = os.path.join(tmp, "sig")
+    os.makedirs(sig_tmp, exist_ok=True)
+    test_signals(spawn, base_env, home, sig_tmp, script)
+    print("BENCH failure paths: git timeout, sqlite lock, bad JSON, truncated "
+          "file, stdin EOF, TERM/HUP/INT all clean")
+
+
 def _run_installer(ig, wren_copy, args, env, wren_python=None, timeout=20):
     e = dict(env)
     e.pop("WREN_PYTHON", None)
@@ -1678,8 +2028,12 @@ def run_mode(mode):
                 test_render(spawn, env, home, tmp, script)
             elif mode == "metrics":
                 test_metrics(spawn, env, home, tmp, script)
-            else:
+            elif mode == "install":
                 test_install(spawn, env, home, tmp, script)
+            elif mode == "signals":
+                test_signals(spawn, env, home, tmp, script)
+            else:
+                test_bench(spawn, env, home, tmp, script)
         except AssertionError as exc:
             failures.append(str(exc))
         finally:
@@ -1715,6 +2069,8 @@ def main():
     ap.add_argument("--render", action="store_true")
     ap.add_argument("--metrics", action="store_true")
     ap.add_argument("--install", action="store_true")
+    ap.add_argument("--signals", action="store_true")
+    ap.add_argument("--bench", action="store_true")
     args = ap.parse_args()
     modes = []
     if args.protocol:
@@ -1727,8 +2083,13 @@ def main():
         modes.append("metrics")
     if args.install:
         modes.append("install")
+    if args.signals:
+        modes.append("signals")
+    if args.bench:
+        modes.append("bench")
     if not modes:
-        ap.error("choose --protocol, --ui, --render, --metrics and/or --install")
+        ap.error("choose --protocol, --ui, --render, --metrics, --install, "
+                 "--signals and/or --bench")
     try:
         for mode in modes:
             run_mode(mode)

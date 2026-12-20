@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 208 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 213 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -6757,6 +6757,70 @@ if [[ $t208_ok -eq 1 ]]; then
     pass T208 "[codex-install] install merges TOML tables, backup/sidecar, idempotent, uninstall restores bytes; corrupt TOML leaves no side effects"
 else
     fail T208 "$t208_note"
+fi
+
+
+# ============================================================
+# T209-T213: Codex CLI 侧机检（独立测试脚本 wren-codex-test.py 的模式）
+#   T209 [codex-protocol]  --protocol --ui：MCP 协议、UI 两行结构、上限
+#   T210 [codex-metrics]   --metrics：CH/ctx/CP/TTFT/时长/续读/LRU 口径
+#   T211 [codex-install-check] --install：安装卸载、损坏 TOML、幂等与保守卸载
+#   T212 [codex-signals]   --signals：git 超时/信号、SQLite lock、坏 JSON、截断、EOF
+#   T213 [codex-resource]  --render：净化/herdr/git TTL/LRU RSS/8 MiB 行上限
+# ============================================================
+t209_rc=0
+run_limited 90 python3 "$REPO_ROOT/.test_scripts/wren-codex-test.py" --protocol --ui >"$BOX/t209.out" 2>&1 || t209_rc=$?
+if [[ $t209_rc == 0 ]] \
+   && grep -qF "PASS --protocol" "$BOX/t209.out" \
+   && grep -qF "PASS --ui" "$BOX/t209.out" \
+   && [[ "$(grep -c 'residual child processes=0' "$BOX/t209.out")" -ge 2 ]] \
+   && [[ "$(grep -c 'new zombies=0' "$BOX/t209.out")" -ge 2 ]]; then
+    pass T209 "[codex-protocol] MCP initialize/tools/resources/read, UI two-row tree, limits; zero residual/zombies"
+else
+    fail T209 "rc=$t209_rc $(tail -2 "$BOX/t209.out" | tr '\n' ' ')"
+fi
+
+t210_rc=0
+run_limited 90 python3 "$REPO_ROOT/.test_scripts/wren-codex-test.py" --metrics >"$BOX/t210.out" 2>&1 || t210_rc=$?
+if [[ $t210_rc == 0 ]] \
+   && grep -qF "PASS --metrics" "$BOX/t210.out" \
+   && grep -qF "residual child processes=0" "$BOX/t210.out" \
+   && grep -qF "new zombies=0" "$BOX/t210.out"; then
+    pass T210 "[codex-metrics] CH/D2/ctx levels/CP/TTFT/duration/0.25s convergence/truncate/8MiB line/LRU/CODEX_HOME"
+else
+    fail T210 "rc=$t210_rc $(tail -2 "$BOX/t210.out" | tr '\n' ' ')"
+fi
+
+t211_rc=0
+run_limited 90 python3 "$REPO_ROOT/.test_scripts/wren-codex-test.py" --install >"$BOX/t211.out" 2>&1 || t211_rc=$?
+if [[ $t211_rc == 0 ]] \
+   && grep -qF "PASS --install" "$BOX/t211.out" \
+   && [[ "$(grep -c 'residual child processes=0' "$BOX/t211.out")" -ge 1 ]]; then
+    pass T211 "[codex-install-check] install/uninstall modes, corrupt TOML zero side effects, idempotent, conservative uninstall"
+else
+    fail T211 "rc=$t211_rc $(tail -2 "$BOX/t211.out" | tr '\n' ' ')"
+fi
+
+t212_rc=0
+run_limited 90 python3 "$REPO_ROOT/.test_scripts/wren-codex-test.py" --signals >"$BOX/t212.out" 2>&1 || t212_rc=$?
+if [[ $t212_rc == 0 ]] \
+   && grep -qF "PASS --signals" "$BOX/t212.out" \
+   && grep -qF "residual child processes=0" "$BOX/t212.out" \
+   && grep -qF "new zombies=0" "$BOX/t212.out"; then
+    pass T212 "[codex-signals] git timeout/signals tree reaped, sqlite lock, bad JSON, truncated file, stdin EOF, no traceback"
+else
+    fail T212 "rc=$t212_rc $(tail -2 "$BOX/t212.out" | tr '\n' ' ')"
+fi
+
+t213_rc=0
+run_limited 90 python3 "$REPO_ROOT/.test_scripts/wren-codex-test.py" --render >"$BOX/t213.out" 2>&1 || t213_rc=$?
+if [[ $t213_rc == 0 ]] \
+   && grep -qF "PASS --render" "$BOX/t213.out" \
+   && grep -qF "residual child processes=0" "$BOX/t213.out" \
+   && grep -qF "new zombies=0" "$BOX/t213.out"; then
+    pass T213 "[codex-resource] sanitizer/herdr/tokens/ctx/cost, git TTL/0.8s timeout, 3 signals, LRU 70 + RSS, 8MiB stdin line"
+else
+    fail T213 "rc=$t213_rc $(tail -2 "$BOX/t213.out" | tr '\n' ' ')"
 fi
 
 # ---------- 汇总 ----------
