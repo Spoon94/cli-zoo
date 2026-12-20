@@ -149,7 +149,7 @@
 |---|---|---|---|---|---|---|
 | C0 | 只读取证补盲（宽度通道、UI 上限、token 数值、compacted、baseline） | 只读；结论已并入方案 | AC1–AC5 | 完成 | feat/wren-codex-host | 0 |
 | C1 | MCP stdio 协议骨架与两行 UI tree | wren-codex.py、.test_scripts/wren-codex-test.py | AC1 AC3 | 完成 | feat/wren-codex-host | 0 |
-| C2 | 快照渲染、字段净化与运行时资源约束 | wren-codex.py、wren-codex-test.py | AC3 AC5 | 进行中 | feat/wren-codex-host | 0 |
+| C2 | 快照渲染、字段净化与运行时资源约束 | wren-codex.py、wren-codex-test.py | AC3 AC5 | 进行中 | feat/wren-codex-host | 0 1 |
 | C3 | rollout/SQLite 历史层与对拍器第六宿主接入 | wren-codex.py、wren-ch-verify.py、wren-codex-test.py | AC2 AC6 | 待派 | feat/wren-codex-host | 0 |
 | C4 | 安装器 codex 目标（先补沙箱，再安装与卸载）；登记 T208 | wren-test.sh、zoo-scripts/wren/wren、wren-codex-test.py | AC4 AC6 | 待派 | feat/wren-codex-host | 0 |
 | C5 | 全量机检与资源基准（无孤儿、无泄露）；登记 T209 起 | wren-codex-test.py、wren-test.sh、用例书与计数 | AC5 AC6 | 待派 | feat/wren-codex-host | 0 |
@@ -219,4 +219,6 @@
 | 2026-12-20 | 派活 | 完成 | C1 派给工作者 anvil |；交付提交 a1f34ee |
 | 2026-12-20 | C1 交付门 | 有条件通过 | 提交 a1f34ee 只含两个新文件（wren-codex.py 380 行、wren-codex-test.py 548 行）。隔离 worktree 复跑：anvil 的 --protocol 与 --ui 退出码 0 并有零残留证据，Python 3.8 语法通过，对拍器离线 48 例仍 0 失败。flint 的独立探针（不走 anvil 的断言，直接打 stdio 协议）23 项全过：握手、恰一个 statusline 入口、五个坏快照都返回两行、超长快照守住四项上限、四个错误码、无 id 通知不回复、EOF 后 rc=0 且 stderr 为空、无残留子进程。突变三个：坏快照改成报错、去掉上限约束都被抓住；去掉控制字符与换行的清理没有被 anvil 的测试抓住（存活）。原因：控制字符放在超长字段末尾，先被 4096 字节的截断丢掉；flint 的探针起初犯了同样的错，把控制字符移到字段开头后能抓住 |
 | 2026-12-20 | 发现 | 转 C2 | 字段净化与仓库约定不一致：wren-codex.py 的 _clean_text 不剥离 Unicode 双向控制符，模型名里的 U+202E（RLO）原样进了状态栏；wren-agy.py 的 _clean_text 会剥 bidi、U+200B、Cc 并压平 U+2028 与 U+2029。字段净化属于 C2，作为 C2 的第一项必做，连同 C1 欠下的控制字符用例一起补 |
-| 2026-12-20 | 派活 | 进行中 | C2 派给工作者 anvil |
+| 2026-12-20 | 派活 | 完成 | C2 派给工作者 anvil |；交付提交 05bc77b |
+| 2026-12-20 | C2 交付门 | 退回（第 1 次） | 提交 05bc77b 只含两个文件（wren-codex.py 826 行、测试 973 行）。隔离 worktree 复跑：--protocol 与 --ui 退出码 0；--render 第一次失败（git spawns=0），重跑三次才过，属偶发。Python 3.8 语法通过，对拍器离线 48 例仍 0 失败。flint 的探针 23 项全过，C1 欠下的 bidi 净化已结清（U+202E 被剥离）。flint 独立突变三个都被 anvil 的 --render 抓住：去掉净化（ESC leaked into tree text）、去掉 7 秒缓存（git 启动次数不为 1）、killpg 换成只杀直接子进程（孤儿存活）。没过的是：git 超时的空结果被 _get_git 当成「没有 git」缓存 7 秒。flint 的实验：假 git 第一次挂 2 秒、之后恢复，第 0 次读取 0.86 秒返回且没有 git 段，之后每隔 1.2 秒再读 5 次，git 启动次数不再增加、git 段一直不显示。一次瞬时超时让分支段消失 7 秒，而其它宿主每次刷新都重新跑 git；这也是 --render 偶发失败的原因 |
+| 2026-12-20 | 派活 | 进行中 | C2 第 1 次退回卡派给工作者 anvil |
