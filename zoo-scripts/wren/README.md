@@ -2,10 +2,10 @@
 
 主 README 只留使用方法，本文收口径、原理与完整清单。
 
-## 宿主差异（cc / pi / qc / oc / agy）
+## 宿主差异（cc / pi / qc / oc / agy / codex）
 
-五份 payload 布局同构，段格式、折叠规则、色板都一致（qc / agy 与 oc 的差异拆到下方小节）。剩下几处差异来自宿主本身
-（statusline 与 TUI footer 拿数据的路子不同），oc 还多一层形态差异（外部命令 vs 进程内 TUI 插件）：
+cc / pi / qc / oc / agy 的 payload 共享段格式、折叠规则与色板，codex 另以 MCP UI tree 输出（各侧差异拆到下方小节）。剩下几处差异来自宿主本身
+（statusline、MCP provider 与 TUI footer 拿数据的路子不同），oc 还多一层形态差异（外部命令 vs 进程内 TUI 插件）：
 
 | 位置 | `wren-cc.py`（Claude Code） | `wren-pi.ts`（pi） | `wren-oc.tsx`（opencode） |
 |------|------|------|------|
@@ -20,18 +20,19 @@
 到点即停，把已读到的完整行 offset 落盘，下一帧从断点续扫；冷扫大 transcript 会分多帧收敛，
 收敛之前累计值与 `last_*` 是断点处的值（裁定接受）。pi / oc 是进程内插件，没有 transcript 冷扫路径。
 
-宽度分档：终端宽 ≥66 渲染宽档，≤65 渲染窄档（cc/pi/agy；qc 需 `WREN_QC_NARROW=1` 才开，oc 无窄档）。
+宽度分档：终端宽 ≥66 渲染宽档，≤65 渲染窄档（cc/pi/agy；qc 需 `WREN_QC_NARROW=1` 才开，oc/codex 无窄档）。
 56–65 列进窄档后 CH 与 TTFT 常显（见主 README）。
 
 `ccstatusline` 用的是另一个口径 `read / (read + creation)`，只看缓存内部转换率、分母不含 input，
 属定义差异不是对错；wren 取「末次有效请求的 cache_read ÷ 总输入」，完整规则见下节。
 
-### 缓存命中率（CH）口径（五宿主统一）
+### 缓存命中率（CH）口径（六宿主统一）
 
 CH 描述**最近一次有效请求**的缓存效率，不是会话累计：
 
 - cc / agy / pi / oc：`CH = cache_read / (input + cache_read + cache_creation)`；
 - qc：qoder 的 `usage.input_tokens` **已含缓存**，分母就是它：`CH = cache_read / input_tokens`。
+- codex：`input_tokens` 是含 cached 与 cache_write 的总输入，`CH = cached_input_tokens / input_tokens`；`↑in` 取 `other_input_tokens`，缺失时按 gross 减 cached 与 write。
 
 **有效请求**（从最新往回找第一条满足条件的 assistant）：
 
@@ -40,6 +41,7 @@ CH 描述**最近一次有效请求**的缓存效率，不是会话累计：
 - agy：跳过 `input_tokens + cache_read_tokens == 0`；
 - pi：跳过 prompt 为 0 或 `stopReason` 为 `aborted` / `error` 的条目；
 - oc：跳过 `input + cache_read + cache_creation == 0` 的条目。
+- codex：跳过非数字、负数、`input_tokens == 0` 或 `input_tokens < cached + cache_write` 的记录；`token_count` 与 `token_usage_record` 并存时按同一语义只取最新记录，不相加。
 
 cc 与 agy 的原生 `current_usage` 只在 `native_prompt > 0` 时覆盖 transcript。
 
@@ -51,8 +53,8 @@ cc 与 agy 的原生 `current_usage` 只在 `native_prompt > 0` 时覆盖 transc
 此时若该次请求的 `cache_read == 0`，显示 `CH0.00%`；没有有效请求、或会话从未有缓存活动，则整段隐藏。
 **结果钳到 [0, 100]**，两位小数（半偶舍入）。
 
-可复跑对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具，覆盖五宿主与边界场景）、
-`--live`（只读扫描本机 cc/qc/agy/pi 真实会话；oc 无本机会话时打印 SKIP）、`--case <名字>`（按场景名过滤夹具）。
+可复跑对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具，覆盖六宿主与边界场景）、
+`--live`（只读扫描本机 cc/qc/agy/pi/codex 真实会话；oc 无本机会话时打印 SKIP）、`--case <名字>`（按场景名过滤夹具）。
 ctx% 的场景以 `ctx-` 开头（如 `ctx-qc-exact`、`ctx-agy-usage`），`--live` 也会输出各宿主的 ctx% 行。
 
 ### 上下文占用（ctx%）口径
@@ -66,6 +68,7 @@ pi 与 oc 沿用各自宿主的口径（都含 output；pi 压缩后到下一次
 - **cc**：`current_usage` 三项之和 → `postTokens` → transcript 末次有效请求。payload 缺窗口时按模型名里有没有 `[1m]` 猜 1M 或 200K（猜的值）。
 - **qc**：`total_input_tokens`（精确值）→ `postTokens` → transcript 末次有效请求 → `used_percentage` 兜底。兜底值是 JSON 整数时不补零（如 `23%/1M`），浮点保留两位小数。qoder 的 `used_percentage` 是 `Math.round` 取整后的整数，`total_input_tokens` 才是精确值。
 - **agy**：`current_usage` 三项之和 → transcript 末次有效请求 → `used_percentage` 兜底；窗口未知时只显示百分比、不猜窗口。agy 的 `total_input_tokens` 是宿主自估的上下文量，比 API 上报的末次 prompt 多一个固定的系统开销（约 6.4K token）。
+- **codex**：末次有效 `last_token_usage.input_tokens ÷ 窗口` → 整数 `postTokens` → 快照 `used_tokens / context_window_size` → `used_percentage` 兜底；窗口缺失时隐藏，不猜 200K，结果钳到 `[0, 100]`，两位小数半偶舍入。
 
 ### qc（Qoder CLI）侧数据源
 
@@ -214,7 +217,7 @@ git（比 2 秒更快）。已知边界：`git status` 正常不派生子进程�
 ```
 
 `[ -x ]` 与 `exec` 都是 shell 内建，解释器存在时零额外开销；解释器日后被卸载则自动
-回落到脚本 shebang（原行为）。cc、qc、agy 三宿主共用这套机制：`WREN_PYTHON` 控制选择，
+回落到脚本 shebang（原行为）。cc、qc、agy 三宿主共用这套机制；Codex 的 MCP `command`/`args` 选择见下方 Codex 小节。`WREN_PYTHON` 控制选择，
 agy 侧 `WREN_AGY_PYTHON` 非空时优先于 `WREN_PYTHON`（取值语义相同）：
 
 | 值 | 行为 |
@@ -299,6 +302,24 @@ oc 的 CH 只经代码与离线夹具验证：本机没有 opencode 真会话，
 - **色档**：不做 256 档转换，直接给 RGB 十六进制（`<text fg>`），由宿主/终端决定降档；`NO_COLOR` 非空时逐行单色输出（不靠宿主配合）。
 - **相对路径 spec**：payload 拷到 `<tui.json 同目录>/plugins/`，配置里写 `./plugins/wren-oc.tsx`（宿主按声明它的配置文件解析相对路径）。核心与适配层是两个文件，卸载时一并处理。
 
+### codex（Codex CLI）侧数据源
+
+Codex 0.177.4 的接入是实验特性 `tui_extensions_statusline` 加 MCP statusline provider。`wren-codex.py` 是长驻 stdio MCP server，`tools/list` 宣布 `statusline`，`resources/read` 从 `_meta["com.openai/codex-statusline-state"]` 取当前快照；provider 不能读取终端宽度，Codex footer 负责最终布局，因此没有 66/65 窄宽档位。
+
+| 位置 | 来源与口径 |
+|------|------|
+| cwd / git / herdr | cwd 优先快照 `thread.workspace.cwd`，回退 `$CODEX_HOME/state_*.sqlite`；git 在 cwd 执行 `git status --porcelain=v2 --branch`，按 cwd 缓存 7 秒，子进程超时 ≤0.8 秒且瞬时超时不写负缓存；herdr 与其它宿主一致，用 `any(...)` 检查 `HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID`，任一存在即显示已提供字段。 |
+| 模型 / 思考等级 / 徽标 | 模型从快照 `thread.model.display_name/id/provider` 回退 SQLite，思考等级取 `thread.model.reasoning_level` 回退 SQLite，宿主徽标固定为 `codex`。 |
+| 历史路径 | `CODEX_HOME = os.environ.get("CODEX_HOME") or ~/.codex` 是唯一根。`state_*.sqlite` 用 `mode=ro`、`busy_timeout=100ms`，先探测字段再读带 schema 版本的文件；rollout 由 SQLite 的 `threads.rollout_path` 定位，缺失时只在 `$CODEX_HOME/sessions/` 有界扫描，不使用没有 `rollout_path` 的 `session_index.jsonl`。 |
+| ↑in / ↓out / R | Codex 的 `input_tokens` 是 gross input，包含 cached 与 cache_write；`↑in` 取 `other_input_tokens`，缺失时为 gross 减 cached 与 write，`↓out` 取 output，`R` 取 cached。 |
+| CH | 最近一次有效 `last_token_usage`：`cached_input_tokens / input_tokens`。有效记录要求数字非负、`input_tokens > 0` 且不小于 cached+write；按 D2，`session_cr + session_cw + last_cr + last_cw > 0` 才显示，门控通过且末次 cached 为 0 显示 `CH0.00%`，结果钳 `[0,100]`、两位小数半偶舍入。`token_count` 与 `token_usage_record` 并存时同语义取最新，不相加。 |
+| ctx% / 窗口 | 顺序是末次有效 `last_token_usage.input_tokens ÷ 窗口` → `postTokens` → 快照 `used_tokens / context_window_size` → `used_percentage`。窗口缺失就隐藏，不猜 200K，结果钳 `[0,100]`、两位小数半偶舍入；窗口与 CH 同源。 |
+| CPn / TTFT | CPn 计顶层 `compacted` 事件。TTFT 取最新完成 turn 的 `time_to_first_token_ms`，活动 turn 沿用上一完成 turn，切 thread 清空。 |
+| 时长 / cost | 时长是会话年龄，用 `created_at_ms` 或首条 `session_meta` 时间戳到 now，`age >= 0` 才显示。cost 只取快照可选字段，缺失即隐藏，绝不造数。 |
+| 宽度与 UI 上限 | provider 没有终端宽度通道，渲染树限制为 JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16；颜色只用 `statusline.d.ts` 允许的 token，单行按 120 display cells 自截断。 |
+| 资源与降级 | 单次 `resources/read` 总预算 ≤1.5 秒，其中 rollout 扫描 0.25 秒、SQLite 只读与 busy timeout 100ms、git ≤0.8 秒；内存状态 LRU 64，单行 >8 MiB 跳过，单行跳过上限 64 MiB，目标 RSS ≤40 MiB。数据故障返回上次树或最小两行合法 UI tree，只有协议级非法才报 JSON-RPC error；stdin EOF、BrokenPipe、TERM/HUP/INT 先清 git 进程组再 rc=0 退出。 |
+| 安装 / 卸载 | `wren install codex` 写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline]` 的 `command`/`args`、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`，首次备份 `config.toml.wren-bak`，首次写 sidecar `.wren-codex-state.json`，重装不覆盖。卸载只删自身键并在仍是安装值时还原 feature，缺失或损坏 sidecar 时保守不删。`WREN_PYTHON=auto` 复用 `pick_python`，无 shim 写 `command=payload` 并省略 args，有 shim 或显式路径写 `command+args`。安装后重启 TUI，在 `/experimental` 开启 Custom status line，再用 `/statusline` 选择 provider。 |
+
 ## 安装器行为
 
 改配置之前会先校验。`settings.json` 解析失败、或它所在目录不可写，都在产生任何副作用之前 exit 1。
@@ -308,7 +329,7 @@ oc 的 CH 只经代码与离线夹具验证：本机没有 opencode 真会话，
 卸载只删自己的东西。目标链接不是指向本工具 payload 的、`statusLine` 不指向 `wren-cc` 的，只提示
 `left alone` 不动。`install` 和 `uninstall` 重复执行都退出 0。
 
-`install cc` 与 `install pi` 各只动一侧，`install qc`（别名 `qoder`）只动 Qoder 侧，`install agy`（别名 `antigravity`）只动 Antigravity 侧，`install oc`（别名 `opencode`）只动 opencode 侧；装 cc/qc/agy/oc 时需要 python3，只装 pi 时不需要。qc 的 `statusLine.command` 写绝对路径（`$QODER_CONFIG_DIR/wren-qc.py`，与 qoder 官方引导一致）。装机前若目标位置已有内容不同的
+`install cc`、`install pi`、`install qc`（别名 `qoder`）、`install agy`（别名 `antigravity`）、`install oc`（别名 `opencode`）各只动一侧，`install codex` 只动 Codex 侧；装 cc/qc/agy/oc/codex 时需要 python3，只装 pi 时不需要。qc 的 `statusLine.command` 写绝对路径（`$QODER_CONFIG_DIR/wren-qc.py`，与 qoder 官方引导一致）。装机前若目标位置已有内容不同的
 同名文件（含软链，解引用后比较），先告警再覆盖。`$PI_EXT_DIR` 里若还留着旧的手工副本 `odo.ts`，
 会提示 pi 会把两个 footer 都装上，不会替你删。
 
@@ -332,7 +353,7 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 宿主两个文件都读并分层合并，所以只改其中一个不会跟另一个打架。卸载后可能留下空的 `"plugin": []`（宿主视为无插件）。
 
 `wren` 自己经 `cli-zoo-install.sh` 软链到 `$PREFIX` 后，仍能定位同目录的 payload。行 1 尾部有一个
-灰字宿主徽标 ` | cc`、` | pi`、` | qc`、` | agy` 或 ` | oc`，同屏开多个 agent 时一眼能区分。
+灰字宿主徽标 ` | cc`、` | pi`、` | qc`、` | agy`、` | oc` 或 ` | codex`，同屏开多个 agent 时一眼能区分。
 
 ## 环境变量与退出码
 
@@ -346,7 +367,8 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 | `QODER_SETTINGS` | `$QODER_CONFIG_DIR/settings.json` | qc 侧要改的 settings 文件（显式设置时优先级最高） |
 | `AGY_CONFIG_DIR` | `$HOME/.gemini/antigravity-cli` | Antigravity CLI 配置目录（settings 在这里的 `settings.json`，**不是** `~/.gemini/settings.json`） |
 | `AGY_SETTINGS` | `$AGY_CONFIG_DIR/settings.json` | agy 侧要改的 settings 文件（显式设置时优先级最高）；payload 落点 = 它同目录的 `wren-agy.py` |
-| `WREN_PYTHON` | `auto` | cc/qc/agy 状态栏解释器：`off` = 裸脚本（走 shebang）；`auto` = 绕开 python3 shim 挑真解释器；其它非空值当作解释器绝对路径（不可用则告警并按 `auto` 继续） |
+| `CODEX_HOME` | `$HOME/.codex` | Codex 配置、rollout、SQLite 与 provider 状态的根目录；所有 Codex 路径都从此变量派生。 |
+| `WREN_PYTHON` | `auto` | cc/qc/agy/codex 状态栏解释器：`off` = 裸脚本（走 shebang）；`auto` = 绕开 python3 shim 挑真解释器；其它非空值当作解释器绝对路径（不可用则告警并按 `auto` 继续） |
 | `WREN_AGY_PYTHON` | （不设） | agy 专用覆盖：非空时优先于 `WREN_PYTHON`（取值语义同上）；设成 `off` 可让 agy 单独走裸路径 |
 | `WREN_AGY_HARD_LIMIT` | （不设，3.0s） | agy 硬墙钟覆盖（秒，钳在 `[0.2, 4.0]`），测试专用 |
 | `WREN_AGY_SCAN_BUDGET` | （不设，1.0s） | agy 单帧扫描预算覆盖（秒，钳在 `[0.01, 5.0]`，非法回落 1.0），测试专用 |
@@ -356,7 +378,7 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 | `OPENCODE_TUI_CONFIG` | `$OPENCODE_CONFIG_DIR/tui.json`（存在 `tui.jsonc` 时优先接管） | oc 侧要改的 TUI 配置文件；payload 落点 = 它同目录的 `plugins/` |
 
 退出码：`0` 成功 / `1` 写入失败 / `2` 参数错误 / `3` 依赖缺失（python3 或 payload）。
-装 cc / qc / agy / oc 都要 python3（cc/qc/agy 用它合并写 settings.json，oc 用它做 JSONC 定向编辑）；只装 pi 不需要。
+装 cc / qc / agy / oc / codex 都要 python3（cc/qc/agy 用它合并写 settings.json，oc 用它做 JSONC 定向编辑，codex 用它编辑 config.toml）；只装 pi 不需要。
 
 ## `wren-pi.ts` 相对 pi 上游的有意修改
 
@@ -383,12 +405,13 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 
 ## 测试
 
-测试共 **207** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
+测试共 **213** 条：`bash .test_scripts/wren-test.sh`（结果写入 `.test_res/wren-test-res.md`）。
+Codex provider 入口（C5 各模式）：`python3 .test_scripts/wren-codex-test.py --protocol --ui --render --metrics --install --signals --bench`；对拍器用 `python3 .test_scripts/wren-ch-verify.py --fixtures --host codex` 或 `--live --host codex`。
 CH/ctx 的独立对拍器：`python3 .test_scripts/wren-ch-verify.py --fixtures`（离线夹具）与
 `--live`（只读扫描本机真实会话）。用例清单见 `.test_task/wren-test.md`，入口汇总见
 `docs/testing.md` 与仓库根的 `AGENTS.md`。
 
-## Dracula 主题（v5 起，五侧同款色板）
+## Dracula 主题（v5 起，六侧同款色板）
 
 | 元素 | 色 | 色值 |
 |------|------|------|

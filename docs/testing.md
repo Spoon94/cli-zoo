@@ -5,23 +5,28 @@
 | 工具 | 用例数 | 运行 |
 |------|--------|------|
 | `otter` | 25 | `bash .test_scripts/otter-test.sh` |
-| `wren` | 207 | `bash .test_scripts/wren-test.sh` |
+| `wren` | 213（含 codex T208-T213） | `bash .test_scripts/wren-test.sh` |
 
 输出格式：
 
 ```
 PASS T01 ...
 ...
-Total: 207  Pass: 206  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
+Total: 213  Pass: 212  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 ```
 
 任一 FAIL → 退出码 1，结果文件 `.test_res/<tool>-test-res.md` 会被覆盖写。
 
 ## wren CH/ctx 对拍器
 
-`python3 .test_scripts/wren-ch-verify.py --fixtures` 离线跑五宿主 CH/ctx 夹具（当前 48 个场景，0 failed）；
-`--live` 只读扫描本机 cc/qc/agy/pi 真实会话（当前 24 行，0 failed）。用例清单在 `.test_task/wren-test.md`，
-新增用例的编号与计数同步位置见仓库根 `AGENTS.md`。
+`python3 .test_scripts/wren-ch-verify.py --fixtures` 默认离线跑既有的 cc/qc/agy/pi/oc 夹具（48 个场景，0 failed）；
+`--live` 只读扫描本机 cc/qc/agy/pi 真实会话（24 行，0 failed，oc 无本机会话时 SKIP）。
+第六宿主 codex 通过 `--host codex` 独立运行：
+
+- `python3 .test_scripts/wren-ch-verify.py --fixtures --host codex`：离线跑 codex 合成 rollout/快照夹具，驱动 `wren-codex.py` 并检查零残留子进程与零新增僵尸；
+- `python3 .test_scripts/wren-ch-verify.py --live --host codex`：只读扫描 `$CODEX_HOME/sessions/` 真实会话（无会话时 SKIP）。
+
+用例清单在 `.test_task/wren-test.md`，新增用例的编号与计数同步位置见仓库根 `AGENTS.md`。
 
 ## wren 性能基准
 
@@ -30,11 +35,24 @@ Total: 207  Pass: 206  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 另跑 2 秒预算对照。判据：热扫/增量 CPU ≤ 冷扫 20%、每次运行峰值内存 ≤ 40 MiB、恰好两行 rc=0、
 无孤儿僵尸；另含 cc/qc 100 MiB 断点续扫（1 秒外部取消）与 50 MiB 巨行跳过两组。
 
+## wren codex 测试与资源基准
+
+`python3 .test_scripts/wren-codex-test.py` 面向长驻 MCP server（`wren-codex.py`），按模式划分（所有模式均在临时 `HOME` / `CODEX_HOME` 运行，使用 `start_new_session=True` + `try/finally` 关 stdin / 超时 `killpg`，收尾以 `ps` 断言零残留子进程与零新增僵尸）：
+
+- `--protocol`：MCP stdio 握手（`initialize`/`tools/list`/`resources/list`/`resources/read`）、单 statusline entrypoint、缺 `_meta`/坏快照两行降级、非法 RPC 错误码边界与 stdin EOF 退出 rc=0；
+- `--ui`：两行 UI tree 结构、家目录折叠、`maxLines=1`、四项协议上限（JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16）、无 ANSI/控制字符、允许色值与超长快照截断；
+- `--render`：快照渲染、字段净化（含 bidi/ESC）、git 7 秒 TTL 缓存、≤0.8 秒子超时与 `killpg` 清树；
+- `--metrics`：rollout/SQLite 历史层（`$CODEX_HOME` 锚定、CH/D2/CH0、CPn、ctx% 优先级与钳 `[0,100]`、TTFT 存量与切 thread 清空、会话年龄与负值隐藏）；
+- `--install`：临时 `CODEX_HOME` 下的 `wren install/uninstall codex`、TOML 表合并/保留注释/超 40 行/损坏配置、`WREN_PYTHON`（`off`/`auto` 假 shim/绝对路径）、幂等与 `tui_extensions_statusline` 原态还原；
+- `--signals`：git 超时、SQLite lock、坏 JSON、截断文件、stdin EOF 与 `SIGTERM`/`SIGHUP`/`SIGINT` 后的两行/rc=0 与零孤儿；
+- `--bench`：50 MiB 与 100 MiB 合成 rollout 轮询收敛、单次 read ≤1.5 秒、预热后连续 100 次 `resources/read`（轮换 >64 个 thread 与 cwd 验证 LRU 淘汰）全程 RSS ≤40 MiB 且末段相对预热增幅 ≤2 MiB。
+
 ## wren 测试说明
 
 全程在 `mktemp -d` 沙箱里作业：`PREFIX` / `PI_EXT_DIR` / `CLAUDE_SETTINGS` / `QODER_CONFIG_DIR` / `QODER_SETTINGS` /
-`AGY_CONFIG_DIR` / `AGY_SETTINGS` / `OPENCODE_CONFIG_DIR` / `OPENCODE_TUI_CONFIG` 九个变量把安装目标全部改道，真实的
-`/usr/local/bin`、`~/.pi`、`~/.claude`、`~/.qoder`、`~/.gemini/antigravity-cli`、`~/.config/opencode` 一个都不碰。
+`AGY_CONFIG_DIR` / `AGY_SETTINGS` / `OPENCODE_CONFIG_DIR` / `OPENCODE_TUI_CONFIG` / `CODEX_HOME` 十个变量把安装目标全部改道
+（`wren-test.sh` 的 `new_box()` 会建 `$BOX/codex`，`run_wren()` 与 `run_wrenx()` 会传入 `CODEX_HOME="$BOX/codex"`），真实的
+`/usr/local/bin`、`~/.pi`、`~/.claude`、`~/.qoder`、`~/.gemini/antigravity-cli`、`~/.config/opencode`、`~/.codex` 一个都不碰。
 直接跑 payload 的用例另把 `WREN_CACHE_DIR` 指到沙箱，避免污染真实 `~/.cache/wren`。
 
 - **pi 侧（T27-T32、T38、T40、T43、T46、T69-T73、T77-T78、T80）**：stub 掉 `@earendil-works/pi-tui`，用 fixture 驱动 `wren-pi.ts` 的 footer 真实渲染。
@@ -55,6 +73,7 @@ Total: 207  Pass: 206  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 - **oc 真机（T101）**：在沙箱配置下真起 opencode TUI（tmux + 读屏），锁 slot 名/replace 透传契约/宽度预算/`api.state` 形状；轮询等首帧最多 75s（高负载下 opencode 首帧可能 >25s）。
   `OPENCODE_CONFIG_DIR` 与 `XDG_CONFIG_HOME` 都要改道（后者不改的话宿主会把用户真实配置叠加进来，断言恒真）。
   缺 `opencode` 或 `tmux` 时 SKIP，耗时 ~25s。
+- **codex 侧（T208 起 + `wren-codex-test.py`）**：全量使用临时 `HOME` / `CODEX_HOME` 与合成脱敏 rollout/SQLite/快照夹具，覆盖安装/卸载/TOML 合并、MCP stdio 协议、UI tree 上限、CH/ctx/CPn/TTFT/会话年龄与长驻资源（RSS/LRU/信号清树/零孤儿）。真机 Codex TUI 切换 `/experimental` 与 `/statusline` 由人工验收，不进无会话 CI。
 - 缺 node（或 node 不支持直接执行 `.ts`）时，上述 node 类用例整体 SKIP。
 
 ## 超时保护（2026-10-12 事故后加）
