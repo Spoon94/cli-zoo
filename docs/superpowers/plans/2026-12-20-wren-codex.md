@@ -12,7 +12,7 @@
   - README 文字改动要同步 `docs/` 下四张 SVG；文档中英互译保持一致。
   - 无人模式（人已下令）：口径与取舍由协调者代裁，架构师复核，人可在合并前推翻。
   - 新分支 `feat/wren-codex-host`，worktree `/Users/spoon/Code/.worktrees/wren-codex`；PR 用 `gh pr create --base main`，**不合并 PR，不 push 到 main**；`gh` 失败如实报告，不绕过。
-  - 终审（G2）必须 north 与 lumen **两位架构师都通过**才开 PR（人于 2026-12-20 追加）。两人各自独立审，任何一位不通过就退回修订，直到两位都放行；两份意见都记入执行记录。
+  - 终审（G2）必须 north 与 lumen **两位架构师都通过**才开 PR（人于 2026-12-20 追加）。两人各自独立审，任何一位不通过就退回修订，直到两位都放行；两份意见都记入执行记录。两位都通过后推送分支并用 gh pr create --base main 开 PR，然后停下等人的审核（G3 由人做），不合并。
 - 已定事项：codex 适配方案（lumen 调研，v1 见 `/tmp/hao-handoff/codex-plan.md`）与 north 的审核意见（`/tmp/hao-handoff/codex-plan-review.md`，结论需要修订）；lumen 正在出 v2，经 north 过 G1 后定为方案，全文将并入本文件「方案与验收标准」一节。
 
 ## 协作规则
@@ -228,3 +228,4 @@
 | 2026-12-20 | C2 交付门 | 通过（第 1 次退回的处理） | 提交 49a8f8e：wren-codex.py 改 13 行，sh() 在超时或启动异常时返回哨兵，_get_git 收到哨兵不刷新缓存时间戳、沿用旧值；测试新增瞬时超时恢复用例，TTL 用例先预热再断言。隔离 worktree 复跑：--protocol、--ui 退出码 0，--render 连跑三次都过，均有零残留证据；Python 3.8 语法通过，对拍器离线 48 例 0 失败。flint 的两个探针共 42 项全过：瞬时超时后的下一次读取即恢复（修前要等 7 秒）；SIGTERM、SIGHUP、SIGINT 都把挂住的 git 清掉且 rc=0；200 次轮换读取后 RSS 15.0 到 15.3 MiB；9 MiB 的行回 -32600 后仍能服务。flint 独立突变：把超时结果重新写进缓存，anvil 的 --render 与 flint 的探针都变红 |
 | 2026-12-20 | 派活 | 进行中 | C3 派给工作者 anvil |
 | 2026-12-20 | 需求变更 | 已记 | 人追加：终审需要 north 与 lumen 双通过。已写进需求说明的约束与协作规则 |
+| 2026-12-20 | 需求变更 | 已记 | 人追加：两架构师通过后提交 PR，等待人的审核。已写进需求说明 |
