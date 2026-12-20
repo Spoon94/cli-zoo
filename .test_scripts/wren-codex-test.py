@@ -1350,6 +1350,32 @@ def test_metrics(spawn, base_env, home, tmp, script):
     except AssertionError as exc:
         c10_fail.append(str(exc))
 
+    # A4b: sessions fallback thread cache invalidates on rollout rename/delete
+    try:
+        ch = os.path.join(tmp, "c10-cache-rename")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c10-rename"
+        rp = rollout_file(ch, tid)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10),
+                            ordinal=1)])
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2, "A4b initial sessions resolve: %r" % l2
+        rp2 = os.path.join(os.path.dirname(rp),
+                           "rollout-2026-01-01T00-00-01-%s.jsonl" % tid)
+        os.rename(rp, rp2)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2, \
+            "A4b renamed rollout kept stale cached path: %r" % l2
+        os.unlink(rp2)
+        _l1, l2 = rd(c, tid)
+        assert "CH" not in l2, \
+            "A4b deleted rollout kept cached path: %r" % l2
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
     # A5: idle git TTL backoff via test knobs (idle_after=0.2, idle_ttl=0.5)
     try:
         ch = os.path.join(tmp, "c10-gitidle")
@@ -2265,18 +2291,13 @@ def test_render(spawn, base_env, home, tmp, script):
     rid += 1
     assert lines[1] == "A‌B‍C", "ZWNJ/ZWJ lost: %r" % (lines[1],)
 
-    # 2) herdr coordinates: any present shows, missing parts are empty
+    # 2) codex never reads HERDR_*_ID env variables (herdr is queried instead)
     full_env = dict(base_env)
     full_env.update({"HERDR_WORKSPACE_ID": "wX", "HERDR_TAB_ID": "t:3",
                      "HERDR_PANE_ID": "p:7"})
     ch = spawn(full_env)
-    _t, lines, _x = read_state(ch, snapshot(home + "/h", "Model"), 1, "herdr all")
-    assert lines[0] == "~/h | wX:3:7 | codex", lines[0]
-    pane_env = dict(base_env)
-    pane_env["HERDR_PANE_ID"] = "wC:t1:p5"
-    cp = spawn(pane_env)
-    _t, lines, _x = read_state(cp, snapshot(home + "/h", "Model"), 1, "herdr pane")
-    assert lines[0] == "~/h | p5 | codex", lines[0]
+    _t, lines, _x = read_state(ch, snapshot(home + "/h", "Model"), 1, "herdr ids ignored")
+    assert lines[0] == "~/h | codex", "HERDR_*_ID leaked: %r" % (lines[0],)
     _t, lines, _x = read_state(c, snapshot(home + "/h", "Model"), rid, "herdr none")
     rid += 1
     assert lines[0] == "~/h | codex", "herdr leaked when unset: %r" % (lines[0],)
@@ -2621,6 +2642,314 @@ def test_render(spawn, base_env, home, tmp, script):
     r2 = co.request({"jsonrpc": "2.0", "id": 2, "method": "ping"})
     assert r2.get("id") == 2 and r2.get("result") == {} and "error" not in r2, \
         "server did not keep serving after overlong line: %r" % (r2,)
+
+
+    # ---- C11: herdr pane lookup, narrow tier and width clipping ----
+    c11_fail = []
+    wren_cwd = os.path.realpath(os.getcwd())
+
+    def _c11_mk(cwd, tid=None, name=None, model="Model", reasoning=None,
+                usage=None):
+        m = {"display_name": model}
+        if reasoning is not None:
+            m["reasoning_level"] = reasoning
+        th = {"workspace": {"cwd": cwd}, "model": m}
+        if tid is not None:
+            th["id"] = tid
+        if name is not None:
+            th["name"] = name
+        if usage is not None:
+            th["usage"] = usage
+        return {"thread": th}
+
+    def _c11_ent(ws, tab, pane, title=None, cwd=None, agent="codex"):
+        d = {"agent": agent, "cwd": cwd or wren_cwd,
+             "foreground_cwd": cwd or wren_cwd,
+             "workspace_id": ws, "tab_id": tab, "pane_id": pane}
+        if title is not None:
+            d["terminal_title_stripped"] = title
+        return d
+
+    def _c11_list(entries):
+        return {"id": "cli:agent:list",
+                "result": {"type": "agent_list", "agents": entries}}
+
+    def _c11_layout(pane, width):
+        panes = []
+        if width is not None:
+            panes = [{"pane_id": pane, "focused": True,
+                      "rect": {"x": 0, "y": 0, "width": width, "height": 20}}]
+        return {"id": "cli:pane:layout",
+                "result": {"type": "pane_layout", "layout": {"panes": panes}}}
+
+    def _c11_herdr(name, cfg):
+        base = os.path.join(tmp, "c11-" + name)
+        bindir = os.path.join(base, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        counter = os.path.join(bindir, "calls.log")
+        open(counter, "w").close()
+        fake = os.path.join(bindir, "herdr")
+        body = ("#!" + sys.executable + "\n"
+                "import json, os, sys, time\n"
+                "try:\n"
+                "    open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "except Exception:\n"
+                "    pass\n"
+                "sock = os.environ.get('HERDR_SOCKET_PATH', '')\n"
+                "try:\n"
+                "    cfg = json.load(open(sock + '.json'))\n"
+                "except Exception:\n"
+                "    sys.exit(2)\n"
+                "a = sys.argv[1:]\n"
+                "if a[:2] == ['agent', 'list']:\n"
+                "    time.sleep(float(cfg.get('sleep_agent', 0)))\n"
+                "    if cfg.get('rc_agent'):\n"
+                "        sys.exit(int(cfg['rc_agent']))\n"
+                "    sys.stdout.write(json.dumps(cfg.get('agent_list', {})))\n"
+                "elif a[:2] == ['pane', 'layout']:\n"
+                "    time.sleep(float(cfg.get('sleep_layout', 0)))\n"
+                "    if cfg.get('rc_layout'):\n"
+                "        sys.exit(int(cfg['rc_layout']))\n"
+                "    sys.stdout.write(json.dumps(cfg.get('pane_layout', {})))\n"
+                "else:\n"
+                "    sys.exit(2)\n") % counter
+        with open(fake, "w") as fh:
+            fh.write(body)
+        os.chmod(fake, 0o755)
+        sock = os.path.join(base, "sock")
+        with open(sock + ".json", "w") as fh:
+            json.dump(cfg, fh)
+        if cfg.get("socket_exists", True):
+            open(sock, "w").close()
+        # Warm the freshly written executable once (macOS first-exec scan adds
+        # ~0.4s on a new script file), then reset the call counter.
+        try:
+            subprocess.run([fake, "warmup"],
+                           env={"HERDR_SOCKET_PATH": sock,
+                                "PATH": os.environ.get("PATH", ""),
+                                "HOME": os.environ.get("HOME", "")},
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5)
+        except Exception:
+            pass
+        open(counter, "w").close()
+        return fake, sock, counter, bindir
+
+    def _c11_env(bindir, sock, binpath=None, with_sock=True):
+        env = dict(base_env)
+        env.pop("HERDR_SOCKET_PATH", None)
+        env.pop("HERDR_BIN_PATH", None)
+        env["PATH"] = bindir + os.pathsep + base_env.get("PATH", "")
+        if with_sock:
+            env["HERDR_SOCKET_PATH"] = sock
+        if binpath is not None:
+            env["HERDR_BIN_PATH"] = binpath
+        return env
+
+    def _c11_calls(counter):
+        with open(counter) as fh:
+            return len([x for x in fh.read().splitlines() if x.strip()])
+
+    def _c11_read(cl, snap, reqid):
+        reply = cl.request(read_result(reqid, {"uri": URI,
+                                               "_meta": {STATE_META_KEY: snap}}))
+        return tree_from_reply(reply, "c11")
+
+    def _c11_case(name, fn):
+        try:
+            fn()
+            print("C11 herdr %s: PASS" % name)
+        except Exception as exc:
+            c11_fail.append("%s: %s" % (name, exc))
+
+    def _c11_s_unique():
+        fake, sock, counter, bindir = _c11_herdr(
+            "unique", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                       "pane_layout": _c11_layout("p5", 120)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        t0 = time.time()
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-unique"), 1)
+        dt = time.time() - t0
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+        print("C11 unique read %.3fs calls=%d" % (dt, _c11_calls(counter)))
+
+    def _c11_s_realids():
+        fake, sock, counter, bindir = _c11_herdr(
+            "realids", {"agent_list": _c11_list([
+                _c11_ent("wC", "wC:t1", "wC:p1M")]),
+                "pane_layout": _c11_layout("wC:p1M", 120)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-realids"), 1)
+        assert "wC:t1:p1M" in lines[0], lines[0]
+        assert "wC:wC" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+        with open(counter) as fh:
+            calls = fh.read()
+        assert "--pane wC:p1M" in calls, calls
+
+    def _c11_s_multi():
+        fake, sock, counter, bindir = _c11_herdr(
+            "multi", {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
+                _c11_ent("w2", "t2", "p2", title="Beta | Proj")]),
+                "pane_layout": _c11_layout("p1", 100)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-multi1",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" in lines[0], lines[0]
+        assert "w2:t2:p2" not in lines[0], lines[0]
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-multi2",
+                                              name="Alph"), 2)
+        assert "w1:t1:p1" not in lines[0] and "w2:t2:p2" not in lines[0], lines[0]
+
+    def _c11_s_unnamed():
+        fake, sock, counter, bindir = _c11_herdr(
+            "unnamed", {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
+                _c11_ent("w2", "t2", "p2", title="codex")]),
+                "pane_layout": _c11_layout("p1", 100)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-unnamed",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" not in lines[0] and "w2:t2:p2" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_zero():
+        fake, sock, counter, bindir = _c11_herdr(
+            "zero", {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", agent="claude")]),
+                "pane_layout": _c11_layout("p1", 100)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-zero"), 1)
+        assert "w1:t1:p1" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_snapcwd():
+        fake, sock, counter, bindir = _c11_herdr(
+            "snapcwd", {"agent_list": _c11_list([_c11_ent("w1", "t1", "p1")]),
+                        "pane_layout": _c11_layout("p1", 100)})
+        other = os.path.join(tmp, "c11-other")
+        os.makedirs(other, exist_ok=True)
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(other, tid="c11-snapcwd"), 1)
+        assert "w1:t1:p1" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_timeout():
+        fake, sock, counter, bindir = _c11_herdr(
+            "timeout", {"agent_list": _c11_list([_c11_ent("w1", "t1", "p1")]),
+                        "pane_layout": _c11_layout("p1", 100),
+                        "sleep_agent": 2.0})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        snap = _c11_mk(wren_cwd, tid="c11-timeout")
+        t0 = time.time()
+        _t, lines, _x = _c11_read(cl, snap, 1)
+        dt = time.time() - t0
+        assert "w1:t1:p1" not in lines[0], lines[0]
+        assert dt <= 1.5, "timeout read took %.3fs" % dt
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+        assert_tag_gone(fake, 1.0, "c11 herdr timeout")
+        t1 = time.time()
+        _t, lines2, _x = _c11_read(cl, snap, 2)
+        dt2 = time.time() - t1
+        assert "w1:t1:p1" not in lines2[0], lines2[0]
+        assert _c11_calls(counter) == 1, \
+            "negative cache respawned: %d" % _c11_calls(counter)
+        print("C11 timeout read %.3fs; negative-cache read %.3fs calls=%d"
+              % (dt, dt2, _c11_calls(counter)))
+
+    def _c11_width_scenario(name, tid, width, model="m[1m]", reasoning="high"):
+        codex_home = base_env["CODEX_HOME"]
+        p = rollout_file(codex_home, tid)
+        write_ev(p, [
+            ev_tc(U(20000, 13884, 0, 3000), U(20000, 13884, 0, 3000),
+                  window=1000000, ordinal=1),
+            ev_task_complete(7000, ordinal=2)])
+        fake, sock, counter, bindir = _c11_herdr(
+            name, {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                   "pane_layout": _c11_layout("p5", width)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid=tid, model=model,
+                                              reasoning=reasoning), 1)
+        return lines
+
+    def _c11_s_width65():
+        lines = _c11_width_scenario("w65", "c11-w65", 65)
+        assert lines[1] == "6K/3K|◈69.42%|▂2% ⏱7.0s|m · hi", repr(lines[1])
+        assert dwidth(lines[0]) <= 63 and dwidth(lines[1]) <= 63, \
+            (dwidth(lines[0]), dwidth(lines[1]))
+        print("C11 width65 lines: %r / %r" % (lines[0], lines[1]))
+
+    def _c11_s_width66():
+        lines = _c11_width_scenario("w66", "c11-w66", 66)
+        assert "↑6K ↓3K" in lines[1] and "CH69.42%" in lines[1], lines[1]
+        assert "TTFT 7.0s" in lines[1] and "m[1m] · high" in lines[1], lines[1]
+        assert "◈" not in lines[1], lines[1]
+        assert dwidth(lines[0]) <= 64 and dwidth(lines[1]) <= 64, \
+            (dwidth(lines[0]), dwidth(lines[1]))
+        print("C11 width66 lines: %r / %r" % (lines[0], lines[1]))
+
+    def _c11_s_clip():
+        lines = _c11_width_scenario("clip", "c11-clip", 65,
+                                    model="M" * 100, reasoning=None)
+        assert dwidth(lines[0]) <= 63 and dwidth(lines[1]) <= 63, \
+            (dwidth(lines[0]), dwidth(lines[1]))
+        assert "M" * 10 in lines[1], lines[1]
+
+    def _c11_s_layoutfail():
+        fake, sock, counter, bindir = _c11_herdr(
+            "layoutfail", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                           "pane_layout": _c11_layout("p5", 65),
+                           "rc_layout": 1})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        snap = _c11_mk(wren_cwd, tid="c11-layoutfail", usage={
+            "total": {"total_input_tokens": 1000, "output_tokens": 10,
+                      "cache_read_input_tokens": 900}})
+        _t, lines, _x = _c11_read(cl, snap, 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert "↑100 ↓10" in lines[1] and "◈" not in lines[1], lines[1]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_nosocket():
+        fake, sock, counter, bindir = _c11_herdr(
+            "nosock", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                       "pane_layout": _c11_layout("p5", 100)})
+        cl = spawn(_c11_env(bindir, sock, fake, with_sock=False))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-nosock"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+        env = _c11_env(bindir, sock, fake, with_sock=False)
+        env["HERDR_SOCKET_PATH"] = os.path.join(tmp, "c11-missing-sock")
+        cl2 = spawn(env)
+        _t, lines, _x = _c11_read(cl2, _c11_mk(wren_cwd, tid="c11-missing"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_binfallback():
+        fake, sock, counter, bindir = _c11_herdr(
+            "binfb", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                      "pane_layout": _c11_layout("p5", 100)})
+        cl = spawn(_c11_env(bindir, sock, "relative/herdr"))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-binfb"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    _c11_case("unique", _c11_s_unique)
+    _c11_case("realids", _c11_s_realids)
+    _c11_case("multi", _c11_s_multi)
+    _c11_case("unnamed", _c11_s_unnamed)
+    _c11_case("zero", _c11_s_zero)
+    _c11_case("snapcwd", _c11_s_snapcwd)
+    _c11_case("timeout", _c11_s_timeout)
+    _c11_case("width65", _c11_s_width65)
+    _c11_case("width66", _c11_s_width66)
+    _c11_case("clip", _c11_s_clip)
+    _c11_case("layoutfail", _c11_s_layoutfail)
+    _c11_case("nosocket", _c11_s_nosocket)
+    _c11_case("binfallback", _c11_s_binfallback)
+    if c11_fail:
+        raise AssertionError("C11 herdr failures: " + "; ".join(c11_fail))
 
 
 def run_mode(mode):

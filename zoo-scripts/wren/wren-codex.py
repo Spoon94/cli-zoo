@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -39,6 +40,8 @@ MAX_NODES = 256                  # non-null nodes
 MAX_DEPTH = 16                   # root depth is 0
 MAX_FIELD_BYTES = 4096           # per rendered field, leaves room for the rest
 LINE_MAX_CELLS = 120             # display cells per rendered row (no width channel)
+CODEX_FOOTER_MARGIN_CELLS = 2    # host footer internal padding reserve
+NARROW_MAX_COLS = 65             # <= 65 narrow, >= 66 wide (same as cc/qc/agy)
 
 # Runtime resource limits.
 READ_BUDGET_S = 1.5              # whole resources/read handling
@@ -48,6 +51,11 @@ GIT_IDLE_AFTER_S = 300.0         # no activity for this long -> idle git TTL
 GIT_TTL_IDLE_S = 60.0            # per-cwd git cache TTL while idle
 THREAD_CACHE_HIT_S = 10.0        # resolved thread lookup cache TTL
 THREAD_CACHE_MISS_S = 2.0        # unresolved thread lookup cache TTL
+HERDR_BUDGET_S = 0.25            # shared agent list + pane layout budget
+HERDR_FAIL_BACKOFF_S = 5.0       # negative cache after herdr failure
+HERDR_TTL_S = 5.0                # positive herdr result cache TTL
+_THINK_SHORT = {"xhigh": "xh", "high": "hi", "medium": "med",
+                "low": "low", "max": "max"}
 REAP_TIMEOUT_S = 0.5             # wait after killpg
 LRU_CAPACITY = 64                # thread and cwd state
 MAX_STDIN_LINE = 8 * 1024 * 1024  # single JSON-RPC input line
@@ -96,6 +104,7 @@ _THREAD_STATE = None
 _ROLLOUT_STATE = None
 _LAST_TREE = None
 _THREAD_CACHE = None
+_HERDR_CACHE = None
 _LAST_ACTIVITY = time.monotonic()
 _LAST_USAGE_SIG = object()
 _UNSET = object()
@@ -258,19 +267,25 @@ def _git_child_setup(timeout):
         pass
 
 
-def sh(args, timeout):
-    """Run git in its own session; timeout/exception kills the whole tree and
-    returns the _SH_FAILED sentinel so callers can tell it apart from a normal
-    exit (including a fast non-repo exit with rc 128 and empty stdout)."""
+def sh(args, timeout, env=None, check_rc=False):
+    """Run a child in its own session; timeout/exception kills the whole tree
+    and returns the _SH_FAILED sentinel so callers can tell it apart from a
+    normal exit (including a fast non-repo exit with rc 128 and empty stdout).
+    env is an optional explicit environment whitelist; check_rc also maps a
+    non-zero exit code to _SH_FAILED."""
     global _GIT
     p = None
     try:
         kwargs = {"start_new_session": True} if hasattr(os, "killpg") else {}
         kwargs["preexec_fn"] = lambda: _git_child_setup(timeout)
+        if env is not None:
+            kwargs["env"] = env
         p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, **kwargs)
         _GIT = p
         out, _ = p.communicate(timeout=timeout)
+        if check_rc and p.returncode != 0:
+            return _SH_FAILED
         return out.strip()
     except subprocess.TimeoutExpired:
         _kill_git()
@@ -503,7 +518,7 @@ def _scan_sessions(thread_id, deadline):
     root = os.path.join(_CODEX_HOME, "sessions")
     if not os.path.isdir(root):
         return None
-    stop_at = deadline - 0.1       # leave headroom for render after the scan
+    stop_at = deadline - 0.25      # leave headroom for render after the scan
     suffix = "-" + thread_id + ".jsonl"
     best = None
     best_m = 0.0
@@ -558,6 +573,19 @@ def _sqlite_sig():
     return tuple(out)
 
 
+def _rollout_sig(path):
+    """Identity signature of a resolved rollout path; rename/delete/replace
+    changes it so the thread lookup cache invalidates immediately."""
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        rp = os.path.realpath(path)
+        st = os.stat(rp)
+        return (rp, st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
 def _resolve_thread(thread_id, deadline):
     global _THREAD_CACHE
     if _THREAD_CACHE is None:
@@ -568,9 +596,11 @@ def _resolve_thread(thread_id, deadline):
     entry = _THREAD_CACHE.get(thread_id)
     now = time.monotonic()
     if entry is not None:
-        ts, cached, found, sig = entry
+        ts, cached, found, sig, rsig = entry
         ttl = THREAD_CACHE_HIT_S if found else THREAD_CACHE_MISS_S
-        if now - ts < ttl and (not found or sig == _sqlite_sig()):
+        if now - ts < ttl and (not found or (
+                sig == _sqlite_sig()
+                and rsig == _rollout_sig(cached.get("rollout_path")))):
             return dict(cached)
     info = {"rollout_path": None, "cwd": None, "model": None,
             "reasoning_effort": None, "created_at_ms": None}
@@ -585,7 +615,8 @@ def _resolve_thread(thread_id, deadline):
         info["rollout_path"] = path
     hit = any(v is not None for v in info.values())
     _THREAD_CACHE.put(thread_id, (time.monotonic(), dict(info), hit,
-                                  _sqlite_sig()))
+                                  _sqlite_sig(),
+                                  _rollout_sig(info.get("rollout_path"))))
     return info
 
 
@@ -1027,12 +1058,12 @@ def _enforce_limits(tree):
     return tree
 
 
-def _fit_line(fields, max_cells):
+def _fit_line(fields, max_cells, sep=" | "):
     """Join fields in display order within max_cells display cells. When over
     budget, the lowest-priority non-required field is clipped from its tail
     (removed if nothing fits) until the line fits."""
     fields = [dict(f) for f in fields if f.get("text")]
-    sep_w = _dwidth(" | ")
+    sep_w = _dwidth(sep)
 
     def total_width():
         if not fields:
@@ -1063,21 +1094,156 @@ def _fit_line(fields, max_cells):
         victim["text"] = _slice_cells(victim["text"], keep)
         if not victim["text"]:
             fields.remove(victim)
-    return " | ".join(f["text"] for f in fields)
+    return sep.join(f["text"] for f in fields)
 
 
-def _herdr_text():
-    raw = [os.environ.get("HERDR_WORKSPACE_ID") or "",
-           os.environ.get("HERDR_TAB_ID") or "",
-           os.environ.get("HERDR_PANE_ID") or ""]
-    if not any(raw):
-        return ""
-    ws = _clip_utf8(_clean_text(raw[0]), MAX_FIELD_BYTES)
-    tab = _clip_utf8(_clean_text(raw[1].split(":")[-1]) if raw[1] else "",
-                     MAX_FIELD_BYTES)
-    pane = _clip_utf8(_clean_text(raw[2].split(":")[-1]) if raw[2] else "",
-                      MAX_FIELD_BYTES)
-    return ":".join(p for p in (ws, tab, pane) if p)
+def _herdr_json_result(out):
+    try:
+        obj = json.loads(out)
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if isinstance(obj.get("result"), dict):
+        return obj["result"]
+    return obj
+
+
+def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
+    """Resolve the Codex pane through herdr under a shared 0.25s stage budget.
+
+    Requires an existing HERDR_SOCKET_PATH and a valid HERDR_BIN_PATH
+    (absolute regular executable) or herdr on PATH. Never spawns when the
+    socket is missing; passes only HERDR_SOCKET_PATH, PATH and HOME to the
+    child. Candidates are codex agents whose cwd/foreground_cwd realpath
+    equals wren's os.getcwd() realpath; one candidate wins, multiple require
+    every candidate to have a named "Name | Project" title and thread_name
+    (trimmed, len>=3) to equal exactly one title's prefix. Returns
+    {"coords": "workspace_id:tab_id:pane_id" or "", "width": int or None}."""
+    global _HERDR_CACHE
+    if _HERDR_CACHE is None:
+        _HERDR_CACHE = _LRU(LRU_CAPACITY)
+    try:
+        wren_cwd = os.path.realpath(os.getcwd())
+    except Exception:
+        wren_cwd = ""
+    tname = thread_name.strip() if isinstance(thread_name, str) else ""
+    key = (wren_cwd, thread_id if isinstance(thread_id, str) else "", tname)
+    now = time.monotonic()
+    entry = _HERDR_CACHE.get(key)
+    if entry is not None and now < entry[0]:
+        return dict(entry[1])
+    fail_result = {"coords": "", "width": None}
+
+    def _fail():
+        _HERDR_CACHE.put(key, (time.monotonic() + HERDR_FAIL_BACKOFF_S,
+                               dict(fail_result)))
+        return dict(fail_result)
+
+    if isinstance(snap_cwd, str) and snap_cwd.strip():
+        try:
+            if os.path.realpath(snap_cwd) != wren_cwd:
+                return _fail()
+        except Exception:
+            return _fail()
+    sock = os.environ.get("HERDR_SOCKET_PATH") or ""
+    if not sock or not os.path.exists(sock):
+        return _fail()
+    exe = None
+    binp = os.environ.get("HERDR_BIN_PATH") or ""
+    if (isinstance(binp, str) and os.path.isabs(binp)
+            and os.path.isfile(binp) and os.access(binp, os.X_OK)):
+        exe = binp
+    else:
+        found = shutil.which("herdr", path=os.environ.get("PATH", ""))
+        if found and os.path.isfile(found) and os.access(found, os.X_OK):
+            exe = found
+    if not exe:
+        return _fail()
+    env = {"HERDR_SOCKET_PATH": sock,
+           "PATH": os.environ.get("PATH", ""),
+           "HOME": os.environ.get("HOME", "")}
+    stage_deadline = min(deadline, time.monotonic() + HERDR_BUDGET_S)
+    rem = stage_deadline - time.monotonic()
+    if rem <= 0:
+        return _fail()
+    out = sh([exe, "agent", "list"], min(0.2, rem), env=env, check_rc=True)
+    if out is _SH_FAILED:
+        return _fail()
+    res = _herdr_json_result(out)
+    agents = res.get("agents") if isinstance(res, dict) else None
+    if not isinstance(agents, list):
+        return _fail()
+    candidates = []
+    for ent in agents:
+        if not isinstance(ent, dict) or ent.get("agent") != "codex":
+            continue
+        matched = False
+        for k in ("cwd", "foreground_cwd"):
+            v = ent.get(k)
+            if isinstance(v, str) and v:
+                try:
+                    if os.path.realpath(v) == wren_cwd:
+                        matched = True
+                        break
+                except Exception:
+                    pass
+        if matched:
+            candidates.append(ent)
+    if not candidates:
+        return _fail()
+    if len(candidates) == 1:
+        chosen = candidates[0]
+    else:
+        prefixes = []
+        for ent in candidates:
+            title = ent.get("terminal_title_stripped")
+            if not isinstance(title, str) or " | " not in title:
+                return _fail()
+            prefixes.append(title.split(" | ", 1)[0].strip())
+        if len(tname) < 3:
+            return _fail()
+        hits = [i for i, p in enumerate(prefixes) if p == tname]
+        if len(hits) != 1:
+            return _fail()
+        chosen = candidates[hits[0]]
+    def _part(v):
+        if not isinstance(v, str):
+            return ""
+        s = _clean_text(v)
+        return s.split(":")[-1] if s else ""
+
+    ws = _part(chosen.get("workspace_id"))
+    tab = _part(chosen.get("tab_id"))
+    pane = _part(chosen.get("pane_id"))
+    if not ws or not tab or not pane:
+        return _fail()
+    coords = "%s:%s:%s" % (ws, tab, pane)
+    pane_raw = chosen.get("pane_id")
+    width = None
+    rem = stage_deadline - time.monotonic()
+    if rem > 0:
+        out2 = sh([exe, "pane", "layout", "--pane", pane_raw], min(0.2, rem),
+                  env=env, check_rc=True)
+        if out2 is not _SH_FAILED:
+            res2 = _herdr_json_result(out2)
+            layout = res2.get("layout") if isinstance(res2, dict) else None
+            panes = layout.get("panes") if isinstance(layout, dict) else None
+            if isinstance(panes, list):
+                for p in panes:
+                    if not isinstance(p, dict):
+                        continue
+                    pid = p.get("pane_id")
+                    if pid == pane_raw or (isinstance(pid, str)
+                                           and pid.split(":")[-1] == pane):
+                        rect = p.get("rect")
+                        w = rect.get("width") if isinstance(rect, dict) else None
+                        if isinstance(w, int) and not isinstance(w, bool) and w > 0:
+                            width = w
+                        break
+    result = {"coords": coords, "width": width}
+    _HERDR_CACHE.put(key, (time.monotonic() + HERDR_TTL_S, dict(result)))
+    return result
 
 
 def _tokens_texts(usage):
@@ -1133,6 +1299,7 @@ def _render_snapshot(state, deadline):
         _LAST_USAGE_SIG = sig
         _LAST_ACTIVITY = time.monotonic()
     workspace = thread.get("workspace")
+    snap_cwd = workspace.get("cwd") if isinstance(workspace, dict) else None
     model_obj = thread.get("model")
     if not isinstance(model_obj, dict):
         model_obj = {}
@@ -1184,36 +1351,90 @@ def _render_snapshot(state, deadline):
         tokens_text, r_text = _rollout_tokens_texts(rst)
     cost_text = _cost_text(usage)
     duration = _duration_text(info, rst)
-    badge = "codex" + (" · " + duration if duration else "")
-
     cwd_display = _clip_utf8(_fold_home(cwd_clean), MAX_FIELD_BYTES)
     model = _clip_utf8(model, MAX_FIELD_BYTES)
     reasoning = _clip_utf8(reasoning, MAX_FIELD_BYTES)
+    model_text = model + (" · " + reasoning if reasoning else "")
+
+    herdr_info = _herdr_lookup(tid, thread.get("name"), snap_cwd, deadline)
+    herdr = _clip_utf8(herdr_info.get("coords") or "", MAX_FIELD_BYTES)
+    pane_width = herdr_info.get("width")
+    if (isinstance(pane_width, int) and not isinstance(pane_width, bool)
+            and pane_width > 0):
+        line_cells = max(1, min(LINE_MAX_CELLS,
+                                pane_width - CODEX_FOOTER_MARGIN_CELLS))
+        narrow = pane_width <= NARROW_MAX_COLS
+    else:
+        line_cells = LINE_MAX_CELLS
+        narrow = False
 
     git_text = ""
     if raw_cwd:
         g = _get_git(raw_cwd, deadline)
         if g and g.get("text"):
             git_text = _clip_utf8(g["text"], MAX_FIELD_BYTES)
-    herdr = _herdr_text()
-    model_text = model + (" · " + reasoning if reasoning else "")
 
-    line1 = _fit_line([
-        {"key": "cwd", "text": cwd_display, "priority": 90},
-        {"key": "git", "text": git_text, "priority": 60},
-        {"key": "herdr", "text": herdr, "priority": 40},
-        {"key": "badge", "text": badge, "priority": 100, "required": True},
-    ], LINE_MAX_CELLS)
-    line2 = _fit_line([
-        {"key": "tokens", "text": tokens_text, "priority": 80},
-        {"key": "r", "text": r_text, "priority": 60},
-        {"key": "ch", "text": ch_text, "priority": 75},
-        {"key": "cp", "text": cp_text, "priority": 50},
-        {"key": "ctx", "text": ctx_text, "priority": 85},
-        {"key": "ttft", "text": ttft_text, "priority": 70},
-        {"key": "model", "text": model_text, "priority": 100},
-        {"key": "cost", "text": cost_text, "priority": 30},
-    ], LINE_MAX_CELLS)
+    if narrow:
+        line1 = _fit_line([
+            {"key": "cwd", "text": cwd_display, "priority": 90},
+            {"key": "git", "text": git_text, "priority": 60},
+            {"key": "herdr", "text": herdr, "priority": 40},
+            {"key": "badge", "text": "codex", "priority": 100, "required": True},
+        ], line_cells)
+        n_fields = []
+        head = ""
+        if tokens_text:
+            ps = tokens_text.split()
+            if (len(ps) == 2 and ps[0].startswith("↑")
+                    and ps[1].startswith("↓")):
+                head = ps[0][1:] + "/" + ps[1][1:]
+            else:
+                head = tokens_text.replace(" ", "")
+        if head:
+            n_fields.append({"key": "tokens", "text": head, "priority": 80})
+        if ch_text:
+            ch_n = ("◈" + ch_text[2:]) if ch_text.startswith("CH") else ch_text
+            n_fields.append({"key": "ch", "text": ch_n, "priority": 75})
+        ctx_n = ""
+        if ctx_text:
+            try:
+                pct = float(ctx_text.split("%")[0])
+                icon = ("▂" if pct < 25 else ("▄" if pct < 50 else
+                                            ("▆" if pct < 75 else "█")))
+                ctx_n = "%s%.0f%%" % (icon, pct)
+            except ValueError:
+                ctx_n = ""
+        ttft_n = (("⏱" + ttft_text[len("TTFT "):])
+                  if ttft_text.startswith("TTFT ") else ttft_text)
+        stat = " ".join(x for x in (ctx_n, ttft_n) if x)
+        if stat:
+            n_fields.append({"key": "stat", "text": stat, "priority": 110})
+        model_n = model.replace("[1m]", "")
+        if reasoning:
+            model_n += " · " + _THINK_SHORT.get(reasoning, reasoning)
+        if model_n:
+            n_fields.append({"key": "model", "text": model_n, "priority": 100})
+        if cost_text:
+            n_fields.append({"key": "cost", "text": cost_text, "priority": 30})
+        line2 = _fit_line(n_fields, line_cells, sep="|")
+    else:
+        badge = "codex" + (" · " + duration if duration else "")
+        line1 = _fit_line([
+            {"key": "cwd", "text": cwd_display, "priority": 90},
+            {"key": "git", "text": git_text, "priority": 60},
+            {"key": "herdr", "text": herdr, "priority": 40},
+            {"key": "badge", "text": badge, "priority": 100, "required": True},
+        ], line_cells)
+        line2 = _fit_line([
+            {"key": "tokens", "text": tokens_text, "priority": 80},
+            {"key": "r", "text": r_text, "priority": 60},
+            {"key": "ch", "text": ch_text, "priority": 75},
+            {"key": "cp", "text": cp_text, "priority": 50},
+            {"key": "ctx", "text": ctx_text, "priority": 85},
+            {"key": "ttft", "text": ttft_text, "priority": 70},
+            {"key": "model", "text": model_text, "priority": 100},
+            {"key": "cost", "text": cost_text, "priority": 30},
+        ], line_cells)
     return _enforce_limits(_build_tree(line1, line2))
 
 
