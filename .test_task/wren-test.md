@@ -234,7 +234,7 @@
 | T200 | CH/ctx | agy `current_usage`（2173+12630）、`total_input_tokens` 21165、`used_percentage` 2.018 并存；transcript 回退；仅 used_pct；无窗口 22 | `1.41%/1.0M`（不显示 2.02）；transcript 回退 1.41；仅 used_pct `2.02%/1.0M`；无窗口 `22.00%` 不带斜杠（**D9a**） |
 | T201 | CH/ctx | cc/qc/agy 旧缓存字段齐全、`schema_ver` 按宿主取（cc 为 2，qc 与 agy 为 1）、只缺 `last_cache_w` | 三宿主都全量重算：cc 47.37%、qc 90.00%、agy 47.37%，不显示旧缓存的 10.00%（**字段齐全守卫**） |
 | T202 | cc | 累计账本按 `message.id` 去重：同 id 重复 3 行、同 id 流式更新（1000/900 → 1200/1100）、无 id 两行、`schema_ver=1` 完整旧缓存 | 重复净增 0（`↑1K ↓100 \| R900`）；流式收敛终值（`↑1K ↓10 \| R1K CH47.83%`）；无 id 照常累加（`↑2K ↓20 \| R2K`）；旧版本缓存重算 CH47.37%（**opt-cc-dedup**） |
-| T203 | cc/qc | 假 git fork 带标记孙进程；超时与 SIGTERM/SIGHUP/SIGINT 打断 | 整树清零、无孤儿；超时后仍出两行 rc0；子进程 exec 前 alarm 剩余 >0（**opt-git-reap**） |
+| T203 | cc/qc/agy/codex | 假 git fork 带标记孙进程；超时与 SIGTERM/SIGHUP/SIGINT 打断；早退（fork 孙进程后父进程 exit 0） | 整树清零、无孤儿；超时后仍出两行 rc0；早退后孙进程不存活；子进程 exec 前 alarm 剩余 >0（**opt-git-reap**） |
 | T204 | cc/qc | 未来 `first_ts`；毒缓存（NaN/Infinity/负值/float/bool/非数）；`context_window_size=true` + `used_percentage=150` | 不出负时长；毒缓存净化为整数账本（`↑5 ↓1 \| R3 CH28.57%`）且 rc0 两行；bool 不当作窗口；ctx% 钳到 100：cc 为 `100.00%/1M`（不出现 `101.20%`）、qc 为 `100%/200K`（**opt-cc-qc-defense**） |
 | T205 | cc/pi/agy/qc | 窄档阈值 ≤65：60/65/66 列各跑 cc、pi、agy 与开 `WREN_QC_NARROW=1` 的 qc | 60/65 窄档且 CH 可见（`◈47.37%`，qc `◈90.00%`）；66 宽档 CH 原样、无 ◈（**opt-narrow-65**） |
 | T206 | 安装 | 假 shim 下 `install cc/qc`；`WREN_PYTHON=off`；`WREN_AGY_PYTHON=auto` 覆盖 `WREN_PYTHON=off`；坏路径；片段卸载与第三方命令 | cc/qc 写指向好解释器的片段且命令跑通两行、shim 未进；off 退裸路径；agy 专用变量优先；坏路径告警回落 exit 0；卸载摘净、第三方 `/third/party` 保留（**opt-shim-bypass**） |

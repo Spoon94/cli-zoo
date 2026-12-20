@@ -240,22 +240,35 @@ def _num_float(v):
 def _kill_git():
     """Kill the whole git process tree (killpg) and reap it; never leave orphans."""
     p = _GIT
-    if p is None or p.poll() is not None:
+    if p is None:
         return
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except Exception:
+        if p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+    if p.poll() is None:
         try:
-            p.kill()
+            p.communicate(timeout=REAP_TIMEOUT_S)
         except Exception:
-            pass
+            try:
+                p.wait(timeout=0.2)
+            except Exception:
+                pass
+
+
+def _sweep_git_group(p):
+    """Kill any processes left in the git process group after the leader
+    exited (early-exit git can fork grandchildren); ESRCH is ignored."""
+    if p is None or not hasattr(os, "killpg"):
+        return
     try:
-        p.communicate(timeout=REAP_TIMEOUT_S)
+        os.killpg(p.pid, signal.SIGKILL)
     except Exception:
-        try:
-            p.wait(timeout=0.2)
-        except Exception:
-            pass
+        pass
 
 
 def _git_child_setup(timeout):
@@ -284,6 +297,7 @@ def sh(args, timeout, env=None, check_rc=False):
                              text=True, **kwargs)
         _GIT = p
         out, _ = p.communicate(timeout=timeout)
+        _sweep_git_group(p)
         if check_rc and p.returncode != 0:
             return _SH_FAILED
         return out.strip()

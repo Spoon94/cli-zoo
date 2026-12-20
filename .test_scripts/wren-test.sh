@@ -6360,8 +6360,86 @@ T203PY
         t203_ok=0; t203_note="$t203_note [$t203_h timeout=$t203_tok alarm=$t203_aok sig=$t203_sok dt=$t203_dt $t203_detail]"
     fi
 done
+# 早退路径：假 git fork 出 sleep 孙进程、关闭 stdio 后父进程立刻 exit 0；
+# 一次渲染后该孙进程必须不存活（cc/qc/agy/codex 四宿主）。
+for t203_eh in cc qc agy codex; do
+    t203_etag="wren203early-$t203_eh-$$"
+    t203_ebin="$BOX/fakegit-$t203_etag"
+    t203_ecwd="$BOX/c203e-cwd-$t203_eh"
+    t203_ehome="$BOX/c203e-home-$t203_eh"
+    t203_ecache="$BOX/c203e-cache-$t203_eh"
+    t203_ech="$BOX/c203e-codex-$t203_eh"
+    mkdir -p "$t203_ebin" "$t203_ecwd" "$t203_ehome" "$t203_ecache" "$t203_ech"
+    t203_escript="$CC_PAYLOAD"
+    t203_emode=json
+    case "$t203_eh" in
+        qc) t203_escript="$QC_PAYLOAD" ;;
+        agy) t203_escript="$AGY_PAYLOAD" ;;
+        codex) t203_escript="$REPO_ROOT/zoo-scripts/wren/wren-codex.py"; t203_emode=mcp ;;
+    esac
+    cat >"$t203_ebin/git" <<EOF2
+#!/usr/bin/env python3
+import os, signal, sys, time
+if os.fork() == 0:
+    signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    fd = os.open(os.devnull, os.O_RDWR)
+    os.dup2(fd, 0); os.dup2(fd, 1); os.dup2(fd, 2)
+    time.sleep(120)
+    os._exit(0)
+sys.exit(0)
+EOF2
+    chmod +x "$t203_ebin/git"
+    t203_eres="$(T203E_SCRIPT="$t203_escript" T203E_MODE="$t203_emode" \
+        T203E_BIN="$t203_ebin" T203E_TAG="$t203_etag" T203E_CWD="$t203_ecwd" \
+        T203E_HOME="$t203_ehome" T203E_CACHE="$t203_ecache" \
+        T203E_CH="$t203_ech" python3 - <<'T203EPY'
+import json, os, signal, subprocess, sys, time
+script, mode, bindir, tag, cwd, home, cache, ch = (os.environ[k] for k in
+    ("T203E_SCRIPT", "T203E_MODE", "T203E_BIN", "T203E_TAG", "T203E_CWD",
+     "T203E_HOME", "T203E_CACHE", "T203E_CH"))
+env = {k: v for k, v in os.environ.items()
+       if not k.startswith("WREN_") and not k.startswith("HERDR_")}
+env.update({"PATH": bindir + ":" + os.environ["PATH"], "HOME": home,
+            "CODEX_HOME": ch, "WREN_CACHE_DIR": cache,
+            "NO_COLOR": "1", "COLUMNS": "120",
+            "PYTHONDONTWRITEBYTECODE": "1"})
+if mode == "mcp":
+    init = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                       "params": {"protocolVersion": "2025-06-18",
+                                  "capabilities": {},
+                                  "clientInfo": {"name": "t203e", "version": "1"}}})
+    snap = {"thread": {"id": "t203e-tid", "workspace": {"cwd": cwd},
+                       "model": {"display_name": "m"}}}
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "resources/read",
+                      "params": {"uri": "ui://wren-statusline/footer",
+                                 "_meta": {"com.openai/codex-statusline-state": snap}}})
+    data = (init + "\n" + req + "\n").encode("utf-8")
+else:
+    data = json.dumps({"cwd": cwd, "model": {"display_name": "m"}}).encode()
+r = subprocess.run([sys.executable, script], input=data, capture_output=True,
+                   env=env, timeout=15, start_new_session=True)
+time.sleep(0.4)
+out = subprocess.run(["ps", "-axww", "-o", "pid=,stat=,args="],
+                     capture_output=True, text=True).stdout
+left = [l.strip() for l in out.splitlines()
+        if tag in l and "ps -axww" not in l and "T203E_" not in l]
+for l in left:
+    try:
+        os.kill(int(l.split(None, 1)[0]), signal.SIGKILL)
+    except Exception:
+        pass
+lines = r.stdout.count(b"\n")
+print("%d %d %d %d" % (r.returncode, 1 if not left else 0, lines,
+                       len(r.stderr)))
+T203EPY
+)"
+    read -r t203_erc t203_eok t203_elines t203_eerr <<<"$t203_eres"
+    if [[ "$t203_erc" != "0" || "$t203_eok" != "1" || "$t203_eerr" != "0" ]]; then
+        t203_ok=0; t203_note="$t203_note [early-$t203_eh rc=$t203_erc ok=$t203_eok lines=$t203_elines err=$t203_eerr]"
+    fi
+done
 if [[ $t203_ok -eq 1 ]]; then
-    pass T203 "[opt-git-reap] cc/qc git tree killed on timeout + TERM/HUP/INT; no orphans; alarm set in child"
+    pass T203 "[opt-git-reap] cc/qc/agy/codex git tree killed on timeout + early exit + TERM/HUP/INT; no orphans; alarm set in child"
 else
     fail T203 "$t203_note"
 fi
