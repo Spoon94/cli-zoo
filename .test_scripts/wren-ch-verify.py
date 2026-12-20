@@ -22,9 +22,11 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WREN = os.path.join(ROOT, "zoo-scripts", "wren")
@@ -1004,6 +1006,541 @@ def live_pi():
     return rows
 
 
+# ---------------------------------------------------------------- codex host
+
+CODEX_URI = "ui://wren-statusline/footer"
+CODEX_STATE_KEY = "com.openai/codex-statusline-state"
+
+
+def _cx_usage_ok(u):
+    if not isinstance(u, dict):
+        return None
+    vals = {}
+    for k in ("input_tokens", "cached_input_tokens",
+              "cache_write_input_tokens", "output_tokens"):
+        v = u.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        if not math.isfinite(v) or v < 0:
+            return None
+        vals[k] = int(v)
+    for k in ("reasoning_output_tokens", "total_tokens"):
+        if k in u:
+            v = u[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return None
+            if not math.isfinite(v) or v < 0:
+                return None
+    if vals["input_tokens"] <= 0:
+        return None
+    if vals["input_tokens"] < (vals["cached_input_tokens"]
+                               + vals["cache_write_input_tokens"]):
+        return None
+    return vals
+
+
+def _cx_totals_ok(u):
+    if not isinstance(u, dict):
+        return None
+    out = {}
+    for k in ("input_tokens", "cached_input_tokens",
+              "cache_write_input_tokens", "output_tokens"):
+        v = u.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        if not math.isfinite(v) or v < 0:
+            return None
+        out[k] = int(v)
+    return out
+
+
+def _cx_pos(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if not math.isfinite(v) or v <= 0:
+        return None
+    return v
+
+
+def ref_codex_scan(lines):
+    """Independent reference state built from rollout JSONL lines."""
+    st = {"last": None, "cum": None, "session_cr": 0, "session_cw": 0,
+          "compactions": 0, "post_tokens": None, "ttft_ms": None,
+          "win_tc": None, "win_ts": None}
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        rtype = rec.get("type")
+        payload = rec.get("payload")
+        if rtype == "compacted":
+            st["compactions"] += 1
+            pt = None
+            if isinstance(payload, dict):
+                cand = payload.get("postTokens")
+                if isinstance(cand, int) and not isinstance(cand, bool) and cand >= 0:
+                    pt = cand
+                else:
+                    cm = payload.get("compactMetadata")
+                    if isinstance(cm, dict) and isinstance(cm.get("postTokens"), int) \
+                            and not isinstance(cm.get("postTokens"), bool):
+                        pt = cm.get("postTokens")
+            if pt is not None:
+                st["post_tokens"] = pt
+            continue
+        if rtype == "token_usage_record" and isinstance(payload, dict):
+            usage = payload.get("usage")
+            tot_raw = payload.get("thread_token_usage")
+            if not isinstance(tot_raw, dict):
+                tot_raw = payload.get("turn_token_usage")
+        elif rtype == "event_msg" and isinstance(payload, dict):
+            ptype = payload.get("type")
+            if ptype == "task_started":
+                w = _cx_pos(payload.get("model_context_window"))
+                if w is not None:
+                    st["win_ts"] = w
+                continue
+            if ptype == "task_complete":
+                ms = payload.get("time_to_first_token_ms")
+                if isinstance(ms, (int, float)) and not isinstance(ms, bool) \
+                        and math.isfinite(ms) and ms >= 0:
+                    st["ttft_ms"] = int(ms)
+                continue
+            if ptype != "token_count":
+                continue
+            info = payload.get("info")
+            if not isinstance(info, dict):
+                continue
+            w = _cx_pos(info.get("model_context_window"))
+            if w is not None:
+                st["win_tc"] = w
+            usage = info.get("last_token_usage")
+            tot_raw = info.get("total_token_usage")
+        else:
+            continue
+        req = _cx_usage_ok(usage)
+        if req is None:
+            continue
+        st["last"] = {"input": req["input_tokens"],
+                      "cached": req["cached_input_tokens"],
+                      "cw": req["cache_write_input_tokens"],
+                      "output": req["output_tokens"]}
+        tot = _cx_totals_ok(tot_raw)
+        if tot is not None:
+            st["cum"] = {"input": tot["input_tokens"],
+                         "cached": tot["cached_input_tokens"],
+                         "cw": tot["cache_write_input_tokens"],
+                         "output": tot["output_tokens"]}
+            st["session_cr"] = tot["cached_input_tokens"]
+            st["session_cw"] = tot["cache_write_input_tokens"]
+    return st
+
+
+def ref_codex_ch(st):
+    last = st["last"]
+    if not isinstance(last, dict):
+        return None, False
+    gate = (st["session_cr"] + st["session_cw"]
+            + last["cached"] + last["cw"]) > 0
+    if not gate:
+        return None, True
+    if last["cached"] <= 0:
+        return 0.0, True
+    return clamp(q2(last["cached"] / float(last["input"]) * 100.0)), True
+
+
+def ref_codex_ctx(st, snapshot_usage):
+    snap_ctx = snapshot_usage.get("context") if isinstance(snapshot_usage, dict) else None
+    snap_win = None
+    if isinstance(snap_ctx, dict):
+        snap_win = _cx_pos(snap_ctx.get("context_window_size"))
+    window = None
+    for w in (st.get("win_tc"), st.get("win_ts"), snap_win):
+        if w is not None and w > 0:
+            window = w
+            break
+    if not window:
+        return None
+    last = st.get("last")
+    if isinstance(last, dict) and last.get("input", 0) > 0:
+        return clamp(q2(last["input"] / float(window) * 100.0))
+    pt = st.get("post_tokens")
+    if isinstance(pt, int) and not isinstance(pt, bool) and pt > 0:
+        return clamp(q2(pt / float(window) * 100.0))
+    if isinstance(snap_ctx, dict):
+        used = snap_ctx.get("used_tokens")
+        if isinstance(used, (int, float)) and not isinstance(used, bool) \
+                and math.isfinite(used):
+            return clamp(q2(used / float(window) * 100.0))
+        pct = snap_ctx.get("used_percentage")
+        if isinstance(pct, (int, float)) and not isinstance(pct, bool) \
+                and math.isfinite(pct):
+            return clamp(q2(pct))
+    return None
+
+
+def _cx_wire(u):
+    inp = int(u.get("input", 0))
+    cached = int(u.get("cached", 0))
+    cw = int(u.get("cw", 0))
+    out = int(u.get("output", 0))
+    return {"input_tokens": inp, "cached_input_tokens": cached,
+            "cache_write_input_tokens": cw, "output_tokens": out,
+            "reasoning_output_tokens": 0, "total_tokens": inp + out}
+
+
+def build_codex_rollout(events, thread_id):
+    lines = [json.dumps({
+        "timestamp": "2026-01-01T00:00:00Z", "ordinal": 0,
+        "type": "session_meta",
+        "payload": {"id": thread_id, "session_id": thread_id,
+                    "timestamp": "2026-01-01T00:00:00Z", "cwd": "/tmp"}})]
+    ordinal = 1
+    for ev in events:
+        kind = ev.get("kind")
+        if kind == "token_count":
+            info = {"last_token_usage": _cx_wire(ev["usage"])}
+            if ev.get("total") is not None:
+                info["total_token_usage"] = _cx_wire(ev["total"])
+            if ev.get("window") is not None:
+                info["model_context_window"] = ev["window"]
+            rec = {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+                   "type": "event_msg",
+                   "payload": {"type": "token_count", "info": info}}
+        elif kind == "token_usage_record":
+            payload = {"usage": _cx_wire(ev["usage"])}
+            if ev.get("thread_total") is not None:
+                payload["thread_token_usage"] = _cx_wire(ev["thread_total"])
+            if ev.get("turn_total") is not None:
+                payload["turn_token_usage"] = _cx_wire(ev["turn_total"])
+            rec = {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+                   "type": "token_usage_record", "payload": payload}
+        elif kind == "task_started":
+            rec = {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+                   "type": "event_msg",
+                   "payload": {"type": "task_started",
+                               "model_context_window": ev["window"]}}
+        elif kind == "task_complete":
+            rec = {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+                   "type": "event_msg",
+                   "payload": {"type": "task_complete",
+                               "time_to_first_token_ms": ev["ttft_ms"]}}
+        elif kind == "compacted":
+            payload = {"message": "summary"}
+            if ev.get("post_tokens") is not None:
+                payload["postTokens"] = ev["post_tokens"]
+            rec = {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+                   "type": "compacted", "payload": payload}
+        else:
+            continue
+        lines.append(json.dumps(rec, ensure_ascii=False))
+        ordinal += 1
+    return lines
+
+
+def codex_fixtures():
+    def c(name, events, snapshot_usage=None, ctx_check=False):
+        return {"name": name, "host": "codex", "events": events,
+                "snapshot_usage": snapshot_usage or {},
+                "ctx_check": ctx_check}
+    W = lambda i, cached=0, cw=0, o=10: {"input": i, "cached": cached, "cw": cw, "output": o}
+    return [
+        c("codex-regular", [
+            {"kind": "token_count", "usage": W(1000, 500), "total": W(1000, 500)},
+            {"kind": "token_count", "usage": W(2000, 1800, o=20),
+             "total": W(3000, 2300, o=30)}]),
+        c("codex-cr0-show", [
+            {"kind": "token_count", "usage": W(1000, 900), "total": W(1000, 900)},
+            {"kind": "token_count", "usage": W(500, 0, o=5),
+             "total": W(1500, 900, o=15)}]),
+        c("codex-no-cache-hidden", [
+            {"kind": "token_count", "usage": W(1000, 0), "total": W(1000, 0)}]),
+        c("codex-invalid-skip", [
+            {"kind": "token_count", "usage": W(1000, 900), "total": W(1000, 900)},
+            {"kind": "token_count", "usage": W(0, 0, o=0), "total": W(1000, 900)},
+            {"kind": "token_usage_record", "usage": W(100, 200, o=5),
+             "thread_total": W(1100, 1100, o=15)}]),
+        c("codex-both-records", [
+            {"kind": "token_count", "usage": W(1000, 400), "total": W(1000, 400)},
+            {"kind": "token_usage_record", "usage": W(1000, 400),
+             "thread_total": W(1000, 400)}]),
+        c("ctx-codex-request", [
+            {"kind": "token_count", "usage": W(50000, 10000),
+             "total": W(50000, 10000), "window": 200000}],
+          snapshot_usage={"context": {"used_tokens": 90000,
+                                      "context_window_size": 1000000}},
+          ctx_check=True),
+        c("ctx-codex-task-window", [
+            {"kind": "task_started", "window": 200000},
+            {"kind": "token_count", "usage": W(50000, 0),
+             "total": W(50000, 0)}],
+          snapshot_usage={"context": {"context_window_size": 1000000}},
+          ctx_check=True),
+        c("ctx-codex-post-tokens", [
+            {"kind": "task_started", "window": 1000000},
+            {"kind": "compacted", "post_tokens": 284200}],
+          ctx_check=True),
+        c("ctx-codex-snapshot-used", [],
+          snapshot_usage={"context": {"used_tokens": 50000,
+                                      "context_window_size": 200000}},
+          ctx_check=True),
+        c("ctx-codex-used-pct", [],
+          snapshot_usage={"context": {"used_percentage": 23.5,
+                                      "context_window_size": 1000000}},
+          ctx_check=True),
+        c("ctx-codex-no-window", [
+            {"kind": "token_count", "usage": W(50000, 0),
+             "total": W(50000, 0)}],
+          ctx_check=True),
+    ]
+
+
+def flatten_ui_text(tree):
+    lines = []
+    for row in tree.get("children", []):
+        parts = []
+        for child in row.get("children", []):
+            if isinstance(child, dict) and child.get("type") == "text":
+                parts.append("".join(str(x) for x in child.get("children", [])))
+        lines.append(" ".join(parts))
+    return lines
+
+
+class CodexGuard(object):
+    """Process guardrail for codex MCP children: start_new_session, timeout
+    killpg, stdin closed in finally, ps evidence for residual/zombies."""
+
+    def __init__(self, workroot):
+        self.workroot = workroot
+        self.children = 0
+        self.errors = []
+        rows = self._ps()
+        me = os.getpid()
+        self.baseline_z = {r["pid"] for r in rows
+                           if r["stat"].startswith("Z")}
+
+    @staticmethod
+    def _ps():
+        r = subprocess.run(["ps", "-axww", "-o", "stat=,pid=,ppid=,args="],
+                           capture_output=True, text=True, timeout=10)
+        rows = []
+        for line in r.stdout.splitlines():
+            parts = line.split(None, 3)
+            if len(parts) == 4:
+                try:
+                    pid, ppid = int(parts[1]), int(parts[2])
+                except ValueError:
+                    continue
+                rows.append({"stat": parts[0], "pid": pid,
+                             "ppid": ppid, "args": parts[3]})
+        return rows
+
+    def run_request(self, payload, codex_home, case_name):
+        self.children += 1
+        wd = os.path.join(self.workroot,
+                          re.sub(r"[^A-Za-z0-9_.-]", "_", case_name))
+        os.makedirs(wd, exist_ok=True)
+        marker = os.path.join(wd, "run-%d-wren-codex.py" % self.children)
+        shutil.copy2(os.path.join(WREN, "wren-codex.py"), marker)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("WREN_") and not k.startswith("HERDR_")}
+        env.update({"CODEX_HOME": codex_home, "HOME": os.path.join(wd, "home"),
+                    "PYTHONDONTWRITEBYTECODE": "1"})
+        os.makedirs(env["HOME"], exist_ok=True)
+        init = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                           "params": {"protocolVersion": "2025-06-18",
+                                      "capabilities": {},
+                                      "clientInfo": {"name": "verify",
+                                                     "version": "1"}}})
+        req = json.dumps({"jsonrpc": "2.0", "id": 1,
+                          "method": "resources/read",
+                          "params": {"uri": CODEX_URI,
+                                     "_meta": {CODEX_STATE_KEY: payload}}})
+        data = (init + "\n" + req + "\n").encode("utf-8")
+        proc = subprocess.Popen([sys.executable, marker], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=env, start_new_session=True)
+        timed_out = False
+        out = b""
+        err = b""
+        try:
+            out, err = proc.communicate(input=data, timeout=5)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except Exception:
+                    pass
+            try:
+                out, err = proc.communicate(timeout=3)
+            except Exception:
+                out, err = b"", b""
+        finally:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            except Exception:
+                pass
+        if timed_out or proc.returncode != 0 or err:
+            self.errors.append("%s rc=%r timed_out=%s stderr=%r"
+                               % (case_name, proc.returncode, timed_out,
+                                  err[:100]))
+        time.sleep(0.05)
+        rows = self._ps()
+        marker_rows = [r for r in rows if marker in r["args"]
+                       and "ps -axww" not in r["args"]]
+        new_z = [r["pid"] for r in rows
+                 if r["stat"].startswith("Z")
+                 and r["pid"] not in self.baseline_z
+                 and r["ppid"] in (1, os.getpid())]
+        if marker_rows:
+            for r in marker_rows:
+                try:
+                    os.kill(r["pid"], signal.SIGKILL)
+                except Exception:
+                    pass
+            self.errors.append("%s residual child=%s"
+                               % (case_name, [r["pid"] for r in marker_rows]))
+        if new_z:
+            self.errors.append("%s new zombies=%s" % (case_name, new_z))
+        reply = None
+        for line in out.decode("utf-8", "replace").splitlines():
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("id") == 1:
+                reply = obj
+        return reply
+
+    def evidence(self):
+        rows = self._ps()
+        marker_rows = [r for r in rows if self.workroot in r["args"]
+                       and "ps -axww" not in r["args"]]
+        new_z = [r["pid"] for r in rows
+                 if r["stat"].startswith("Z")
+                 and r["pid"] not in self.baseline_z
+                 and r["ppid"] in (1, os.getpid())]
+        ok = not marker_rows and not new_z
+        print("codex guardrail: residual child processes=%d; new zombies=%d "
+              "(children=%d)" % (len(marker_rows), len(new_z), self.children))
+        return ok
+
+
+def run_codex_case(c, workdir, guard):
+    tid = "00000000-0000-4000-8000-%012d" % (abs(hash(c["name"])) % 10**12)
+    ch = os.path.join(workdir, "codex-home")
+    lines = build_codex_rollout(c["events"], tid)
+    rpath = os.path.join(ch, "sessions", "2026", "01", "01",
+                         "rollout-2026-01-01T00-00-00-%s.jsonl" % tid)
+    os.makedirs(os.path.dirname(rpath), exist_ok=True)
+    with open(rpath, "w", encoding="utf-8") as fh:
+        for ln in lines:
+            fh.write(ln + "\n")
+    st = ref_codex_scan(lines)
+    ref, has_ref = ref_codex_ch(st)
+    snap_usage = c.get("snapshot_usage") or {}
+    snap = {"thread": {"id": tid, "workspace": {"cwd": "/nonexistent-wren-codex"},
+                       "model": {"display_name": "m"}}}
+    if snap_usage:
+        snap["thread"]["usage"] = snap_usage
+    reply = guard.run_request(snap, ch, c["name"])
+    shown = None
+    ctx_shown = None
+    line2 = ""
+    ctx_text = None
+    ctx_ref = None
+    if reply and "result" in reply:
+        text = reply["result"]["contents"][0]["text"]
+        tree = json.loads(text)
+        ulines = flatten_ui_text(tree)
+        line2 = ulines[1] if len(ulines) > 1 else ""
+        shown = displayed_ch("\n" + line2)
+        if c.get("ctx_check"):
+            ctx_shown = displayed_ctx("\n" + line2)
+            ctx_ref = ref_codex_ctx(st, snap_usage)
+            if ctx_ref is not None:
+                w = None
+                for cand in (st.get("win_tc"), st.get("win_ts"),
+                             (snap_usage.get("context") or {}).get("context_window_size")):
+                    cand_p = _cx_pos(cand)
+                    if cand_p:
+                        w = cand_p
+                        break
+                ctx_text = "%.2f%%/%s" % (ctx_ref, fmt_win(w))
+    elif reply is None:
+        guard.errors.append("%s: no resources/read reply" % c["name"])
+    return verdict(c, shown, ref, has_ref, ctx_shown, ctx_ref,
+                   line2, ctx_text, c.get("ctx_check", False))
+
+
+def live_codex(guard):
+    codex_home = os.environ.get("CODEX_HOME") or os.path.join(
+        os.path.expanduser("~"), ".codex")
+    root = os.path.join(codex_home, "sessions")
+    files = []
+    if os.path.isdir(root):
+        for dirpath, _dirs, fnames in os.walk(root):
+            for fn in fnames:
+                if fn.startswith("rollout-") and fn.endswith(".jsonl"):
+                    p = os.path.join(dirpath, fn)
+                    try:
+                        files.append((os.path.getmtime(p), p))
+                    except OSError:
+                        pass
+        files.sort(reverse=True)
+    rows = []
+    if not files:
+        print("codex: SKIP (no local codex sessions)")
+        return rows
+    for _mt, path in files[:2]:
+        base = os.path.basename(path)
+        stem = base[len("rollout-"):-len(".jsonl")] if base.startswith("rollout-") else base
+        tid = "-".join(stem.split("-")[-5:])
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                lines = [ln.rstrip("\n") for ln in fh if ln.strip()]
+        except OSError:
+            continue
+        st = ref_codex_scan(lines)
+        ref, has_ref = ref_codex_ch(st)
+        snap = {"thread": {"id": tid, "workspace": {"cwd": "/nonexistent-wren-codex"},
+                           "model": {"display_name": "m"}}}
+        reply = guard.run_request(snap, codex_home, "live-" + stem[:32])
+        if not reply or "result" not in reply:
+            rows.append(verdict({"name": base[:44], "host": "codex"},
+                                None, ref, has_ref))
+            continue
+        tree = json.loads(reply["result"]["contents"][0]["text"])
+        ulines = flatten_ui_text(tree)
+        line2 = ulines[1] if len(ulines) > 1 else ""
+        rows.append(verdict({"name": base[:44], "host": "codex"},
+                            displayed_ch("\n" + line2), ref, has_ref))
+        st2 = ref_codex_scan(lines)
+        ctx_ref = ref_codex_ctx(st2, {})
+        ctx_text = None
+        if ctx_ref is not None:
+            w = None
+            for cand in (st2.get("win_tc"), st2.get("win_ts")):
+                cand_p = _cx_pos(cand)
+                if cand_p:
+                    w = cand_p
+                    break
+            if w:
+                ctx_text = "%.2f%%/%s" % (ctx_ref, fmt_win(w))
+        rows.append(verdict({"name": base[:40] + " [ctx]", "host": "codex"},
+                            displayed_ch("\n" + line2), ref, has_ref,
+                            displayed_ctx("\n" + line2), ctx_ref,
+                            line2, ctx_text, True))
+    return rows
+
+
 # ---------------------------------------------------------------- main
 
 def print_rows(rows):
@@ -1026,10 +1563,12 @@ def main():
     ap.add_argument("--fixtures", action="store_true")
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--case", default="")
+    ap.add_argument("--host", default="")
     args = ap.parse_args()
     if not args.fixtures and not args.live:
         ap.error("choose --fixtures or --live")
     rows = []
+    codex_guard = None
     if args.fixtures:
         pii = pii_findings()
         if pii:
@@ -1039,17 +1578,44 @@ def main():
             return 2
         work = tempfile.mkdtemp(prefix="wren-ch-fix-")
         try:
-            for c in fixtures():
-                if args.case and args.case not in c["name"]:
-                    continue
-                rows.append(run_case(c, work))
+            if args.host == "codex":
+                codex_guard = CodexGuard(work)
+                for c in codex_fixtures():
+                    if args.case and args.case not in c["name"]:
+                        continue
+                    rows.append(run_codex_case(c, work, codex_guard))
+            else:
+                for c in fixtures():
+                    if args.case and args.case not in c["name"]:
+                        continue
+                    rows.append(run_case(c, work))
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            pass
+        if args.host == "codex":
+            codex_ok = codex_guard.evidence()
+            if not codex_ok or codex_guard.errors:
+                for e in codex_guard.errors:
+                    print("codex guardrail error: " + e)
+                shutil.rmtree(work, ignore_errors=True)
+                return 1
+        shutil.rmtree(work, ignore_errors=True)
     if args.live:
-        for host in ("cc", "qc", "agy"):
-            rows.extend(live_cc_qc_agy(host))
-        rows.extend(live_pi())
-        print("oc: SKIP (no local opencode sessions)")
+        if args.host == "codex":
+            work = tempfile.mkdtemp(prefix="wren-ch-live-codex-")
+            codex_guard = CodexGuard(work)
+            rows.extend(live_codex(codex_guard))
+            codex_ok = codex_guard.evidence()
+            if not codex_ok or codex_guard.errors:
+                for e in codex_guard.errors:
+                    print("codex guardrail error: " + e)
+                shutil.rmtree(work, ignore_errors=True)
+                return 1
+            shutil.rmtree(work, ignore_errors=True)
+        else:
+            for host in ("cc", "qc", "agy"):
+                rows.extend(live_cc_qc_agy(host))
+            rows.extend(live_pi())
+            print("oc: SKIP (no local opencode sessions)")
     print_rows(rows)
     fails = [r for r in rows if not r["ok"]]
     print("\n%d case(s), %d failed" % (len(rows), len(fails)))

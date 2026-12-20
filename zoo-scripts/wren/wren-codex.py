@@ -12,16 +12,20 @@ the minimal two-line tree instead. stdout carries only JSON-RPC replies and
 every reply is flushed. stdin EOF, a broken stdout pipe and SIGTERM/SIGHUP/
 SIGINT all clean up the git process tree and exit with rc=0 and an empty stderr.
 """
+import datetime
+import glob
 import json
 import math
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
 import unicodedata
 from collections import OrderedDict
+from urllib.parse import quote
 
 URI = "ui://wren-statusline/footer"
 SERVER_NAME = "wren-statusline"
@@ -43,6 +47,9 @@ GIT_TTL_S = 7.0                  # per-cwd git result cache
 REAP_TIMEOUT_S = 0.5             # wait after killpg
 LRU_CAPACITY = 64                # thread and cwd state
 MAX_STDIN_LINE = 8 * 1024 * 1024  # single JSON-RPC input line
+ROLLOUT_BUDGET_S = 0.25           # rollout scan slice inside one resources/read
+MAX_LINE = 8 * 1024 * 1024        # rollout single-line cap: skip longer lines
+MAX_SKIP = 64 * 1024 * 1024       # single-line skip limit; stop scanning past it
 
 ALLOWED_COLORS = frozenset((
     "primary", "surface", "accent",
@@ -81,6 +88,7 @@ _SH_FAILED = object()   # sh() sentinel: timeout or spawn exception (not a norma
 _GIT = None
 _GIT_CACHE = None
 _THREAD_STATE = None
+_ROLLOUT_STATE = None
 _LAST_TREE = None
 
 
@@ -111,12 +119,13 @@ class _LRU(object):
 
 def _default_cache():
     cod = os.environ.get("CODEX_HOME")
-    if not cod:
-        try:
-            cod = os.path.join(os.path.expanduser("~"), ".codex")
-        except Exception:
-            cod = os.path.join(os.environ.get("HOME") or "/tmp", ".codex")
-    return cod
+    if cod:
+        return cod
+    try:
+        home = os.path.expanduser("~")
+    except Exception:
+        home = os.environ.get("HOME") or "/tmp"
+    return os.path.join(home, ".codex")
 
 
 _CODEX_HOME = _default_cache()
@@ -329,6 +338,445 @@ def _get_git(cwd, deadline):
     result = _parse_git(out)
     _GIT_CACHE.put(cwd, (time.monotonic(), result))
     return result
+
+
+# ---- rollout / SQLite history (all paths anchored at CODEX_HOME) ----
+
+def _q2(x):
+    return float(round(x + 1e-12, 2))
+
+
+def fmt_ttft(ms):
+    if ms < 10_000:
+        return "TTFT %.1fs" % (ms / 1000.0)
+    total = (int(ms) + 500) // 1000
+    if total < 60:
+        return "TTFT %ds" % total
+    if total < 3600:
+        return "TTFT %dm%02ds" % (total // 60, total % 60)
+    h = total // 3600
+    if h > 99:
+        return "TTFT 99h+"
+    return "TTFT %dh%02dm" % (h, (total % 3600) // 60)
+
+
+def fmt_duration(ms):
+    s = ms // 1000
+    h = s // 3600
+    if h > 99:
+        return "99h+"
+    if h > 0:
+        return "%dh%dm" % (h, (s % 3600) // 60)
+    return "%dm" % (s // 60)
+
+
+def _parse_iso_ts(value):
+    if not isinstance(value, str):
+        return None
+    t = value.strip()
+    if not t:
+        return None
+    if t.endswith("Z") or t.endswith("z"):
+        t = t[:-1] + "+00:00"
+    t = re.sub(r"\.(\d{6})\d+", r".\1", t)
+    try:
+        dt = datetime.datetime.fromisoformat(t)
+    except Exception:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    try:
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _sqlite_thread(thread_id):
+    """Read-only lookup in $CODEX_HOME/state_*.sqlite; failures degrade to {}."""
+    if not isinstance(thread_id, str) or not thread_id:
+        return {}
+    try:
+        dbs = sorted(glob.glob(os.path.join(_CODEX_HOME, "state_*.sqlite")),
+                     reverse=True)
+    except Exception:
+        dbs = []
+    for db in dbs:
+        try:
+            uri = "file:%s?mode=ro" % quote(db)
+            con = sqlite3.connect(uri, uri=True, timeout=0.1)
+            try:
+                con.execute("PRAGMA busy_timeout=100")
+                row = con.execute(
+                    "SELECT rollout_path, cwd, model, reasoning_effort, "
+                    "created_at_ms FROM threads WHERE id=?", (thread_id,)
+                ).fetchone()
+            finally:
+                con.close()
+            if row:
+                return {"rollout_path": row[0], "cwd": row[1], "model": row[2],
+                        "reasoning_effort": row[3], "created_at_ms": row[4]}
+        except Exception:
+            continue
+    return {}
+
+
+def _scan_sessions(thread_id):
+    """Bounded scan of $CODEX_HOME/sessions for rollout-*-<thread id>.jsonl."""
+    if not isinstance(thread_id, str) or not thread_id:
+        return None
+    root = os.path.join(_CODEX_HOME, "sessions")
+    if not os.path.isdir(root):
+        return None
+    suffix = "-" + thread_id + ".jsonl"
+    best = None
+    best_m = 0.0
+    dirs = 0
+    files_seen = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirs += 1
+            if dirs > 512:
+                break
+            rel = os.path.relpath(dirpath, root)
+            depth = 0 if rel == "." else rel.count(os.sep) + 1
+            if depth > 8:
+                dirnames[:] = []
+                continue
+            for fn in filenames:
+                files_seen += 1
+                if files_seen > 4096:
+                    break
+                if fn.startswith("rollout-") and fn.endswith(suffix):
+                    path = os.path.join(dirpath, fn)
+                    try:
+                        mt = os.path.getmtime(path)
+                    except OSError:
+                        continue
+                    if best is None or mt > best_m:
+                        best = path
+                        best_m = mt
+            if files_seen > 4096:
+                break
+    except Exception:
+        pass
+    return best
+
+
+def _resolve_thread(thread_id):
+    info = {"rollout_path": None, "cwd": None, "model": None,
+            "reasoning_effort": None, "created_at_ms": None}
+    if not isinstance(thread_id, str) or not thread_id:
+        return info
+    info.update(_sqlite_thread(thread_id))
+    path = info.get("rollout_path")
+    if not (isinstance(path, str) and path and os.path.isfile(path)):
+        found = _scan_sessions(thread_id)
+        if found:
+            info["rollout_path"] = found
+        elif not isinstance(path, str):
+            info["rollout_path"] = None
+    return info
+
+
+def _new_rollout_state(thread_id):
+    return {"thread_id": thread_id, "offset": 0, "last": None,
+            "cum": None, "session_cr": 0, "session_cw": 0,
+            "compactions": 0, "post_tokens": None, "ttft_ms": None,
+            "first_ts": None, "window_tc": None, "window_ts": None}
+
+
+def _usage_counts(u):
+    """Validate a request usage dict: non-negative numbers, input > 0 and
+    input >= cached + cache_write. Returns int counts or None."""
+    if not isinstance(u, dict):
+        return None
+    vals = {}
+    for k in ("input_tokens", "cached_input_tokens",
+              "cache_write_input_tokens", "output_tokens"):
+        v = u.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        if not math.isfinite(v) or v < 0:
+            return None
+        vals[k] = int(v)
+    for k in ("reasoning_output_tokens", "total_tokens"):
+        if k in u:
+            v = u[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return None
+            if not math.isfinite(v) or v < 0:
+                return None
+    if vals["input_tokens"] <= 0:
+        return None
+    if vals["input_tokens"] < (vals["cached_input_tokens"]
+                               + vals["cache_write_input_tokens"]):
+        return None
+    return vals
+
+
+def _totals_counts(u):
+    if not isinstance(u, dict):
+        return None
+    out = {}
+    for k in ("input_tokens", "cached_input_tokens",
+              "cache_write_input_tokens", "output_tokens"):
+        v = u.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        if not math.isfinite(v) or v < 0:
+            return None
+        out[k] = int(v)
+    return out
+
+
+def _apply_usage(st, req_raw, tot_raw):
+    req = _usage_counts(req_raw)
+    if req is None:
+        return
+    st["last"] = {"input": req["input_tokens"],
+                  "cached": req["cached_input_tokens"],
+                  "cw": req["cache_write_input_tokens"],
+                  "output": req["output_tokens"]}
+    tot = _totals_counts(tot_raw)
+    if tot is not None:
+        st["cum"] = {"input": tot["input_tokens"],
+                     "cached": tot["cached_input_tokens"],
+                     "cw": tot["cache_write_input_tokens"],
+                     "output": tot["output_tokens"]}
+        st["session_cr"] = tot["cached_input_tokens"]
+        st["session_cw"] = tot["cache_write_input_tokens"]
+
+
+def _pos_number(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if not math.isfinite(v) or v <= 0:
+        return None
+    return int(v) if isinstance(v, int) else float(v)
+
+
+def _apply_rollout_line(st, line):
+    try:
+        rec = json.loads(line.decode("utf-8", "ignore"))
+    except Exception:
+        return
+    if not isinstance(rec, dict):
+        return
+    rtype = rec.get("type")
+    payload = rec.get("payload")
+    if rtype == "session_meta":
+        if isinstance(payload, dict) and st.get("first_ts") is None:
+            ts = _parse_iso_ts(payload.get("timestamp"))
+            if ts is not None:
+                st["first_ts"] = ts
+        return
+    if rtype == "compacted":
+        st["compactions"] = st.get("compactions", 0) + 1
+        pt = None
+        if isinstance(payload, dict):
+            cand = payload.get("postTokens")
+            if isinstance(cand, int) and not isinstance(cand, bool) and cand >= 0:
+                pt = cand
+            else:
+                cm = payload.get("compactMetadata")
+                if isinstance(cm, dict):
+                    cand = cm.get("postTokens")
+                    if isinstance(cand, int) and not isinstance(cand, bool) and cand >= 0:
+                        pt = cand
+        if pt is not None:
+            st["post_tokens"] = pt
+        return
+    if rtype == "token_usage_record":
+        if not isinstance(payload, dict):
+            return
+        tot_raw = payload.get("thread_token_usage")
+        if not isinstance(tot_raw, dict):
+            tot_raw = payload.get("turn_token_usage")
+        _apply_usage(st, payload.get("usage"), tot_raw)
+        return
+    if rtype == "event_msg" and isinstance(payload, dict):
+        ptype = payload.get("type")
+        if ptype == "token_count":
+            info = payload.get("info")
+            if isinstance(info, dict):
+                win = _pos_number(info.get("model_context_window"))
+                if win is not None:
+                    st["window_tc"] = win
+                _apply_usage(st, info.get("last_token_usage"),
+                             info.get("total_token_usage"))
+        elif ptype == "task_started":
+            win = _pos_number(payload.get("model_context_window"))
+            if win is not None:
+                st["window_ts"] = win
+        elif ptype == "task_complete":
+            ms = payload.get("time_to_first_token_ms")
+            if isinstance(ms, bool) or not isinstance(ms, (int, float)):
+                return
+            if math.isfinite(ms) and ms >= 0:
+                st["ttft_ms"] = int(ms)
+
+
+def _scan_rollout(path, thread_id, deadline):
+    """Incremental 256 KiB rollout scan up to the per-read slice deadline."""
+    global _ROLLOUT_STATE
+    if _ROLLOUT_STATE is None:
+        _ROLLOUT_STATE = _LRU(LRU_CAPACITY)
+    st = _ROLLOUT_STATE.get(path)
+    if st is None or st.get("thread_id") != thread_id:
+        st = _new_rollout_state(thread_id)
+        _ROLLOUT_STATE.put(path, st)
+    try:
+        if not os.path.isfile(path):
+            return st
+        size = os.path.getsize(path)
+    except OSError:
+        return st
+    if st.get("offset", 0) > size:          # file truncated: reset state
+        st = _new_rollout_state(thread_id)
+        _ROLLOUT_STATE.put(path, st)
+    offset = st.get("offset", 0)
+    if offset >= size:
+        return st
+    scan_deadline = min(deadline, time.monotonic() + ROLLOUT_BUDGET_S)
+    consumed = offset
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            buf = bytearray()
+            skipping = False
+            skip_used = 0
+            while True:
+                if time.monotonic() >= scan_deadline:
+                    break
+                data = fh.read(262144)
+                if not data:
+                    break
+                if skipping:
+                    skip_used += len(data)
+                    nl = data.find(b"\n")
+                    if nl < 0:
+                        if skip_used >= MAX_SKIP:
+                            break
+                        continue
+                    total = skip_used - len(data) + nl + 1
+                    if total > MAX_SKIP:
+                        break
+                    consumed += total
+                    skipping = False
+                    skip_used = 0
+                    data = data[nl + 1:]
+                    if not data:
+                        continue
+                buf.extend(data)
+                start = 0
+                while True:
+                    nl = buf.find(b"\n", start)
+                    if nl < 0:
+                        break
+                    line = bytes(buf[start:nl])
+                    consumed += nl - start + 1
+                    if len(line) <= MAX_LINE:
+                        _apply_rollout_line(st, line)
+                    start = nl + 1
+                    if time.monotonic() >= scan_deadline:
+                        break
+                if start:
+                    del buf[:start]
+                if time.monotonic() >= scan_deadline:
+                    break
+                if len(buf) > MAX_LINE:
+                    skip_used = len(buf)
+                    buf = bytearray()
+                    skipping = True
+                    if skip_used >= MAX_SKIP:
+                        break
+    except (OSError, TypeError, ValueError):
+        pass
+    st["offset"] = consumed
+    _ROLLOUT_STATE.put(path, st)
+    return st
+
+
+def _ch_text(st):
+    last = st.get("last")
+    if not isinstance(last, dict):
+        return ""
+    if (st.get("session_cr", 0) + st.get("session_cw", 0)
+            + last.get("cached", 0) + last.get("cw", 0)) <= 0:
+        return ""
+    if last.get("cached", 0) <= 0:
+        return "CH0.00%"
+    val = min(100.0, max(0.0, _q2(last["cached"] / float(last["input"]) * 100.0)))
+    return "CH%.2f%%" % val
+
+
+def _ctx_fields(st, usage):
+    """ctx% per fixed order: latest request input / postTokens / snapshot
+    used_tokens / snapshot used_percentage; window from token_count,
+    task_started, then a positive snapshot window; hide without a window."""
+    snap_ctx = usage.get("context") if isinstance(usage, dict) else None
+    snap_win = None
+    if isinstance(snap_ctx, dict):
+        w = _pos_number(snap_ctx.get("context_window_size"))
+        if w is not None:
+            snap_win = w
+    window = None
+    if isinstance(st, dict):
+        for key in ("window_tc", "window_ts"):
+            w = _pos_number(st.get(key))
+            if w is not None:
+                window = w
+                break
+    if window is None:
+        window = snap_win
+    if not window or window <= 0:
+        return ""
+    if isinstance(st, dict):
+        last = st.get("last")
+        if isinstance(last, dict) and last.get("input", 0) > 0:
+            val = min(100.0, max(0.0, last["input"] / float(window) * 100.0))
+            return "%.2f%%/%s" % (val, fmt(window))
+        pt = st.get("post_tokens")
+        if isinstance(pt, int) and not isinstance(pt, bool) and pt > 0:
+            val = min(100.0, max(0.0, pt / float(window) * 100.0))
+            return "%.2f%%/%s" % (val, fmt(window))
+    if isinstance(snap_ctx, dict):
+        used = _num_float(snap_ctx.get("used_tokens"))
+        if used is not None:
+            val = min(100.0, max(0.0, used / float(window) * 100.0))
+            return "%.2f%%/%s" % (val, fmt(window))
+        pct = _num_float(snap_ctx.get("used_percentage"))
+        if pct is not None:
+            val = min(100.0, max(0.0, pct))
+            return "%.2f%%/%s" % (val, fmt(window))
+    return ""
+
+
+def _rollout_tokens_texts(st):
+    cum = st.get("cum") if isinstance(st, dict) else None
+    if not isinstance(cum, dict):
+        return "", ""
+    other = max(0, cum["input"] - cum["cached"] - cum["cw"])
+    return "↑%s ↓%s" % (fmt(other), fmt(cum["output"])), "R%s" % fmt(cum["cached"])
+
+
+def _duration_text(info, st):
+    start = None
+    if isinstance(info, dict):
+        ms = info.get("created_at_ms")
+        if isinstance(ms, (int, float)) and not isinstance(ms, bool) \
+                and math.isfinite(ms) and ms > 0:
+            start = float(ms) / 1000.0
+    if start is None and isinstance(st, dict):
+        ts = st.get("first_ts")
+        if isinstance(ts, (int, float)) and math.isfinite(ts):
+            start = float(ts)
+    if start is None:
+        return ""
+    age = time.time() - start
+    if not math.isfinite(age) or age < 0:
+        return ""
+    return fmt_duration(int(age * 1000))
 
 
 # ---- UI tree construction ----
@@ -566,9 +1014,16 @@ def _render_snapshot(state, deadline):
         return None
     workspace = thread.get("workspace")
     model_obj = thread.get("model")
-    if not isinstance(workspace, dict) or not isinstance(model_obj, dict):
-        return None
-    raw_cwd = workspace.get("cwd")
+    if not isinstance(model_obj, dict):
+        model_obj = {}
+    tid = thread.get("id")
+    tid = tid if isinstance(tid, str) else ""
+    info = _resolve_thread(tid) if tid else {}
+    raw_cwd = workspace.get("cwd") if isinstance(workspace, dict) else None
+    if not isinstance(raw_cwd, str) or not _clean_text(raw_cwd):
+        db_cwd = info.get("cwd")
+        if isinstance(db_cwd, str):
+            raw_cwd = db_cwd
     if not isinstance(raw_cwd, str):
         return None
     cwd_clean = _clean_text(raw_cwd)
@@ -577,11 +1032,39 @@ def _render_snapshot(state, deadline):
         model = _clean_text(model_obj.get(key))
         if model:
             break
+    if not model:
+        model = _clean_text(info.get("model"))
     if not cwd_clean or not model:
         return None
     reasoning = _clean_text(model_obj.get("reasoning_level"))
     if not reasoning:
         reasoning = _clean_text(thread.get("reasoning_level"))
+    if not reasoning:
+        reasoning = _clean_text(info.get("reasoning_effort"))
+
+    rst = None
+    rpath = info.get("rollout_path")
+    if tid and isinstance(rpath, str) and rpath:
+        rst = _scan_rollout(rpath, tid,
+                            min(deadline, time.monotonic() + ROLLOUT_BUDGET_S))
+    ch_text = ""
+    cp_text = ""
+    ttft_text = ""
+    if rst is not None:
+        ch_text = _ch_text(rst)
+        compactions = rst.get("compactions", 0)
+        if compactions > 0:
+            cp_text = "CP%d" % compactions
+        if rst.get("ttft_ms") is not None:
+            ttft_text = fmt_ttft(rst["ttft_ms"])
+    usage = thread.get("usage")
+    ctx_text = _ctx_fields(rst, usage)
+    tokens_text, r_text = _tokens_texts(usage)
+    if not tokens_text and rst is not None:
+        tokens_text, r_text = _rollout_tokens_texts(rst)
+    cost_text = _cost_text(usage)
+    duration = _duration_text(info, rst)
+    badge = "codex" + (" · " + duration if duration else "")
 
     cwd_display = _clip_utf8(_fold_home(cwd_clean), MAX_FIELD_BYTES)
     model = _clip_utf8(model, MAX_FIELD_BYTES)
@@ -593,22 +1076,21 @@ def _render_snapshot(state, deadline):
         if g and g.get("text"):
             git_text = _clip_utf8(g["text"], MAX_FIELD_BYTES)
     herdr = _herdr_text()
-    usage = thread.get("usage")
-    tokens_text, r_text = _tokens_texts(usage)
-    ctx_text = _ctx_text(usage)
-    cost_text = _cost_text(usage)
     model_text = model + (" · " + reasoning if reasoning else "")
 
     line1 = _fit_line([
         {"key": "cwd", "text": cwd_display, "priority": 90},
         {"key": "git", "text": git_text, "priority": 60},
         {"key": "herdr", "text": herdr, "priority": 40},
-        {"key": "badge", "text": "codex", "priority": 100, "required": True},
+        {"key": "badge", "text": badge, "priority": 100, "required": True},
     ], LINE_MAX_CELLS)
     line2 = _fit_line([
         {"key": "tokens", "text": tokens_text, "priority": 80},
         {"key": "r", "text": r_text, "priority": 60},
-        {"key": "ctx", "text": ctx_text, "priority": 75},
+        {"key": "ch", "text": ch_text, "priority": 75},
+        {"key": "cp", "text": cp_text, "priority": 50},
+        {"key": "ctx", "text": ctx_text, "priority": 85},
+        {"key": "ttft", "text": ttft_text, "priority": 70},
         {"key": "model", "text": model_text, "priority": 100},
         {"key": "cost", "text": cost_text, "priority": 30},
     ], LINE_MAX_CELLS)

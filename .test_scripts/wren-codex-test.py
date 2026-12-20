@@ -27,6 +27,7 @@ import select
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,7 @@ ALLOWED_COLORS = frozenset((
     "status-thread", "status-progress",
 ))
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+CTX_TOKEN_RE = re.compile(r"(?<!CH)(?<![0-9.])([0-9]+(?:\.[0-9]+)?)%(?:/[^ |]+)?")
 
 
 def ps_rows():
@@ -533,6 +535,398 @@ def test_ui(client, home):
 
 
 
+
+def _iso(epoch=None):
+    if epoch is None:
+        epoch = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def U(inp, cached=0, cw=0, out=0):
+    return {"input_tokens": inp, "cached_input_tokens": cached,
+            "cache_write_input_tokens": cw, "output_tokens": out,
+            "reasoning_output_tokens": 0, "total_tokens": inp + out}
+
+
+def ev_session(tid, ts=None):
+    t = _iso(ts)
+    return {"timestamp": t, "ordinal": 0, "type": "session_meta",
+            "payload": {"id": tid, "session_id": tid, "timestamp": t,
+                        "cwd": "/tmp"}}
+
+
+def ev_tc(last, total=None, window=None, ordinal=0):
+    info = {"last_token_usage": last}
+    if total is not None:
+        info["total_token_usage"] = total
+    if window is not None:
+        info["model_context_window"] = window
+    return {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+            "type": "event_msg",
+            "payload": {"type": "token_count", "info": info}}
+
+
+def ev_tur(usage, thread_total=None, turn_total=None, ordinal=0):
+    payload = {"usage": usage}
+    if thread_total is not None:
+        payload["thread_token_usage"] = thread_total
+    if turn_total is not None:
+        payload["turn_token_usage"] = turn_total
+    return {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+            "type": "token_usage_record", "payload": payload}
+
+
+def ev_task_started(window, ordinal=0):
+    return {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+            "type": "event_msg",
+            "payload": {"type": "task_started",
+                        "model_context_window": window}}
+
+
+def ev_task_complete(ms, ordinal=0):
+    return {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+            "type": "event_msg",
+            "payload": {"type": "task_complete",
+                        "time_to_first_token_ms": ms}}
+
+
+def ev_compacted(payload=None, ordinal=0):
+    return {"timestamp": "2026-01-01T00:00:00Z", "ordinal": ordinal,
+            "type": "compacted", "payload": payload or {"message": "summary"}}
+
+
+def write_ev(path, events):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        for ev in events:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+
+def rollout_file(codex_home, tid):
+    return os.path.join(codex_home, "sessions", "2026", "01", "01",
+                        "rollout-2026-01-01T00-00-00-%s.jsonl" % tid)
+
+
+def write_state_db(codex_home, rows):
+    os.makedirs(codex_home, exist_ok=True)
+    db = os.path.join(codex_home, "state_5.sqlite")
+    con = sqlite3.connect(db)
+    try:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS threads ("
+            "id TEXT, rollout_path TEXT, cwd TEXT, model TEXT, "
+            "reasoning_effort TEXT, created_at_ms INTEGER, "
+            "updated_at_ms INTEGER)")
+        con.execute("DELETE FROM threads")
+        for r in rows:
+            con.execute(
+                "INSERT INTO threads (id, rollout_path, cwd, model, "
+                "reasoning_effort, created_at_ms, updated_at_ms) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (r.get("id"), r.get("rollout_path"), r.get("cwd", "/tmp"),
+                 r.get("model", "Model"), r.get("reasoning_effort", ""),
+                 r.get("created_at_ms", 0), r.get("created_at_ms", 0)))
+        con.commit()
+    finally:
+        con.close()
+
+
+def line2_ctx_token(line2):
+    for m in CTX_TOKEN_RE.finditer(line2):
+        if m.start() >= 2 and line2[m.start() - 2:m.start()] == "CH":
+            continue
+        return m.group(0)
+    return None
+
+
+def test_metrics(spawn, base_env, home, tmp, script):
+    nogit = os.path.join(tmp, "nogit")
+    ch = os.path.join(tmp, "codex-main")
+    os.makedirs(ch, exist_ok=True)
+    env = dict(base_env)
+    env["CODEX_HOME"] = ch
+    cl = spawn(env)
+    rid = 1
+
+    def rd(cli, tid, usage=None, cwd=None, model="Model"):
+        nonlocal rid
+        st = snapshot(cwd or nogit, model, usage=usage, thread_id=tid)
+        _t, lines, _x = tree_from_reply(cli.request(read_result(
+            rid, {"uri": URI, "_meta": {STATE_META_KEY: st}})), "metrics")
+        rid += 1
+        return lines
+
+    # 1) latest valid request CH; token_count cumulative fallback for tokens
+    t = "t-ch"
+    write_ev(rollout_file(ch, t), [
+        ev_tc(U(1000, 500, 0, 10), U(1000, 500, 0, 10), ordinal=1),
+        ev_tc(U(2000, 1800, 0, 20), U(3000, 2300, 0, 30), ordinal=2),
+    ])
+    l1, l2 = rd(cl, t)
+    assert "CH90.00%" in l2, l2
+    assert "R2K" in l2, "rollout cumulative tokens missing: %r" % l2
+    assert l1.endswith(" | codex"), l1
+
+    # snapshot usage.total takes priority over rollout cumulative tokens
+    snap_usage = {"total": {"total_input_tokens": 5000,
+                            "cache_read_input_tokens": 1000,
+                            "cache_write_input_tokens": 0,
+                            "output_tokens": 50,
+                            "other_input_tokens": 4000}}
+    l1, l2 = rd(cl, t, usage=snap_usage)
+    assert "CH90.00%" in l2, l2
+    assert "R1K" in l2 and "R2K" not in l2, l2
+    assert "↑4K ↓50" in l2, l2
+
+    # 2) cached == 0 with session cache activity -> CH0.00%
+    t = "t-cr0"
+    write_ev(rollout_file(ch, t), [
+        ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10), ordinal=1),
+        ev_tc(U(500, 0, 0, 5), U(1500, 900, 0, 15), ordinal=2),
+    ])
+    _l1, l2 = rd(cl, t)
+    assert "CH0.00%" in l2, l2
+
+    # 3) session never had cache activity -> CH hidden
+    t = "t-nocache"
+    write_ev(rollout_file(ch, t), [
+        ev_tc(U(1000, 0, 0, 10), U(1000, 0, 0, 10), ordinal=1)])
+    _l1, l2 = rd(cl, t)
+    assert "CH" not in l2 and "CP" not in l2 and "TTFT" not in l2, l2
+    assert line2_ctx_token(l2) is None, "ctx should be hidden: %r" % l2
+
+    # 4) invalid requests skipped (input 0, cached > input)
+    t = "t-invalid"
+    write_ev(rollout_file(ch, t), [
+        ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10), ordinal=1),
+        ev_tc(U(0, 0, 0, 0), U(1000, 900, 0, 10), ordinal=2),
+        ev_tur(U(100, 200, 0, 5), U(1100, 1100, 0, 15), ordinal=3),
+    ])
+    _l1, l2 = rd(cl, t)
+    assert "CH90.00%" in l2, l2
+
+    # 5) token_count + token_usage_record for the same request are not summed
+    t = "t-both"
+    write_ev(rollout_file(ch, t), [
+        ev_tc(U(1000, 400, 0, 10), U(1000, 400, 0, 10), ordinal=1),
+        ev_tur(U(1000, 400, 0, 10), U(1000, 400, 0, 10), ordinal=2),
+    ])
+    _l1, l2 = rd(cl, t)
+    assert "CH40.00%" in l2, l2
+    assert "R400" in l2 and "R800" not in l2, l2
+
+    # 6) ctx levels and window priority
+    t = "t-ctx-req"
+    write_ev(rollout_file(ch, t), [
+        ev_tc(U(50000, 10000, 0, 10), U(50000, 10000, 0, 10),
+              window=200000, ordinal=1)])
+    snap_ctx = {"context": {"used_tokens": 90000,
+                            "context_window_size": 1000000}}
+    _l1, l2 = rd(cl, t, usage=snap_ctx)
+    assert line2_ctx_token(l2) == "25.00%/200K", l2
+
+    t = "t-ctx-ts"
+    write_ev(rollout_file(ch, t), [
+        ev_task_started(200000, ordinal=1),
+        ev_tc(U(50000, 0, 0, 10), U(50000, 0, 0, 10), ordinal=2)])
+    _l1, l2 = rd(cl, t, usage={"context": {"context_window_size": 1000000}})
+    assert line2_ctx_token(l2) == "25.00%/200K", l2
+
+    t = "t-ctx-post"
+    write_ev(rollout_file(ch, t), [
+        ev_task_started(1000000, ordinal=1),
+        ev_compacted({"compactMetadata": {"postTokens": 284200}}, ordinal=2)])
+    _l1, l2 = rd(cl, t)
+    assert line2_ctx_token(l2) == "28.42%/1M", l2
+    assert "CP1" in l2, l2
+
+    t = "t-ctx-snap"
+    _l1, l2 = rd(cl, t, usage={"context": {
+        "used_tokens": 50000, "context_window_size": 200000}})
+    assert line2_ctx_token(l2) == "25.00%/200K", l2
+
+    t = "t-ctx-pct"
+    _l1, l2 = rd(cl, t, usage={"context": {
+        "used_percentage": 23.5, "context_window_size": 1000000}})
+    assert line2_ctx_token(l2) == "23.50%/1M", l2
+
+    t = "t-ctx-nowin"
+    write_ev(rollout_file(ch, t), [
+        ev_tc(U(50000, 0, 0, 10), U(50000, 0, 0, 10), ordinal=1)])
+    _l1, l2 = rd(cl, t)
+    assert line2_ctx_token(l2) is None, "ctx shown without window: %r" % l2
+
+    # 7) compaction count
+    t = "t-cp"
+    write_ev(rollout_file(ch, t), [
+        ev_compacted(ordinal=1),
+        ev_compacted({"message": "second"}, ordinal=2)])
+    _l1, l2 = rd(cl, t)
+    assert "CP2" in l2, l2
+
+    # 8) TTFT: latest task_complete persists while the next turn is active;
+    #    switching threads clears it
+    t = "t-ttft"
+    write_ev(rollout_file(ch, t), [
+        ev_task_started(200000, ordinal=1),
+        ev_task_complete(6600, ordinal=2),
+        ev_task_started(200000, ordinal=3)])
+    _l1, l2 = rd(cl, t)
+    assert "TTFT 6.6s" in l2, l2
+    tb = "t-ttft-b"
+    write_ev(rollout_file(ch, tb), [
+        ev_task_started(200000, ordinal=1),
+        ev_tc(U(1000, 500, 0, 10), U(1000, 500, 0, 10), ordinal=2)])
+    _l1, l2 = rd(cl, tb)
+    assert "TTFT" not in l2, "TTFT leaked across threads: %r" % l2
+    t2 = "t-ttft2"
+    write_ev(rollout_file(ch, t2), [
+        ev_task_complete(6600, ordinal=1),
+        ev_task_complete(12000, ordinal=2)])
+    _l1, l2 = rd(cl, t2)
+    assert "TTFT 12s" in l2, l2
+
+    # 9) duration: sqlite created_at_ms preferred; future -> hidden;
+    #    rollout session_meta timestamp fallback
+    now = time.time()
+    t_dur = "t-dur-db"
+    roll_dur = rollout_file(ch, t_dur)
+    write_ev(roll_dur, [])
+    write_state_db(ch, [
+        {"id": t_dur, "rollout_path": roll_dur,
+         "created_at_ms": int((now - 125) * 1000)},
+        {"id": "t-dur-future", "rollout_path": rollout_file(ch, "t-dur-future"),
+         "created_at_ms": int((now + 3600) * 1000)},
+    ])
+    write_ev(rollout_file(ch, "t-dur-future"), [])
+    l1, _l2 = rd(cl, t_dur)
+    assert "codex · 2m" in l1, l1
+    l1, _l2 = rd(cl, "t-dur-future")
+    assert l1.endswith(" | codex") and "codex ·" not in l1, l1
+    t_roll = "t-dur-roll"
+    write_ev(rollout_file(ch, t_roll), [
+        ev_session(t_roll, ts=now - 125)])
+    l1, _l2 = rd(cl, t_roll)
+    assert "codex · 2m" in l1, l1
+
+    # 10) compaction scans converge over multiple 0.25s slices
+    t_conv = "t-conv"
+    path = rollout_file(ch, t_conv)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pad = "x" * 200
+    with open(path, "w", encoding="utf-8") as fh:
+        for i in range(80000):
+            fh.write('{"timestamp":"2026-01-01T00:00:00Z","ordinal":%d,'
+                     '"type":"response_item","payload":{"type":"message",'
+                     '"content":"%s"}}\n' % (i, pad))
+        fh.write(json.dumps(ev_tc(U(1000, 500, 0, 10),
+                                  U(1000, 500, 0, 10), ordinal=80001)) + "\n")
+        fh.write(json.dumps(ev_task_complete(6600, ordinal=80002)) + "\n")
+    _l1, l2 = rd(cl, t_conv)
+    assert "CH50.00%" not in l2, "first slice unexpectedly reached EOF: %r" % l2
+    frames = 1
+    while "CH50.00%" not in l2 and frames < 80:
+        _l1, l2 = rd(cl, t_conv)
+        frames += 1
+    assert "CH50.00%" in l2 and "TTFT 6.6s" in l2, \
+        "rollout did not converge in %d slices: %r" % (frames, l2)
+    assert frames >= 2, "expected multi-slice convergence, got %d" % frames
+
+    # 11) truncated rollout resets state
+    t_tr = "t-trunc"
+    p_tr = rollout_file(ch, t_tr)
+    write_ev(p_tr, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10),
+                          ordinal=1)] +
+             [{"timestamp": "2026-01-01T00:00:00Z", "ordinal": i + 2,
+               "type": "response_item", "payload": {"type": "message",
+                                                    "content": "filler" * 20}}
+              for i in range(80)])
+    _l1, l2 = rd(cl, t_tr)
+    assert "CH90.00%" in l2, l2
+    write_ev(p_tr, [ev_tc(U(1000, 100, 0, 10), U(1000, 100, 0, 10),
+                          ordinal=1)])
+    _l1, l2 = rd(cl, t_tr)
+    assert "CH10.00%" in l2 and "CH90.00%" not in l2, l2
+
+    # 12) single line over 8 MiB is skipped whole; following records parsed
+    t_gi = "t-giant"
+    p_gi = rollout_file(ch, t_gi)
+    os.makedirs(os.path.dirname(p_gi), exist_ok=True)
+    with open(p_gi, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(ev_tc(U(1000, 900, 0, 10),
+                                  U(1000, 900, 0, 10), ordinal=1)) + "\n")
+        fh.write('{"type":"response_item","payload":{"blob":"')
+        for _ in range(9):
+            fh.write("x" * (1024 * 1024))
+        fh.write('"}}\n')
+        fh.write(json.dumps(ev_tc(U(1000, 250, 0, 10),
+                                  U(2000, 1150, 0, 20), ordinal=3)) + "\n")
+    _l1, l2 = rd(cl, t_gi)
+    frames = 1
+    while "CH25.00%" not in l2 and frames < 30:
+        _l1, l2 = rd(cl, t_gi)
+        frames += 1
+    assert "CH25.00%" in l2, "giant line blocked later records: %r" % l2
+    assert "R1K" in l2, l2
+
+    # 13) sqlite corrupt -> bounded sessions scan; sqlite path change resets
+    ch_bad = os.path.join(tmp, "codex-corrupt")
+    t_bad = "t-sqlbad"
+    write_ev(rollout_file(ch_bad, t_bad), [
+        ev_tc(U(1000, 400, 0, 10), U(1000, 400, 0, 10), ordinal=1)])
+    os.makedirs(ch_bad, exist_ok=True)
+    with open(os.path.join(ch_bad, "state_5.sqlite"), "wb") as fh:
+        fh.write(b"not a sqlite database")
+    env_bad = dict(base_env)
+    env_bad["CODEX_HOME"] = ch_bad
+    cb = spawn(env_bad)
+    _l1, l2 = rd(cb, t_bad)
+    assert "CH40.00%" in l2, "sessions fallback failed: %r" % l2
+
+    ch_db = os.path.join(tmp, "codex-db")
+    os.makedirs(ch_db, exist_ok=True)
+    t_db = "t-db"
+    ra = os.path.join(ch_db, "custom", "rollout-a.jsonl")
+    rb = os.path.join(ch_db, "custom", "rollout-b.jsonl")
+    write_ev(ra, [ev_tc(U(1000, 800, 0, 10), U(1000, 800, 0, 10),
+                        ordinal=1)])
+    write_ev(rb, [ev_tc(U(1000, 300, 0, 10), U(1000, 300, 0, 10),
+                        ordinal=1)])
+    write_ev(rollout_file(ch_db, t_db), [
+        ev_tc(U(1000, 200, 0, 10), U(1000, 200, 0, 10), ordinal=1)])
+    write_state_db(ch_db, [{"id": t_db, "rollout_path": ra,
+                            "created_at_ms": int((now - 125) * 1000)}])
+    env_db = dict(base_env)
+    env_db["CODEX_HOME"] = ch_db
+    cd = spawn(env_db)
+    l1, l2 = rd(cd, t_db)
+    assert "CH80.00%" in l2, "sqlite rollout_path not preferred: %r" % l2
+    write_state_db(ch_db, [{"id": t_db, "rollout_path": rb,
+                            "created_at_ms": int((now - 125) * 1000)}])
+    l1, l2 = rd(cd, t_db)
+    assert "CH30.00%" in l2 and "CH80.00%" not in l2, \
+        "rollout path change did not reset state: %r" % l2
+
+    # 14) CODEX_HOME anchoring: decoy under HOME/.codex is ignored
+    home2 = os.path.join(tmp, "home2")
+    decoy_home = os.path.join(home2, ".codex")
+    t_anchor = "t-anchor"
+    write_ev(rollout_file(decoy_home, t_anchor), [
+        ev_tc(U(1000, 990, 0, 10), U(1000, 990, 0, 10), ordinal=1)])
+    ch2 = os.path.join(tmp, "codex-anchor")
+    write_ev(rollout_file(ch2, t_anchor), [
+        ev_tc(U(1000, 500, 0, 10), U(1000, 500, 0, 10), ordinal=1)])
+    env2 = dict(base_env)
+    env2["HOME"] = home2
+    env2["CODEX_HOME"] = ch2
+    ca = spawn(env2)
+    _l1, l2 = rd(ca, t_anchor)
+    assert "CH50.00%" in l2 and "CH99.00%" not in l2, \
+        "CODEX_HOME not anchored (decoy HOME/.codex used?): %r" % l2
+    print("CODEX_HOME anchoring evidence: decoy under HOME/.codex ignored, "
+          "CH50.00% from CODEX_HOME")
+
+
 def _write_exec(path, text):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -976,8 +1370,10 @@ def run_mode(mode):
                 test_protocol(spawn(env), home)
             elif mode == "ui":
                 test_ui(spawn(env), home)
-            else:
+            elif mode == "render":
                 test_render(spawn, env, home, tmp, script)
+            else:
+                test_metrics(spawn, env, home, tmp, script)
         except AssertionError as exc:
             failures.append(str(exc))
         finally:
@@ -1011,6 +1407,7 @@ def main():
     ap.add_argument("--protocol", action="store_true")
     ap.add_argument("--ui", action="store_true")
     ap.add_argument("--render", action="store_true")
+    ap.add_argument("--metrics", action="store_true")
     args = ap.parse_args()
     modes = []
     if args.protocol:
@@ -1019,8 +1416,10 @@ def main():
         modes.append("ui")
     if args.render:
         modes.append("render")
+    if args.metrics:
+        modes.append("metrics")
     if not modes:
-        ap.error("choose --protocol, --ui and/or --render")
+        ap.error("choose --protocol, --ui, --render and/or --metrics")
     try:
         for mode in modes:
             run_mode(mode)
