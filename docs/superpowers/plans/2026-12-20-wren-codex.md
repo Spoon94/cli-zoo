@@ -148,8 +148,8 @@
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
 | C0 | 只读取证补盲（宽度通道、UI 上限、token 数值、compacted、baseline） | 只读；结论已并入方案 | AC1–AC5 | 完成 | feat/wren-codex-host | 0 |
-| C1 | MCP stdio 协议骨架与两行 UI tree | wren-codex.py、.test_scripts/wren-codex-test.py | AC1 AC3 | 进行中 | feat/wren-codex-host | 0 |
-| C2 | 快照渲染、字段净化与运行时资源约束 | wren-codex.py、wren-codex-test.py | AC3 AC5 | 待派 | feat/wren-codex-host | 0 |
+| C1 | MCP stdio 协议骨架与两行 UI tree | wren-codex.py、.test_scripts/wren-codex-test.py | AC1 AC3 | 完成 | feat/wren-codex-host | 0 |
+| C2 | 快照渲染、字段净化与运行时资源约束 | wren-codex.py、wren-codex-test.py | AC3 AC5 | 进行中 | feat/wren-codex-host | 0 |
 | C3 | rollout/SQLite 历史层与对拍器第六宿主接入 | wren-codex.py、wren-ch-verify.py、wren-codex-test.py | AC2 AC6 | 待派 | feat/wren-codex-host | 0 |
 | C4 | 安装器 codex 目标（先补沙箱，再安装与卸载）；登记 T208 | wren-test.sh、zoo-scripts/wren/wren、wren-codex-test.py | AC4 AC6 | 待派 | feat/wren-codex-host | 0 |
 | C5 | 全量机检与资源基准（无孤儿、无泄露）；登记 T209 起 | wren-codex-test.py、wren-test.sh、用例书与计数 | AC5 AC6 | 待派 | feat/wren-codex-host | 0 |
@@ -216,4 +216,7 @@
 | 2026-12-20 | 派活 | 完成 | 方案原文的修订（①②③④⑤里涉及 v2 的部分）交 lumen 出 v3；任务清单由协调者按五条全部改完并并入本文件 |
 | 2026-12-20 | 方案 v3 | 已交，送 G1 复审 | lumen 按 north 的 G1 退回意见改出 v3：TOML 扫描上界改为输入长度驱动（40 只用于 symlink 深度）；全部状态路径锚定 CODEX_HOME，回退只扫 $CODEX_HOME/sessions/ 并做 schema 字段探测；AC5 固定 --signals 与 --bench，加进程护栏与 ps 零残留断言，泄露判据为预热后 100 次 read 轮换超过 64 个 thread 与 cwd、RSS ≤40 MiB 且增幅 ≤2 MiB；WREN_PYTHON=auto 复用 pick_python，herdr 用 any，单行跳过上限措辞对齐，C4 登记 T208、C5 登记 T209，AC6 写明沙箱改道 CODEX_HOME。协调者把 v3 替换进本文件 |
 | 2026-12-20 | G1 复审 | 通过 | north：上一轮退回的 5 处缺口在 v3 与任务清单里全部补齐，AC1 到 AC6 覆盖完整、完成条件可执行、串行依赖无倒置。非阻塞提示两条：AC6 正文一处笔误已由协调者改正；C6 更新 README 时比照 agy 补一句 wren install all 会写入 ~/.codex/config.toml |
-| 2026-12-20 | 派活 | 进行中 | C1 派给工作者 anvil |
+| 2026-12-20 | 派活 | 完成 | C1 派给工作者 anvil |；交付提交 a1f34ee |
+| 2026-12-20 | C1 交付门 | 有条件通过 | 提交 a1f34ee 只含两个新文件（wren-codex.py 380 行、wren-codex-test.py 548 行）。隔离 worktree 复跑：anvil 的 --protocol 与 --ui 退出码 0 并有零残留证据，Python 3.8 语法通过，对拍器离线 48 例仍 0 失败。flint 的独立探针（不走 anvil 的断言，直接打 stdio 协议）23 项全过：握手、恰一个 statusline 入口、五个坏快照都返回两行、超长快照守住四项上限、四个错误码、无 id 通知不回复、EOF 后 rc=0 且 stderr 为空、无残留子进程。突变三个：坏快照改成报错、去掉上限约束都被抓住；去掉控制字符与换行的清理没有被 anvil 的测试抓住（存活）。原因：控制字符放在超长字段末尾，先被 4096 字节的截断丢掉；flint 的探针起初犯了同样的错，把控制字符移到字段开头后能抓住 |
+| 2026-12-20 | 发现 | 转 C2 | 字段净化与仓库约定不一致：wren-codex.py 的 _clean_text 不剥离 Unicode 双向控制符，模型名里的 U+202E（RLO）原样进了状态栏；wren-agy.py 的 _clean_text 会剥 bidi、U+200B、Cc 并压平 U+2028 与 U+2029。字段净化属于 C2，作为 C2 的第一项必做，连同 C1 欠下的控制字符用例一起补 |
+| 2026-12-20 | 派活 | 进行中 | C2 派给工作者 anvil |
