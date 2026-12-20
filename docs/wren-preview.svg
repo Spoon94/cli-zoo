@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="784" viewBox="0 0 920 784" font-family="Menlo, Monaco, 'SF Mono', Consolas, 'Apple Symbols', 'Segoe UI Symbol', monospace" font-size="13">
-  <!-- wren statusline preview (Dracula theme, dark background). Top: wide tier; bottom: narrow tier (cc/pi/agy).
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="850" viewBox="0 0 920 850" font-family="Menlo, Monaco, 'SF Mono', Consolas, 'Apple Symbols', 'Segoe UI Symbol', monospace" font-size="13">
+  <!-- wren statusline preview (Dracula theme, dark background). Top: wide tier; bottom: narrow tier (cc/pi/agy/codex).
        Colors match the palette of the six payloads under zoo-scripts/wren/:
        bg #282a36 | comment #6272a4 | purple #bd93f9 | green #50fa7b
        red #ff5555 | yellow #f1fa8c | fg #f8f8f2 | cyan #8be9fd | pink #ff79c6
-       Every sample is real output rendered by wren-cc.py / wren-pi.ts / wren-agy.py, not hand-written. -->
-  <rect width="920" height="784" fill="#282a36"/>
+       Every sample is real output rendered by wren-cc.py / wren-pi.ts / wren-agy.py / wren-codex.py (codex via fake herdr), not hand-written. -->
+  <rect width="920" height="850" fill="#282a36"/>
   <circle cx="18" cy="16" r="5" fill="#ff5555" opacity="0.85"/>
   <circle cx="34" cy="16" r="5" fill="#f1fa8c" opacity="0.85"/>
   <circle cx="50" cy="16" r="5" fill="#50fa7b" opacity="0.85"/>
@@ -25,7 +25,7 @@
   <text x="24" y="350" xml:space="preserve"><tspan fill="#6272a4">~/Code/cli-zoo</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#bd93f9">feat/wren-agy</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#50fa7b">+1</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#f1fa8c">✱10</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">wC:t1:p3</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">agy</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">·</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#f8f8f2">21m</tspan></text>
   <text x="24" y="372" xml:space="preserve"><tspan fill="#f8f8f2">↑1.2M ↓38K</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> R3.1M </tspan><tspan fill="#8be9fd">CH81.82%</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#50fa7b">9.77%/1M</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#50fa7b">TTFT 1.0s</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ff79c6">Gemini 4 Neon (Medium)</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#f8f8f2">~$1.84</tspan></text>
   <text x="24" y="394" fill="#6272a4" font-size="11">Codex CLI (codex)</text>
-  <text x="24" y="416" xml:space="preserve"><tspan fill="#6272a4">~/Code/cli-zoo | </tspan><tspan fill="#bd93f9">feat/wren-codex</tspan><tspan fill="#f8f8f2"> ↑1↓2 </tspan><tspan fill="#50fa7b">+1</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#ff5555">~1</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#f1fa8c">✱1</tspan><tspan fill="#6272a4"> | wC:t1:p5 | codex · </tspan><tspan fill="#f8f8f2">42m</tspan></text>
+  <text x="24" y="416" xml:space="preserve"><tspan fill="#6272a4">~/Code/cli-zoo | </tspan><tspan fill="#bd93f9">feat/wren-codex</tspan><tspan fill="#6272a4"> | wC:t1:p5 | codex · </tspan><tspan fill="#f8f8f2">42m</tspan></text>
   <text x="24" y="438" xml:space="preserve"><tspan fill="#f8f8f2">↑9K ↓273</tspan><tspan fill="#6272a4"> | </tspan><tspan fill="#f8f8f2">R1.1M</tspan><tspan fill="#6272a4"> | </tspan><tspan fill="#8be9fd">CH84.23%</tspan><tspan fill="#6272a4"> | </tspan><tspan fill="#6272a4">CP1</tspan><tspan fill="#6272a4"> | </tspan><tspan fill="#50fa7b">12.68%/1M</tspan><tspan fill="#6272a4"> | </tspan><tspan fill="#f8f8f2">TTFT 6.6s</tspan><tspan fill="#6272a4"> | </tspan><tspan fill="#ff79c6">gpt-5.2-codex</tspan><tspan fill="#f8f8f2"> · </tspan><tspan fill="#8be9fd">high</tspan><tspan fill="#6272a4"> | </tspan><tspan fill="#f8f8f2">$1.84</tspan></text>
   <line x1="24" y1="462" x2="896" y2="462" stroke="#44475a" stroke-width="1"/>
   <text x="24" y="494" fill="#6272a4" font-size="11">Narrow tier (terminal ≤ 65 columns; 56-65 columns also land here, CH and TTFT stay visible)</text>
@@ -38,7 +38,10 @@
   <text x="24" y="648" fill="#6272a4" font-size="11">Antigravity CLI (agy)</text>
   <text x="24" y="670" xml:space="preserve"><tspan fill="#6272a4">…-zoo</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#bd93f9">feat/wren-agy</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#50fa7b">+1</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#f1fa8c">✱10</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">wC:t1:p3</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#6272a4">agy</tspan></text>
   <text x="24" y="692" xml:space="preserve"><tspan fill="#f8f8f2">1.2M/38K</tspan><tspan fill="#f8f8f2">|</tspan><tspan fill="#50fa7b">▂10%</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#50fa7b">⏱1.0s</tspan><tspan fill="#f8f8f2">|</tspan><tspan fill="#ff79c6">Gemini 4 Neon (Medium)</tspan></text>
-  <line x1="24" y1="716" x2="896" y2="716" stroke="#44475a" stroke-width="1"/>
-  <text x="24" y="742" fill="#6272a4" font-size="11">Narrow tier: cc/pi/agy; qc needs WREN_QC_NARROW=1; oc and codex: none (codex: host footer layout, no width)</text>
-  <text x="24" y="768" fill="#6272a4" font-size="11">Narrow icons: ◈ cache hit rate (2 decimals)　▂▄▆█ context quartile (&lt;25/&lt;50/&lt;75/≥75%)　⏱ TTFT (never dropped)</text>
+  <text x="24" y="714" fill="#6272a4" font-size="11">Codex CLI (codex)</text>
+  <text x="24" y="736" xml:space="preserve"><tspan fill="#6272a4">~/Code/cli-zoo | </tspan><tspan fill="#bd93f9">feat/wren-codex</tspan><tspan fill="#6272a4"> | wC:t1:p5 | codex</tspan></text>
+  <text x="24" y="758" xml:space="preserve"><tspan fill="#f8f8f2">9K/273</tspan><tspan fill="#6272a4">|</tspan><tspan fill="#8be9fd">◈84.23%</tspan><tspan fill="#6272a4">|</tspan><tspan fill="#50fa7b">▂13%</tspan><tspan fill="#f8f8f2"> </tspan><tspan fill="#8be9fd">⏱6.6s</tspan><tspan fill="#6272a4">|</tspan><tspan fill="#ff79c6">gpt-5.2-codex</tspan><tspan fill="#f8f8f2"> · </tspan><tspan fill="#8be9fd">hi</tspan><tspan fill="#6272a4">|</tspan><tspan fill="#f8f8f2">$1.84</tspan></text>
+  <line x1="24" y1="782" x2="896" y2="782" stroke="#44475a" stroke-width="1"/>
+  <text x="24" y="808" fill="#6272a4" font-size="11">Narrow tier: cc/pi/agy/codex; qc needs WREN_QC_NARROW=1; oc: none (codex width via herdr pane layout; wide without it)</text>
+  <text x="24" y="834" fill="#6272a4" font-size="11">Narrow icons: ◈ cache hit rate (2 decimals)　▂▄▆█ context quartile (&lt;25/&lt;50/&lt;75/≥75%)　⏱ TTFT (never dropped)</text>
 </svg>

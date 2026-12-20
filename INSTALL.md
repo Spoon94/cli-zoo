@@ -58,9 +58,9 @@ when `OPENCODE_TUI_CONFIG` is not set explicitly, an existing `tui.jsonc` takes 
 
 The codex side installs via Codex CLI's experimental MCP statusline provider (`wren install codex` / `wren uninstall codex`): the payload is copied to `$CODEX_HOME/wren-codex.py` (default `~/.codex`; redirect with `CODEX_HOME`).
 An embedded Python 3.8 text-level TOML editor merges into `$CODEX_HOME/config.toml` (preserving comments, layout and existing tables, dereferencing symlinks, backing up once to `$CODEX_HOME/config.toml.wren-bak`, and recording initial state in `$CODEX_HOME/.wren-codex-state.json`):
-`[features] tui_extensions_statusline = true`, `[mcp_servers.wren-statusline]` (`command` / optional `args`), and `[tui] status_line_provider = { server = "wren-statusline", tool = "statusline" }`.
+`[features] tui_extensions_statusline = true`, `[mcp_servers.wren-statusline]` (`command` / optional `args`, plus `env_vars` merging `HERDR_SOCKET_PATH` and `HERDR_BIN_PATH` while preserving existing elements and order), and `[tui] status_line_provider = { server = "wren-statusline", tool = "statusline" }`.
 After installing, restart the Codex TUI, enable Custom status line in `/experimental`, and select `wren-statusline` in `/statusline`.
-Uninstall removes only keys still pointing at wren, restores `tui_extensions_statusline` to its pre-install state when untouched (conservative no-op if the sidecar is missing or corrupted), and cleans up the sidecar afterwards.
+Uninstall removes only keys still pointing at wren, restores `tui_extensions_statusline` and `env_vars` to their pre-install states when untouched (an old schema-1 sidecar is upgraded by re-sampling the current raw `env_vars`; conservative no-op if the sidecar is missing or corrupted), and cleans up the sidecar afterwards. The forwarded `HERDR_SOCKET_PATH` lets the provider resolve pane coordinates and width from herdr.
 
 ## Verify
 

@@ -2,6 +2,63 @@
 
 主 README 只留使用方法，本文收口径、原理与完整清单。
 
+## 可见指标逐项说明
+
+下表按 footer 字段逐项列出：所在行、格式与计算公式、缺失/异常时的隐藏或回退，以及六宿主的数据源差异。CH 与 ctx% 的完整有效请求筛选规则见下方专节；codex 的 herdr 与宽度细节见 codex 小节。所有文本字段先经控制字符/bidi 净化并压成单行；非法数字（非有限、负数、错误类型）一律按缺失处理。
+
+| 指标 | 所在行 | 格式 / 计算公式 | 隐藏与回退 | 六宿主数据源差异 |
+|------|--------|------------------|------------|------------------|
+| cwd | 行1 首段 | 家目录前缀（`cwd == home` 或以 `home + "/"` 开头）折成 `~`；按显示格预算折叠：cc/qc/agy/pi/oc 为 `头2尾2 → 头1尾2 → 尾2 → 尾1 → 末级字符截断`（`…/` 省略中间段），codex 由 `_fit_line` 按字段优先级从尾部裁剪。 | 空/缺失按宿主回退链；仍无则退化（cc 回退 `os.getcwd()`，codex 返回最小两行树）。codex 快照 cwd 存在但 realpath 与 provider 进程 cwd 不符时只隐藏 herdr 坐标，cwd 仍显示。 | cc：stdin `cwd` → `os.getcwd()`；qc：`workspace.current_dir` → `cwd`；agy：`workspace.current_dir` → `cwd` → `os.getcwd()`；pi：`process.cwd()`；oc：`api.state.path.directory`；codex：快照 `thread.workspace.cwd` → SQLite `threads.cwd`。 |
+| branch | 行1 cwd 后 `\|` 段 | 紫色分支名；`git status --porcelain=v2 --branch` 的 `# branch.head`；cc/qc/agy/pi/oc 按 24→20→16→12→8→4 六档折叠（24 档为头 8 + `…` + 尾 15；低档头尾约三七开），codex 不折叠，整段作为 git 字段按优先级裁剪。 | 非 git 目录、git 不可用、detached HEAD（`(detached)` 或以 `(` 开头）→ 分支隐藏；ab 与脏树计数仍照常显示。 | 六宿主都跑同一条 porcelain v2 解析；cc/qc/agy 每次渲染执行（agy 有扫描/墙钟约束），pi/oc 每 15 秒轮询，codex 按 cwd 缓存 7 秒（空闲 300 秒后改 60 秒，子进程 ≤0.8 秒）。 |
+| ahead/behind | 行1 分支后空格 | 取 `# branch.ab +a -b`，去掉正负号显示 `↑a↓b`（含前导空格）；无上游/无该行则整段为空。 | 无 ab 行隐藏；cc/qc/agy/pi 行1 溢出时最先让位，oc 在级联后段才丢，codex 随 git 字段一起被裁剪。 | 同 branch 的 porcelain v2 来源与刷新频率（pi/oc 15 秒，codex 7 秒缓存 + 空闲退避）。 |
+| +增 / ~删 / ✱改 | 行1 git 段末 | `? ` 未跟踪计 `+`；porcelain v2 `1/2/u` 行按 XY：`A` 计 `+`，含 `D` 计 `~`，其余计 `✱`；绿 `+n`、红 `~n`、黄 `✱n`，空格分隔，计数为 0 的项隐藏。 | 非 git 目录无此段；为 0 不显示。cc/qc/agy/pi 视为铁律永不主动丢弃（仅物理极限兜底先丢 dmg）；oc 行1 级联在 cwd/时长之后丢 counts；codex 属 git 字段，溢出时随字段裁剪。 | 同 branch 的 porcelain v2 来源；oc/pi 15 秒轮询，codex 7 秒缓存（空闲退避）。 |
+| herdr 坐标 | 行1 git 后 `\|` 段 | 其它宿主读 `HERDR_WORKSPACE_ID` / `HERDR_TAB_ID` / `HERDR_PANE_ID`，任一非空即显示：`workspace_id:tab末段:pane末段`（`:` 切最后一段，空段省略）。codex 不读 `HERDR_*_ID`，而是查 herdr：`agent list` + `pane layout` 共享 0.25 秒预算（每步 ≤0.2 秒），结果归一化为 `workspace_id:tab末段:pane末段`（真实 ID 如 `wC:t1` / `wC:p5` 显示 `wC:t1:p5`）。 | 其它宿主三个 env 全空隐藏；cc/qc/agy/pi 永不丢（oc 级联后段丢，codex 行1 优先级 40 先于 git 被裁）。codex：无 `HERDR_SOCKET_PATH` 或 socket 不存在 → 零子进程、无坐标；`HERDR_BIN_PATH` 无效回退 PATH 上的 `herdr`；超时/非零/非法 JSON → 无坐标 + 5 秒负缓存；候选不唯一/标题不满足整段匹配/快照 cwd 不符/零候选 → 隐藏；正缓存 5 秒（key 为 wren cwd + thread.id + thread.name）；无 herdr 或 layout 失败时无宽度、走宽档。 | cc/pi/qc/agy/oc：env 变量直读（`any(...)`）；codex：herdr `agent list` / `pane layout` 查询（详见 codex 小节）。 |
+| 宿主 badge | 行1 尾 | 灰色 `cc` / `pi` / `qc` / `oc` / `agy` / `codex`；codex 宽档为 `codex · 时长`（时长有值时），窄档只留 `codex`。 | cc/qc/agy/pi 两遍拼接 + rescue 保证 badge 不丢（物理极限至少留 ` \| xx`）；oc 级联始终保留 badge；codex 标记 `required`，最后才可能被物理裁剪。 | 固定字面量，由各 payload 写入；codex 行1 使用 UI tree 的 `status-path` 颜色 token（行2 为 `status-model`）。 |
+| 时长 | 行1 尾（badge 后 `·`；oc 同组 `oc · 时长`） | `fmt_duration`：`<1h` 显示 `Nm`，`≥1h` 显示 `NhMm`，`h>99` 钳为 `99h+`；行1 预算按 9 格上界（`· 99h59m`）预留。 | 负值/缺失/非有限隐藏；窄档 cc/pi/qc/agy/codex 一律不渲染；oc 行1 级联中可被丢弃；codex 窄档省略。 | cc：`cost.total_duration_ms` → transcript 首条时间戳；pi：扩展装载起 wall-clock；qc：transcript 首条时间戳 → now；agy：transcript 首条 `created_at` → now；oc：`session.time.created` → now（home 无会话隐藏）；codex：SQLite `created_at_ms` → 首条 `session_meta` 时间戳 → now。 |
+| ↑in | 行2 首段（宽档） | 宽档 `↑{fmt(in)}`；窄档并入 `in/out` 无箭头（如 `12K/3K`）。`fmt`：`<1000` 原值；`<1M` 四舍五入到 `K`（`999_500..999_999` 守卫显示 `1.0M`）；`≥1M` 整百万显示 `{n}M`，否则一位小数。 | 无有效累计/快照时按各宿主回退；codex 仅在既无快照 `usage.total` 又无 rollout 累计时隐藏该段，其余宿主显示 `0`。 | cc：transcript 累计 `input_tokens`（同一 `message.id` 去重）；pi：会话 `usage.input` 累计；qc：transcript 累计（原生 `total_input_tokens` 不是会话累计）；agy：transcript `input_tokens` 累计，无 transcript 回退 payload `total_input_tokens`；oc：`session.tokens.input`；codex：gross input，`usage.total.other_input_tokens` 或 `total_input - cached - cache_write`（缺失时），再回退 rollout 累计。 |
+| ↓out | 行2 首段（宽档） | 宽档 `↓{fmt(out)}`；窄档并入 `in/out`。`fmt` 同 ↑in。 | 同 ↑in；codex 无数据时隐藏。 | cc：transcript 累计 `output_tokens`（message.id 去重）；pi：会话 `usage.output` 累计；qc：transcript 累计；agy：transcript `output_tokens` 累计，回退 payload `total_output_tokens`；oc：`session.tokens.output`；codex：快照 `usage.total.output_tokens` → rollout 累计 output。 |
+| R | 行2 账本段首（宽档） | 宽档 `R{fmt(cache_read)}`，`fmt` 同 ↑in；窄档不渲染。 | 无 usage/rollout 时 codex 隐藏；其余宿主无缓存活动也显示 `R0`；窄档 cc/pi/qc/agy/codex 隐藏；oc 始终宽档显示且不被行2 梯子主动丢（硬截断兜底）。 | cc：transcript 累计 `cache_read_input_tokens`；pi：累计 `usage.cacheRead`；qc：transcript 累计 cache_read；agy：累计 `cache_read_tokens`；oc：`session.tokens.cacheRead`；codex：快照 `usage.total.cache_read_input_tokens` → rollout 累计 cached。 |
+| CH | 行2 账本段 | 宽档 `CH%.2f%%`；窄档 `◈%.2f%%`；公式与有效请求筛选见「缓存命中率（CH）口径」：cc/agy/pi/oc 为 `cache_read / (input + cache_read + cache_creation)`，qc 为 `cache_read / input_tokens`，codex 为 `cached_input_tokens / input_tokens`；结果钳 `[0,100]`，两位小数半偶舍入。 | 会话从未有缓存活动或无有效请求 → 隐藏；有活动且末次 cache_read=0 → `CH0.00%`；窄档保留两位小数；宽档梯子中 cc/qc/pi/agy 可丢 CH（codex 优先级 75、oc 梯子可丢）。 | cc：原生 `current_usage`（`native_prompt>0` 覆盖）→ transcript 末次有效请求；pi：末次有效 assistant（跳过 prompt 0/aborted/error）；qc：`used_percentage` 之外的最近有效请求（`input_tokens>0`）；agy：`current_usage` 优先，跳过全零；oc：末条 `in+cr+cw>0` 的 assistant；codex：最新有效 `last_token_usage`（跳过非法、`input==0`、`input<cached+write`），`token_count` 与 `token_usage_record` 同语义取最新。 |
+| CPn | 行2 账本段 | 宽档 `CP{n}`（灰色）；窄档不渲染。 | `n==0` 隐藏；agy transcript 无压缩标记恒隐藏；窄档 cc/pi/qc/agy/codex 隐藏；宽档 cc/qc/pi 梯子最后丢 CP，codex 优先级 50 先于 R/TTFT/CH 被裁，oc 梯子可丢。 | cc：`system/compact_boundary`（排除 sidechain）；qc：transcript 压缩边界；pi：branch 中 `type=="compaction"` 条目；agy：无标记恒 0；oc：`part.type=="compaction"`（15 秒轮询）；codex：rollout 顶层 `compacted` 事件计数。 |
+| ctx% | 行2 状态组首段 | 宽档 `{pct}%/{window}`（两位小数；pi 压缩后未知显示 `?`，oc 未知显示 `?/win`）；窄档为四分位图标 + 整数百分比：`▂<25%`、`▄<50%`、`▆<75%`、`█≥75%`（整数按半偶/显示值量化）。计算优先级与钳 `[0,100]` 见「上下文占用（ctx%）口径」。 | 无有效请求/占用时隐藏；窗口缺失规则见 window 行（cc/qc 猜 1M/200K，agy 只显示百分比不猜窗口，pi 取宿主窗口，oc 整段隐藏，codex 隐藏不猜 200K）；codex `postTokens==0` 合法显示 `0.00%/win`。窄档图标与颜色解耦（cc/pi/qc/agy/oc 颜色仍按绿 ≤70、黄 70–90、红 >90；codex 仅两行整体颜色 token）。 | cc：`current_usage` 三项 → `postTokens` → transcript 末次有效请求；qc：`total_input_tokens` → `postTokens` → transcript 末次 → `used_percentage`（整数不补零）；agy：`current_usage` → transcript 末次 → `used_percentage`；pi：`ctx.getContextUsage()`（含 output，压缩后 `?`）；oc：末条 `output>0` assistant 的 `input+output+reasoning+cache.read+cache.write` ÷ `limit.context`；codex：末次有效 `last_token_usage.input_tokens ÷ 窗口` → `postTokens` → 快照 `used_tokens/context_window_size` → `used_percentage`。 |
+| context window | 行2 ctx% 段 `/` 后 | `fmt(win)` 同 token 格式（如 `200K`、`1M`）；窄档不显示窗口，只保留图标+整数百分比。 | 窗口缺失：cc/qc 按模型名猜 1M/200K；agy 省略 `/win` 只显示百分比；pi 取 `ctxUsage.contextWindow` 回退 `model.contextWindow`（通常有值）；oc 窗口为 0 时整个 ctx 段隐藏；codex 窗口缺失隐藏 ctx%，不猜 200K。 | cc/qc：`context_window.context_window_size` 有效正数，否则模型名启发式；agy：`context_window.context_window_size` 有效正数，否则 0（不猜）；pi：`ctx.getContextUsage().contextWindow` → `model.contextWindow`；oc：`api.state.provider[].models[].limit.context`；codex：rollout `token_count.model_context_window` → `task_started.model_context_window` → 快照 `context_window_size`。 |
+| TTFT | 行2 状态组（ctx 后空格） | 宽档 `TTFT ` 前缀，窄档 `⏱` 前缀；`fmt_ttft` 四档：`<10s` 一位小数 `x.xs`；`≥10s` 整数秒（`(ms+500)//1000` 四舍五入）；`≥60s` `NmSSs`；`≥1h` `NhMMm`；`>99h` 钳 `99h+`。预算上界：宽档 `TTFT 99m59s`（11 格），窄档 `⏱99m59s`（实际只加一个 `⏱`，预算按 8 格计：`⏱` 在 iOS 按双格防御）。 | 无有效配对/事件时隐藏；窄档 cc/pi/qc/agy 永不丢（codex 窄档 stat 优先级 110 最后才裁）；宽档 cc/qc/pi 梯子最先丢 TTFT，agy 在 cost 后丢 TTFT，codex 优先级 70 在 cost/CP/R 后丢，oc 梯子最先丢 TTFT。 | cc：transcript 真 user（排除 tool_result）→ 首条 assistant（含 thinking），一轮配对一次，轮中保留上一轮；qc：transcript 同式配对，`ttft_ms` 存量制；agy：`USER_INPUT`（USER_EXPLICIT）→ 首条 `PLANNER_RESPONSE`，`created_at` 秒级精度（量化到 1s）；pi：事件流 `turn_start` → 首个 `message_update`（内存态，重载后下一轮才有值）；oc：`min(part.time.start) − assistant.time.created`，轮中保留上一轮；codex：最新完成 turn 的 `task_complete.time_to_first_token_ms`，活动 turn 沿用上一完成 turn，切 thread 清空。 |
+| 模型名 | 行2 身份组 | 粉色；窄档去掉 `[1m]` 后缀（cc/pi/qc/agy/codex）。 | 缺失/空：cc 回退 `?`，qc/pi 回退 `no-model`，codex 回退 SQLite model（仍无则最小树），oc 默认空串不渲染（宿主同一行已显示模型·variant）。窄档身份组在 cc/pi/qc/agy 永不丢；codex 优先级 100 靠后。 | cc：`model.display_name` → `id`，取 `/` 后末段；qc：`model.display_name` → `model_id`，去 `/` 前缀与 `" Model"` 后缀；agy：`model.display_name` → `id`；pi：`ctx.model.name` → `id`，取 `/` 后末段；oc：`provider.models[modelID].name` → `modelID`（默认传空不渲染）；codex：快照 `thread.model.display_name/id/provider` → SQLite model。 |
+| 思考等级 | 行2 身份组（模型后 ` · `） | 青色；宽档原样；窄档 `_THINK_SHORT`：`xhigh→xh`、`high→hi`、`medium→med`、`low→low`、`max→max`，未知值原样。 | 缺失/空隐藏；oc 默认空串不渲染（宿主 prompt 行已有 variant）；窄档 cc/pi/qc/agy 不丢，codex 随身份组（优先级 100）；宽档可随身份组被梯子/裁剪处理。 | cc：stdin `effort.level` → transcript `effort`；qc：`model.preferences[id].reasoning.effort` → 顶层字段 → transcript `runtime-config`；agy：`model.effort`；pi：`ctx.thinkingLevel`；oc：默认空串（适配层传空）；codex：`thread.model.reasoning_level` → `thread.reasoning_level` → SQLite `reasoning_effort`。 |
+| cost | 行2 尾段 | 中性色；`$x.xx`，`(0, 0.005)` 显示 `<$0.01`；agy 可带 `~`（estimated）与 ` \| sub:$x`（`subagent_usd>0`）。 | 缺失/非有限/负值隐藏；cc/qc/pi/oc 不显示 cost；窄档 agy 与 codex 保留（两者溢出时都先丢 cost：agy `cost→CH`，codex 优先级 30 最低）。 | agy：`cost.total_usd` → `total_cost_usd`，`estimated` 加 `~`，`subagent_usd>0` 追加 `sub:`；codex：快照 `thread.usage.cost.total_cost_usd`；cc/qc/pi/oc：无 cost 段。 |
+
+颜色说明：cc/pi/qc/agy/oc 按 Dracula 色板逐段着色（见文末「Dracula 主题」）；codex 的 MCP UI tree 只给两行整体颜色 token（行1 `status-path`、行2 `status-model`），不逐段上色。
+
+### 窄档格式与宽/窄丢弃顺序
+
+**触发与预算**：终端宽 `≥66` 渲染宽档，`≤65` 渲染窄档。cc 用 `COLUMNS`（缺省 80）判档，窄档预算按 `width−5`（宿主左缩进/尾部留白）；pi 由 `render(width)` 传入，窄档 `max(4, width−5)`；qc 用 `COLUMNS → 控制终端（ctermid）→ 80`，但窄档默认关，只有 `WREN_QC_NARROW=1` 才启用（预算同样 `width−5`）；agy 用 `COLUMNS → 控制终端 → payload.terminal_width → 80`，窄档预算 `width−5`；codex 由 herdr `pane layout` 的 `rect.width` 判档，单行上限 `min(120, width−2)`（`CODEX_FOOTER_MARGIN_CELLS=2`），无 herdr/无宽度时保持宽档与 120 格；oc 没有窄档（始终宽档，但行1/行2 各有独立预算：行1 = 容器宽 − 宿主右半 usage/快捷键，行2 = 容器宽；home 路由行1 宽度为 `prompt.max_width`，默认 75）。
+
+**窄档行2 格式**（cc/pi/qc/agy/codex 同构；oc 无窄档）：
+
+- 分隔符 `|` 不带空格；首段 `in/out` 无箭头（`fmt(in)/fmt(out)`，如 `12K/3K`；方向靠位置约定，前 in 后 out）。
+- `◈` + CH 两位小数（`◈57.14%`）；`▂▄▆█` 四分位图标 + 整数 ctx%（`▂<25`、`▄<50`、`▆<75`、`█≥75`，如 `▂8%`）；`⏱` + TTFT 去掉 `TTFT ` 前缀（如 `⏱6.6s`）；ctx 与 TTFT 之间保留一个空格。
+- 身份组：模型名去掉 `[1m]` 后缀，思考等级按 `_THINK_SHORT` 缩写（`xhigh→xh`、`high→hi`、`medium→med`、`low→low`、`max→max`，未知原样），仍用 ` · ` 连接；agy/codex 窄档保留 cost（`$1.84` 或 `~$1.84`）。
+- 窄档隐藏：`R`、`CPn`、时长、精确 ctx% 与窗口；agy 本就无 CPn；行1 的时长在窄档一律不渲染（badge 只留宿主名）。
+- 行2 丢弃顺序（溢出时）：cc/qc/pi 窄档 `CP → CH`（CP 本就不进段表，TTFT 为铁律永不丢，身份组不丢）；agy 窄档 `cost → CH`（TTFT 不丢，无 CP）；codex 窄档按字段优先级从低到高裁剪：`cost(30) → ch(75) → tokens(80) → model(100) → stat(ctx+TTFT)(110)`（每段从尾部裁剪，裁空即移除）。
+
+**宽档与行1 丢弃/让位顺序**：
+
+- cc/qc/agy/pi 行1 同一套穷举梯子：先丢 ahead/behind，再按 `24→20→16→12→8→4` 折叠分支，再丢时长（宽档；窄档本就不显示），再按 `16→8→4` 折叠 cwd（`头2尾2 → 头1尾2 → 尾2 → 尾1 → 末级字符截断`）；脏树计数、herdr 坐标与宿主 badge 为铁律，只在物理极限区依次丢 dmg、整段 git，badge 两遍拼接 + rescue 保底。
+- 宽档行2 丢弃梯子：cc/qc/pi `TTFT → CH → CP`；agy `cost → TTFT → CH`；codex 按 `_fit_line` 优先级从低到高裁剪：`cost(30) → cp(50) → r(60) → ttft(70) → ch(75) → tokens(80) → ctx(85) → model(100)`；oc 先尝试把 ctx% 换成短形（丢窗口，如 `16%`），仍不够再 `TTFT → CH → CP → ctx%`（R、tokens、模型不丢）。
+- oc 行1 级联（无窄档，受双预算约束）：分支 `24→20→16→12→8→4→0` 折叠 → 丢 cwd → 丢时长 → 丢脏树计数 → 丢 ahead/behind → 丢 herdr（badge 始终保留）；行1 出口再按显示格硬截断兜底。codex 行1 由 `_fit_line` 处理：字段优先级 `herdr(40) → git(60) → cwd(90) → badge(required)`（从低到高裁剪，badge 最后）。
+- 出口兜底：所有宿主最终按显示格硬截断（cc/qc/agy/pi/oc 的 `truncate_display`/`truncateToWidth`/`truncateSegments`；codex `_fit_line` 后仍满足 `_enforce_limits` 的 64 KiB/16 KiB/256 节点/深度 16 上限）。
+
+**六宿主窄档矩阵**：
+
+| 宿主 | 窄档 | 宽度来源 | 窄档要点 |
+|------|------|----------|----------|
+| cc | 是（≤65） | `COLUMNS`（缺省 80） | 预算 `width−5`；行2 `CP→CH` 丢弃，TTFT 铁律；行1 铁律 badge/herdr/dmg |
+| pi | 是（≤65） | `render(width)` | 预算 `max(4, width−5)`；同 cc 窄档格式与丢弃序 |
+| qc | 仅 `WREN_QC_NARROW=1` 且 ≤65 | `COLUMNS → ctermid → 80` | 预算 `width−5`；同 cc 窄档格式与丢弃序 |
+| agy | 是（≤65） | `COLUMNS → ctermid → terminal_width → 80` | 预算 `width−5`；行2 `cost→CH`，无 CP；窗口未知只显百分比 |
+| oc | 否（始终宽档） | 行1 容器宽 − 宿主右半；行2 容器宽 | 行2 溢出先短形 `16%`，再 `TTFT→CH→CP→ctx%`；行1 级联丢段；模型/思考默认不渲染 |
+| codex | 是（≤65，需 herdr 宽度） | herdr `pane layout` 的 `rect.width` | 预算 `min(120, width−2)`；无 herdr/无宽度走宽档；行2 字段裁剪序见上，行1 badge `codex`（无时长） |
+
 ## 宿主差异（cc / pi / qc / oc / agy / codex）
 
 cc / pi / qc / oc / agy 的 payload 共享段格式、折叠规则与色板，codex 另以 MCP UI tree 输出（各侧差异拆到下方小节）。剩下几处差异来自宿主本身
@@ -14,13 +71,13 @@ cc / pi / qc / oc / agy 的 payload 共享段格式、折叠规则与色板，co
 | TTFT（首片延迟） | transcript 配对：真 user → 首条 assistant（排除 tool_result 回填） | 事件流：`turn_start` → 首个 `message_update`（内存态，扩展重载后下一轮才有值） | 推导：`min(part.time.start) − assistant.time.created`，轮中未落片时读上一轮存量 |
 | ctx% | 按 `input + cache_read + cache_creation` 自算（与 CC 官方 `used_percentage` 同式）；payload 缺窗口时按模型名里有没有 `[1m]` 猜 1M 或 200K（猜的值）；`current_usage` 描述的是上一次请求，不含最后一次回复与其后的工具结果 | 取 `ctx.getContextUsage()`（pi 的定义含 output，压缩后显示 `?`） | 最近一条 assistant 的 `tokens.total` ÷ provider 的 `limit.context` |
 | CH 数据源 | 最近一次**有效**请求；原生 `current_usage` 仅在 `native_prompt > 0` 时覆盖 transcript | 最近一次有效 assistant（跳过 prompt 0 / `aborted` / `error`） | 最近一次有效 assistant 的 `last*`（D4；不再用会话累计） |
-| 宽度来源 | `COLUMNS` 有则用、无则探测控制终端、兜底 80；窄档默认关（qoder 不给宽度通道，探针实锤）——`WREN_QC_NARROW=1` 显式开后同款窄档（图标短形、丢序同构） | `render(宽度)` 由宿主传入；同款窄档（图标短形 + 丢序同构） | `api.renderer.width`（且逐段自截，宿主 `truncate` 仅兜底）；无窄档（opencode v2 将出，裁定不做） |
+| 宽度来源 | `COLUMNS` 有则用、无则兜底 80；窄档默认开（≤65 时预算收 5 格） | `render(宽度)` 由宿主传入；同款窄档（图标短形 + 丢序同构） | `api.renderer.width`（且逐段自截，宿主 `truncate` 仅兜底）；无窄档（opencode v2 将出，裁定不做） |
 
 **扫描预算**：读 transcript 的 cc / qc / agy 都有单帧扫描预算——cc 与 qc 默认 0.3s，agy 默认 1.0s。
 到点即停，把已读到的完整行 offset 落盘，下一帧从断点续扫；冷扫大 transcript 会分多帧收敛，
 收敛之前累计值与 `last_*` 是断点处的值（裁定接受）。pi / oc 是进程内插件，没有 transcript 冷扫路径。
 
-宽度分档：终端宽 ≥66 渲染宽档，≤65 渲染窄档（cc/pi/agy；qc 需 `WREN_QC_NARROW=1` 才开，oc/codex 无窄档）。
+宽度分档：终端宽 ≥66 渲染宽档，≤65 渲染窄档（cc/pi/agy/codex；qc 需 `WREN_QC_NARROW=1` 才开，oc 无窄档；codex 宽度来自 herdr `pane layout`，无 herdr 时走宽档）。
 56–65 列进窄档后 CH 与 TTFT 常显（见主 README）。
 
 `ccstatusline` 用的是另一个口径 `read / (read + creation)`，只看缓存内部转换率、分母不含 input，
@@ -84,6 +141,7 @@ payload 文档 + 构造器静态核对 + 真会话抓包，由 T48-T58 守门）
 | 时长 | transcript 推算的会话年龄（首条记录 ts → now；宿主不发 `total_duration_ms`，v6 起不读 cost） |
 | TTFT（首片延迟） | transcript 配对（与 cc 同式）：真 user → 首条 assistant，排除 tool_result 回填；`ttft_ms` 存量制，轮中显示上一轮值不闪烁 |
 | 思考等级 | `model.preferences[id].reasoning.effort` ＞ 顶层字段 ＞ transcript 的 `runtime-config` 记录（真实 payload 通常只命中第三级） |
+| 宽度 | `COLUMNS` → 控制终端（`os.ctermid()`）→ 80；窄档默认关（qoder 不给宽度通道，探针实锤），`WREN_QC_NARROW=1` 显式开后启用 ≤65 窄档，预算按实绘宽收 5 格 |
 
 渲染差异一则：qoder 对 statusline 输出按 span 逐段重断言 `\x1b[2m`（Ink dimColor），
 同色板观感比 cc/pi 偏暗，属宿主样式。
@@ -304,11 +362,11 @@ oc 的 CH 只经代码与离线夹具验证：本机没有 opencode 真会话，
 
 ### codex（Codex CLI）侧数据源
 
-Codex 0.177.4 的接入是实验特性 `tui_extensions_statusline` 加 MCP statusline provider。`wren-codex.py` 是长驻 stdio MCP server，`tools/list` 宣布 `statusline`，`resources/read` 从 `_meta["com.openai/codex-statusline-state"]` 取当前快照；provider 不能读取终端宽度，Codex footer 负责最终布局，因此没有 66/65 窄宽档位。
+Codex 0.177.4 的接入是实验特性 `tui_extensions_statusline` 加 MCP statusline provider。`wren-codex.py` 是长驻 stdio MCP server，`tools/list` 宣布 `statusline`，`resources/read` 从 `_meta["com.openai/codex-statusline-state"]` 取当前快照。宿主本身不给终端宽度，provider 在 `HERDR_SOCKET_PATH` 存在且 `HERDR_BIN_PATH`（绝对路径、常规文件、可执行；否则回退 PATH 上的 `herdr`）可用时向 herdr 查询：`agent list` + `pane layout` 共享 0.25 秒预算（每步 ≤0.2 秒），只传 `HERDR_SOCKET_PATH`/`PATH`/`HOME` 三个环境变量，不经 shell；失败、超时、非零退出或非法 JSON 时不显示坐标并写 5 秒负缓存。候选只取 `agent == "codex"` 且 `cwd`/`foreground_cwd` 的 realpath 等于 wren `os.getcwd()` 的 realpath；快照 `thread.workspace.cwd` 存在但与 wren cwd 不符时直接隐藏。唯一候选显示归一化的 `workspace_id:tab_id:pane_id`（真实 herdr 的 `tab_id`/`pane_id` 已带 workspace 前缀时按末段归一化，例如 `wC:t1:p5`）；多候选时要求每个候选的 `terminal_title_stripped` 都含 `" | "`，且去空白后的 thread name 长度 ≥3 并与恰好一个候选标题的 `" | "` 前整段完全相等（不做裸子串匹配），否则隐藏。查到唯一候选后从 `pane layout` 的 `rect.width` 取窗格宽度；layout 失败或缺失宽度时按宽档处理。结果按 `(wren cwd, thread.id, thread.name)` 缓存 5 秒，空缓存立即查询，最多滞后 5 秒。
 
 | 位置 | 来源与口径 |
 |------|------|
-| cwd / git / herdr | cwd 优先快照 `thread.workspace.cwd`，回退 `$CODEX_HOME/state_*.sqlite`；git 在 cwd 执行 `git status --porcelain=v2 --branch`，按 cwd 缓存 7 秒（距最近活动超过 300 秒的空闲期改为 60 秒，任何活动立即恢复 7 秒），子进程超时 ≤0.8 秒且瞬时超时不写负缓存；herdr 与其它宿主一致，用 `any(...)` 检查 `HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID`，任一存在即显示已提供字段。 |
+| cwd / git / herdr | cwd 优先快照 `thread.workspace.cwd`，回退 `$CODEX_HOME/state_*.sqlite`；git 在 cwd 执行 `git status --porcelain=v2 --branch`，按 cwd 缓存 7 秒（距最近活动超过 300 秒的空闲期改为 60 秒，任何活动立即恢复 7 秒），子进程超时 ≤0.8 秒且瞬时超时不写负缓存。herdr 坐标不读 `HERDR_*_ID` 环境变量（codex 从不读取它们），而是按上文规则经 `agent list` 解析并显示 `workspace_id:tab_id:pane_id`（归一化重复前缀），候选不唯一或条件不满足时隐藏。 |
 | 模型 / 思考等级 / 徽标 | 模型从快照 `thread.model.display_name/id/provider` 回退 SQLite，思考等级取 `thread.model.reasoning_level` 回退 SQLite，宿主徽标固定为 `codex`。 |
 | 历史路径 | `CODEX_HOME = os.environ.get("CODEX_HOME") or ~/.codex` 是唯一根。`state_*.sqlite` 用 `mode=ro`，全部库共享 0.25 秒查询预算（每连接 timeout 与 `busy_timeout` 取 `min(100ms, 剩余)`），先 `PRAGMA table_info(threads)` 探测字段（无 `threads` 或 `rollout_path` 跳过、缺列当 None，不按文件名版本白名单）；查询结果按 thread_id 缓存（命中 10 秒、未命中 2 秒；已命中的结果在 SQLite 文件变化时立即失效）。rollout 由 SQLite 的 `threads.rollout_path` 定位且必须 realpath 落在 `CODEX_HOME` 内；缺失或越界时只在 `$CODEX_HOME/sessions/` 有界扫描（受 read 截止时间约束、软链同样校验不越界），不使用没有 `rollout_path` 的 `session_index.jsonl`。rollout 文件被替换（dev/ino 变化或 mtime 回退）时重置解析状态。 |
 | ↑in / ↓out / R | Codex 的 `input_tokens` 是 gross input，包含 cached 与 cache_write；`↑in` 取 `other_input_tokens`，缺失时为 gross 减 cached 与 write，`↓out` 取 output，`R` 取 cached。 |
@@ -316,9 +374,9 @@ Codex 0.177.4 的接入是实验特性 `tui_extensions_statusline` 加 MCP statu
 | ctx% / 窗口 | 顺序是末次有效 `last_token_usage.input_tokens ÷ 窗口` → `postTokens` → 快照 `used_tokens / context_window_size` → `used_percentage`。窗口缺失就隐藏，不猜 200K，结果钳 `[0,100]`、两位小数半偶舍入；窗口与 CH 同源。 |
 | CPn / TTFT | CPn 计顶层 `compacted` 事件。TTFT 取最新完成 turn 的 `time_to_first_token_ms`，活动 turn 沿用上一完成 turn，切 thread 清空。 |
 | 时长 / cost | 时长是会话年龄，用 `created_at_ms` 或首条 `session_meta` 时间戳到 now，`age >= 0` 才显示。cost 只取快照可选字段，缺失即隐藏，绝不造数。 |
-| 宽度与 UI 上限 | provider 没有终端宽度通道，渲染树限制为 JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16；颜色只用 `statusline.d.ts` 允许的 token，单行按 120 display cells 自截断。 |
-| 资源与降级 | 单次 `resources/read` 总预算 ≤1.5 秒，其中 rollout 扫描 0.25 秒、SQLite 只读共享 0.25 秒、sessions 回退同样受 1.5 秒截止时间约束、git ≤0.8 秒；内存状态 LRU 64，单行 >8 MiB 跳过，单行跳过上限 64 MiB，目标 RSS ≤40 MiB。数据故障返回上次树或最小两行合法 UI tree，只有协议级非法才报 JSON-RPC error；stdin EOF、BrokenPipe、TERM/HUP/INT 先清 git 进程组再 rc=0 退出。 |
-| 安装 / 卸载 | `wren install codex` 写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline]` 的 `command`/`args`、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`，首次备份 `config.toml.wren-bak`，首次写 sidecar `.wren-codex-state.json`，重装不覆盖。卸载只删自身键并在仍是安装值时还原 feature，缺失或损坏 sidecar 时保守不删。`WREN_PYTHON=auto` 复用 `pick_python`，无 shim 写 `command=payload` 并省略 args，有 shim 或显式路径写 `command+args`。安装后重启 TUI，在 `/experimental` 开启 Custom status line，再用 `/statusline` 选择 provider。 |
+| 宽度与 UI 上限 | 宽度取自 herdr `pane layout` 的 `rect.width`：≤65 窄档、≥66 宽档（与 cc/qc/agy 一致）；已知宽度时单行上限 `min(120, width - 2)` display cells（`CODEX_FOOTER_MARGIN_CELLS = 2`），未知宽度保持 120。窄档对齐 agy：行 2 用 `|` 无空格连接 `in/out`（无箭头，如 `12K/3K`）、`◈` 两位 CH、四分位图标 `▂▄▆█` + 整数 ctx%、`⏱` TTFT、去掉 `[1m]` 与 ` · ` 短思考等级（`_THINK_SHORT`）的模型、cost；丢弃 R、CP、时长与精确 ctx%；行 1 保留 cwd/git/herdr/codex 徽标（丢时长）。渲染树限制为 JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16；颜色只用 `statusline.d.ts` 允许的 token。 |
+| 资源与降级 | 单次 `resources/read` 总预算 ≤1.5 秒，其中 herdr 查找 0.25 秒（agent list + pane layout 共享，负缓存 5 秒、正缓存 5 秒）、rollout 扫描 0.25 秒、SQLite 只读共享 0.25 秒、sessions 回退同样受 1.5 秒截止时间约束、git ≤0.8 秒；内存状态 LRU 64，单行 >8 MiB 跳过，单行跳过上限 64 MiB，目标 RSS ≤40 MiB。数据故障返回上次树或最小两行合法 UI tree，只有协议级非法才报 JSON-RPC error；stdin EOF、BrokenPipe、TERM/HUP/INT 先清 git 进程组再 rc=0 退出。 |
+| 安装 / 卸载 | `wren install codex` 写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline]` 的 `command`/`args`、合并 `env_vars`（追加缺少的 `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`，保留已有元素/顺序，按 TOML 字符串数组解析单双引号/尾逗号/多行，不用 JSON 解码，非法数组拒绝且不动配置）、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`；首次备份 `config.toml.wren-bak`，首次写 sidecar `.wren-codex-state.json`（记录 `env_vars_original` 原文或 null；旧 schema-1 sidecar 缺该字段时重装从当前 config.toml 重新采样原文，不当作 null），重装时 command/args/payload_sha256 与全部原始状态均未变则不重写。卸载只删自身键并在仍是安装值时还原 feature；当前 `env_vars` 仍等于原始数组加追加名时还原原始数组（原文逐字节，原始为 null 则删除键），只剩我们的键时删空表，其它元素不动；缺失或损坏 sidecar 时保守不删。`WREN_PYTHON=auto` 复用 `pick_python`，无 shim 写 `command=payload` 并省略 args，有 shim 或显式路径写 `command+args`。安装后重启 TUI，在 `/experimental` 开启 Custom status line，再用 `/statusline` 选择 provider。 |
 
 ## 安装器行为
 

@@ -25,7 +25,7 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
 
 - **Six hosts**: Claude Code (`cc`), pi (`pi`), Qoder CLI (`qc`), opencode (`oc`), Antigravity CLI (`agy`), Codex CLI (`codex`).
   cc/qc/agy are statusline commands (stdin JSON → stdout text); pi is an in-process TS extension;
-  oc is an in-process TUI plugin; codex is a long-lived stdio MCP statusline provider using experimental `tui_extensions_statusline`, with no width tier.
+  oc is an in-process TUI plugin; codex is a long-lived stdio MCP statusline provider using experimental `tui_extensions_statusline`, and resolves its pane coordinates and width through herdr when available.
 - **Output contract**: exactly two lines, `rc=0`, empty stderr, on every path (including broken pipes
   and malformed payloads). Any fallback must still print two lines.
 - **CH (cache hit rate)**: the most recent *valid* request, not the session cumulative.
@@ -41,8 +41,8 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
   `[0, 100]` (ruling D10); codex uses last `input_tokens / window`, then `postTokens`,
   snapshot `used_tokens / window`, then `used_percentage`, hides when the window is missing, and
   does not guess 200K; qc's integer `used_percentage` is not zero-padded (`23%/1M`).
-- **Tiers**: terminal width ≥66 renders wide; ≤65 renders narrow for cc/pi/agy
-  (qc needs `WREN_QC_NARROW=1`, oc and codex have no narrow tier). Narrow keeps CH/TTFT and drops low-frequency fields.
+- **Tiers**: terminal width ≥66 renders wide; ≤65 renders narrow for cc/pi/agy/codex
+  (qc needs `WREN_QC_NARROW=1`, oc has no narrow tier). codex gets its width from `herdr pane layout` (line budget width−2; stays wide without herdr). Narrow keeps CH/TTFT and drops low-frequency fields.
 - **Caches**: `$WREN_CACHE_DIR` (default `~/.cache/wren`), keyed per host + transcript path, byte-offset
   incremental parsing, atomic tmp + `os.replace`. The cc ledger has `schema_ver = 2` (dedupes rows by
   `message.id`); qc/agy are `1`. Reject a cache unless `schema_ver` matches and every expected key exists.
@@ -51,7 +51,7 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
   keys and Codex TOML keys, backs up settings once to `<settings>.wren-bak` (Codex uses
   `config.toml.wren-bak` plus `.wren-codex-state.json`), is idempotent, and uninstalls only its own
   writes. `WREN_PYTHON` (`off`/`auto`/absolute path) picks the cc/qc/agy/codex interpreter and bypasses
-  pyenv shims; Codex uses `command` plus optional `args` and `WREN_AGY_PYTHON` overrides agy only.
+  pyenv shims; Codex uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`) into its server table, and `WREN_AGY_PYTHON` overrides agy only.
 
 ## Tests and acceptance
 

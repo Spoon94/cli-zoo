@@ -67,11 +67,12 @@ wren 复制文件副本到宿主。安装完成后，宿主不再依赖本仓库
 
 ![wren statusline 预览（上：宽档；下：窄档）](./docs/wren-preview.zh-CN.svg)
 
-终端宽 ≥ 66 列时，wren 渲染宽档。终端宽 ≤ 65 列时，cc、pi 与 agy 渲染窄档。
+终端宽 ≥ 66 列时，wren 渲染宽档。终端宽 ≤ 65 列时，cc、pi、agy 与 codex 渲染窄档。
 窄档用 3 类图标：`◈` 缓存命中率、`▂▄▆█` 上下文占用四分位、`⏱` 首片延迟。
-窄档覆盖 3 个宿主。qc 拿不到终端宽，oc 暂不实现，codex 没有 66/65 宽窄档（宽度由宿主 footer 布局）。
+窄档覆盖 4 个宿主。qc 拿不到终端宽，需设 `WREN_QC_NARROW=1`；oc 暂不实现。codex 从 herdr 取得窗格宽度（即宿主 footer 宽度），没有 herdr 时走宽档。
 
 codex 侧走 Codex CLI 的实验特性 `tui_extensions_statusline` 加长驻 MCP statusline provider（`wren-codex.py`）。
+安装器通过 `[mcp_servers.wren-statusline] env_vars` 把 `HERDR_SOCKET_PATH` 与 `HERDR_BIN_PATH` 转发给 provider；herdr 运行时，provider 从 herdr 解析 `workspace:tab:pane` 坐标与窗格宽度。
 执行 `wren install codex` 后需要重启 Codex TUI，在 `/experimental` 开启 Custom status line，再在 `/statusline` 选择 `wren-statusline` provider。
 
 ```bash

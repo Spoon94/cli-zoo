@@ -67,11 +67,12 @@ wren copies the files to each host. After installation, the hosts no longer depe
 
 ![Preview of the wren statusline (top: wide tier; bottom: narrow tier)](./docs/wren-preview.svg)
 
-When the terminal is 66 columns wide or more, wren renders the wide tier. When it is 65 columns wide or less, cc, pi and agy render the narrow tier.
+When the terminal is 66 columns wide or more, wren renders the wide tier. When it is 65 columns wide or less, cc, pi, agy and codex render the narrow tier.
 The narrow tier uses 3 kinds of icons: `◈` cache hit rate, `▂▄▆█` context usage quartile, `⏱` time to first chunk.
-The narrow tier covers 3 hosts. qc cannot get the terminal width, oc does not implement it yet, and codex has no 66/65 wide/narrow tier (the host lays out the footer width directly).
+The narrow tier covers 4 hosts. qc needs `WREN_QC_NARROW=1` because the host gives no terminal width; oc does not implement it yet. codex gets the pane width from herdr (its footer width) and stays wide when herdr is unavailable.
 
 The codex side uses Codex CLI's experimental `tui_extensions_statusline` feature together with a long-lived MCP statusline provider (`wren-codex.py`).
+The installer forwards `HERDR_SOCKET_PATH` and `HERDR_BIN_PATH` to the provider through `[mcp_servers.wren-statusline] env_vars`; when herdr is running, the provider resolves its `workspace:tab:pane` coordinates and pane width from herdr.
 After `wren install codex`, restart the Codex TUI, enable Custom status line in `/experimental`, and select the `wren-statusline` provider in `/statusline`.
 
 ```bash
