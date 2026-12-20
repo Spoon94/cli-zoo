@@ -287,3 +287,6 @@
 | 2026-12-20 | 派活 | 进行中 | C11（herdr 坐标与窄档，含 north 的 5 处收紧）派给 anvil；C12b（git 进程组回收、state 数字排序、死 LRU、测试护栏）与 C12a（oc 的 JSONC 编辑器按词法处理、codex 表身份用键元组、探测 payload 目录、软链备份、小项）排队 |
 | 2026-12-20 | C11 交付门 | 通过 | 提交 a92f854、9e025a1、38defbb。独立复跑 `--render --metrics --install --signals` 全 PASS；herdr unique/realids/multi/unnamed/zero/snapcwd/timeout/width65/width66/clip/layoutfail/nosocket/binfallback 全 PASS；每模式 residual child processes=0、新增僵尸=0；herdr 热读约 0.1ms、超时 read 0.362s、负缓存第二次 0.002s 且 calls=1；窄档 65 列输出 `6K/3K|◈69.42%|▂2% ⏱7.0s|m · hi`，66 列保持宽档；安装器 env_vars、旧 sidecar、外来 server 逐键还原全 PASS；C11 全量报告为 Total 214、Pass 213、Fail 0、Skip 1。真实 Codex 常驻进程不计入测试残留 |
 | 2026-12-20 | 发现 | 已记 | README 已新增 18 项可见指标总表与窄档丢弃顺序。north 审计通过覆盖要求，flint 复核发现窄档 TTFT 预算文字曾写双 `⏱`，已退回 anvil 修正文案后再复核 |
+| 2026-12-21 | C12a 最终修复 | 通过 | 提交 5ebd034 修复安装器 JSONC/TOML 边界；lumen 终审发现 CRLF 混合与 rollout 两个 P2，提交 15500b7 修复原 EOL/注释/尾逗号逐字节还原、sessions 候选截止排序和同 inode rollout 内容指纹刷新。红绿证据：JSONC 0/23、TOML 0/40，Codex 六模式全 PASS，全量套件 Total 214、Pass 213、Fail 0、Skip 1 |
+| 2026-12-21 | G4 最终终审 | 双通过 | north 在 5ebd034 上首次通过，lumen 对 5ebd034 退回 1 个 P1 与 2 个 P2；15500b7 修复后 north 复审通过，lumen 最终复审通过。最终头独立验证：herdr/窄档/超时/负缓存全 PASS，JSONC 0/23，TOML 0/40，六模式残余进程/进程组/僵尸均为 0，全量 214/213/0/1 |
+| 2026-12-21 | G3 | 已完成 | 按用户目标：C9 到 C12a、README 指标逐项文档、独立差分与最终双架构师复审均完成。下一步推送 `fix/wren-install-file-mode` 并以新 PR 等待用户审核，不合并、不推 main |
