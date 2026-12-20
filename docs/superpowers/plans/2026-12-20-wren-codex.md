@@ -122,7 +122,7 @@
 - **AC3 UI** 检查 JSON ≤64 KiB、叶文本 ≤16 KiB、节点 ≤256、深度 ≤16、无 ANSI/control 字符，宽度 40/66/120 仍只有两行，颜色只用 d.ts 允许的 token。
 - **AC4 安装** `CODEX_HOME=$(mktemp -d) WREN_PYTHON=auto wren install codex` 后检查 backup、sidecar、裸 payload 或 `command+args`、表合并、symlink、注释和二次字节级幂等。用假 `python3` shim 验证 `pick_python` 绕行，fixture 覆盖已有表、重复键、CRLF、损坏 TOML、WREN_PYTHON=off/绝对路径。再运行 `wren uninstall codex` 验证 feature 原态恢复和用户改值保留。
 - **AC5 资源** 固定运行 `python3 .test_scripts/wren-codex-test.py --signals` 和 `python3 .test_scripts/wren-codex-test.py --bench`。`--bench` 生成 50 MiB 和 100 MiB 合成 rollout，预热后连续 100 次 `resources/read`，轮换超过 64 个 thread 与 cwd 触发 LRU 淘汰。每次 read ≤1.5 s，连续轮询 CPU 有界，全程 RSS ≤40 MiB，末段 RSS 相对预热后增幅 ≤2 MiB。git timeout、SQLite lock、坏 JSON、截断文件、EOF 和 TERM/HUP/INT 均 rc=0。所有驱动长驻 `wren-codex.py` 的模式，包括 `wren-codex-test.py` 各模式和 `wren-ch-verify.py`，都用 `start_new_session=True`，`try/finally` 关闭 stdin，带超时等待，超时 `killpg`；每个模式结束用 `ps` 断言零残留子进程和零新增僵尸。
-- **AC6 回归** `bash .test_scripts/wren-test.sh`、`python3 .test_scripts/wren-ch-verify.py --fixtures --host codex`、`python3 .test_scripts/wren-ch-verify.py --live --host codex`、`python3 .test_scripts/wren-perf-bench.py` 和 Python 3.8 语法检查通过。wren 测试的 `new_box`、`run_wren`、`run_wrenx` 必须把 `CODEX_HOME` 重定向到 `$BOX/codex`，同步文档宿主数从 9 到 10。对拍器新增 codex fixtures 和 `--host codex`。
+- **AC6 回归** `bash .test_scripts/wren-test.sh`、`python3 .test_scripts/wren-ch-verify.py --fixtures --host codex`、`python3 .test_scripts/wren-ch-verify.py --live --host codex`、`python3 .test_scripts/wren-perf-bench.py` 和 Python 3.8 语法检查通过。wren 测试的 `new_box`、`run_wren`、`run_wrenx` 必须把 `CODEX_HOME` 重定向到 `$BOX/codex`，同步文档的沙箱改道变量数从 9 到 10。对拍器新增 codex fixtures 和 `--host codex`。
 - **AC7 手工** 在登录本机重启 TUI，确认 `/experimental`、`/statusline` 切换、换 thread 更新快照、Default 可恢复。CI 不启动真实 Codex 会话。
 
 ### 任务拆分
@@ -148,7 +148,7 @@
 | 编号 | 目标 | 范围 | 验收引用 | 状态 | 分支 | 退回次数 |
 |---|---|---|---|---|---|---|
 | C0 | 只读取证补盲（宽度通道、UI 上限、token 数值、compacted、baseline） | 只读；结论已并入方案 | AC1–AC5 | 完成 | feat/wren-codex-host | 0 |
-| C1 | MCP stdio 协议骨架与两行 UI tree | wren-codex.py、.test_scripts/wren-codex-test.py | AC1 AC3 | 待派 | feat/wren-codex-host | 0 |
+| C1 | MCP stdio 协议骨架与两行 UI tree | wren-codex.py、.test_scripts/wren-codex-test.py | AC1 AC3 | 进行中 | feat/wren-codex-host | 0 |
 | C2 | 快照渲染、字段净化与运行时资源约束 | wren-codex.py、wren-codex-test.py | AC3 AC5 | 待派 | feat/wren-codex-host | 0 |
 | C3 | rollout/SQLite 历史层与对拍器第六宿主接入 | wren-codex.py、wren-ch-verify.py、wren-codex-test.py | AC2 AC6 | 待派 | feat/wren-codex-host | 0 |
 | C4 | 安装器 codex 目标（先补沙箱，再安装与卸载）；登记 T208 | wren-test.sh、zoo-scripts/wren/wren、wren-codex-test.py | AC4 AC6 | 待派 | feat/wren-codex-host | 0 |
@@ -199,6 +199,7 @@
 ### C6 文档与四张 SVG
 - 目标：文档与四张 SVG 从五宿主更新为六宿主，与代码逐字一致。
 - 要做的：`README.md`、`README.zh-CN.md`（宿主数 5→6、codex 介绍与限制：实验特性、无窄档、宽度由宿主布局）；`INSTALL.md`、`INSTALL.zh-CN.md`（codex 安装、`WREN_PYTHON`、测试总数）；`zoo-scripts/wren/README.md`（宿主差异表加 codex 列或小节：数据源、CH/ctx 口径、CP、TTFT、时长、cost、限制与降级；环境变量表加 `CODEX_HOME`；测试入口）；`AGENTS.md`（五宿主→六宿主、目录、测试入口、性能约束；沙箱变量清单加 `CODEX_HOME`）；`docs/testing.md`（沙箱改道变量由九个改为十个、新测试脚本与用例数）；四张 SVG（`docs/wren-card.svg`、`wren-card.zh-CN.svg`、`wren-preview.svg`、`wren-preview.zh-CN.svg`）从 5 宿主更新为 6 宿主，并用 `qlmanage -t -s 1600` 渲染检查无溢出、无重叠。
+- 另补：中英 README 比照 agy 的写法加一句提示，`wren install all` 会写入 `~/.codex/config.toml`，未装 Codex 的机器可按 target 分开装。
 - 完成条件（人工判断）：由 flint 在交付门判。旧说法（五宿主、5 hosts、九个变量）grep 为空。
 - 禁止：不改代码与测试（计数同步除外）。
 - 超时：1800 秒。
@@ -212,5 +213,7 @@
 | 2026-12-20 | 派活 | 进行中 | 把 north 审核意见交给 lumen 修订出 v2 |
 | 2026-12-20 | 方案 v2 | 已交，送 G1 | lumen 按 north 意见修订出 v2：C0 取证完成（宽度由宿主 footer 布局、UI 上限 JSON 64 KiB / 叶文本 16 KiB / 节点 256 / 深度 16、token_count 实测 gross input 含 cached、compacted 计 CPn、used_tokens 不扣 12K baseline）；ctx 顺序、时长改为会话年龄、CH 的 D2 门控、TOML 文本编辑器、长驻资源预算都已写入。协调者拆任务清单 C1 到 C6，送 north 过 G1 |
 | 2026-12-20 | G1 | 退回 | north：v2 的 C0 取证、口径、长驻资源模型与模式划分成立，但有 5 处开工前必修的缺口。①高危：wren-test.sh 的 new_box、run_wren、run_wrenx 没有改道 CODEX_HOME，codex 一旦进 all，既有的 install all 用例会改写真实的 ~/.codex/config.toml（协调者核实属实，docs/testing.md 还写着九个变量）；②高危：TOML 编辑器的 40 次扫描上界会截断超过 40 行的配置，须改为输入长度驱动，40 只用于 symlink 深度；③wren-codex.py 全部路径锚定 CODEX_HOME，回退只在 $CODEX_HOME/sessions/ 下有界查找，不用 session_index；④无孤儿无泄露要有量化判据与测试护栏：固定 --signals 与 --bench，驱动长驻进程一律 start_new_session 加 try/finally 与 killpg，收尾 ps 断言零残留，预热后 100 次 read 轮换超过 64 个 thread 与 cwd，RSS ≤40 MiB 且增幅 ≤2 MiB；⑤一致性：WREN_PYTHON=auto 复用 pick_python，herdr 用 any，C4 登记 T208、C5 登记 T209，MAX_SKIP 措辞对齐 |
-| 2026-12-20 | 派活 | 进行中 | 方案原文的修订（①②③④⑤里涉及 v2 的部分）交 lumen 出 v3；任务清单由协调者按五条全部改完并并入本文件 |
+| 2026-12-20 | 派活 | 完成 | 方案原文的修订（①②③④⑤里涉及 v2 的部分）交 lumen 出 v3；任务清单由协调者按五条全部改完并并入本文件 |
 | 2026-12-20 | 方案 v3 | 已交，送 G1 复审 | lumen 按 north 的 G1 退回意见改出 v3：TOML 扫描上界改为输入长度驱动（40 只用于 symlink 深度）；全部状态路径锚定 CODEX_HOME，回退只扫 $CODEX_HOME/sessions/ 并做 schema 字段探测；AC5 固定 --signals 与 --bench，加进程护栏与 ps 零残留断言，泄露判据为预热后 100 次 read 轮换超过 64 个 thread 与 cwd、RSS ≤40 MiB 且增幅 ≤2 MiB；WREN_PYTHON=auto 复用 pick_python，herdr 用 any，单行跳过上限措辞对齐，C4 登记 T208、C5 登记 T209，AC6 写明沙箱改道 CODEX_HOME。协调者把 v3 替换进本文件 |
+| 2026-12-20 | G1 复审 | 通过 | north：上一轮退回的 5 处缺口在 v3 与任务清单里全部补齐，AC1 到 AC6 覆盖完整、完成条件可执行、串行依赖无倒置。非阻塞提示两条：AC6 正文一处笔误已由协调者改正；C6 更新 README 时比照 agy 补一句 wren install all 会写入 ~/.codex/config.toml |
+| 2026-12-20 | 派活 | 进行中 | C1 派给工作者 anvil |
