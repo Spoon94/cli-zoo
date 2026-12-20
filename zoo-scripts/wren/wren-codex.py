@@ -48,6 +48,7 @@ REAP_TIMEOUT_S = 0.5             # wait after killpg
 LRU_CAPACITY = 64                # thread and cwd state
 MAX_STDIN_LINE = 8 * 1024 * 1024  # single JSON-RPC input line
 ROLLOUT_BUDGET_S = 0.25           # rollout scan slice inside one resources/read
+SQLITE_BUDGET_S = 0.25            # shared budget across all state_*.sqlite lookups
 MAX_LINE = 8 * 1024 * 1024        # rollout single-line cap: skip longer lines
 MAX_SKIP = 64 * 1024 * 1024       # single-line skip limit; stop scanning past it
 
@@ -391,8 +392,12 @@ def _parse_iso_ts(value):
         return None
 
 
-def _sqlite_thread(thread_id):
-    """Read-only lookup in $CODEX_HOME/state_*.sqlite; failures degrade to {}."""
+def _sqlite_thread(thread_id, deadline):
+    """Read-only lookup in $CODEX_HOME/state_*.sqlite under a shared 0.25s
+    budget. Each database probes PRAGMA table_info(threads): a missing table
+    or rollout_path column is skipped; missing optional columns become None.
+    Busy/wait time is bounded by min(0.1, remaining) per connection; no
+    negative cache is written."""
     if not isinstance(thread_id, str) or not thread_id:
         return {}
     try:
@@ -400,24 +405,61 @@ def _sqlite_thread(thread_id):
                      reverse=True)
     except Exception:
         dbs = []
+    stage_deadline = min(deadline, time.monotonic() + SQLITE_BUDGET_S)
     for db in dbs:
+        now = time.monotonic()
+        if now >= stage_deadline:
+            break
+        rem = stage_deadline - now
         try:
             uri = "file:%s?mode=ro" % quote(db)
-            con = sqlite3.connect(uri, uri=True, timeout=0.1)
+            con = sqlite3.connect(uri, uri=True, timeout=min(0.1, rem))
             try:
-                con.execute("PRAGMA busy_timeout=100")
+                busy_ms = max(1, min(100, int(rem * 1000)))
+                con.execute("PRAGMA busy_timeout=%d" % busy_ms)
+                try:
+                    cols = set(row[1] for row in
+                               con.execute("PRAGMA table_info(threads)"))
+                except Exception:
+                    cols = set()
+                if "rollout_path" not in cols:
+                    continue
+                fields = ["rollout_path"]
+                for name in ("cwd", "model", "reasoning_effort",
+                             "created_at_ms"):
+                    if name in cols:
+                        fields.append(name)
+                if time.monotonic() >= stage_deadline:
+                    break
                 row = con.execute(
-                    "SELECT rollout_path, cwd, model, reasoning_effort, "
-                    "created_at_ms FROM threads WHERE id=?", (thread_id,)
-                ).fetchone()
+                    "SELECT %s FROM threads WHERE id=?" % ", ".join(fields),
+                    (thread_id,)).fetchone()
+                if not row:
+                    continue
+                data = {"rollout_path": row[0], "cwd": None, "model": None,
+                        "reasoning_effort": None, "created_at_ms": None}
+                for idx, name in enumerate(fields[1:], start=1):
+                    data[name] = row[idx]
+                return data
             finally:
                 con.close()
-            if row:
-                return {"rollout_path": row[0], "cwd": row[1], "model": row[2],
-                        "reasoning_effort": row[3], "created_at_ms": row[4]}
         except Exception:
             continue
     return {}
+
+
+def _rollout_in_codex_home(path):
+    """True only if realpath(path) lies under realpath(CODEX_HOME)+sep and
+    the target is an existing file. Symlinked CODEX_HOME still matches."""
+    try:
+        if not isinstance(path, str) or not path:
+            return False
+        base = os.path.realpath(_CODEX_HOME)
+        real = os.path.realpath(path)
+        return (real.startswith(base + os.sep)
+                and os.path.isfile(real))
+    except Exception:
+        return False
 
 
 def _scan_sessions(thread_id):
@@ -462,19 +504,19 @@ def _scan_sessions(thread_id):
     return best
 
 
-def _resolve_thread(thread_id):
+def _resolve_thread(thread_id, deadline):
     info = {"rollout_path": None, "cwd": None, "model": None,
             "reasoning_effort": None, "created_at_ms": None}
     if not isinstance(thread_id, str) or not thread_id:
         return info
-    info.update(_sqlite_thread(thread_id))
+    info.update(_sqlite_thread(thread_id, deadline))
     path = info.get("rollout_path")
-    if not (isinstance(path, str) and path and os.path.isfile(path)):
-        found = _scan_sessions(thread_id)
-        if found:
-            info["rollout_path"] = found
-        elif not isinstance(path, str):
-            info["rollout_path"] = None
+    if not _rollout_in_codex_home(path):
+        path = None
+    if path is None:
+        info["rollout_path"] = _scan_sessions(thread_id)
+    else:
+        info["rollout_path"] = path
     return info
 
 
@@ -977,20 +1019,6 @@ def _tokens_texts(usage):
     return "↑%s ↓%s" % (fmt(other), fmt(out)), "R%s" % fmt(cr)
 
 
-def _ctx_text(usage):
-    if not isinstance(usage, dict):
-        return ""
-    context = usage.get("context")
-    if not isinstance(context, dict):
-        return ""
-    used = _num_float(context.get("used_tokens"))
-    window = _num_float(context.get("context_window_size"))
-    if used is None or window is None or window <= 0:
-        return ""
-    pct = min(100.0, max(0.0, used / window * 100.0))
-    return "%.2f%%/%s" % (pct, fmt(window))
-
-
 def _cost_text(usage):
     if not isinstance(usage, dict):
         return ""
@@ -1018,7 +1046,7 @@ def _render_snapshot(state, deadline):
         model_obj = {}
     tid = thread.get("id")
     tid = tid if isinstance(tid, str) else ""
-    info = _resolve_thread(tid) if tid else {}
+    info = _resolve_thread(tid, deadline) if tid else {}
     raw_cwd = workspace.get("cwd") if isinstance(workspace, dict) else None
     if not isinstance(raw_cwd, str) or not _clean_text(raw_cwd):
         db_cwd = info.get("cwd")

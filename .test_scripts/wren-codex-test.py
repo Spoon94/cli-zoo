@@ -640,6 +640,71 @@ def line2_ctx_token(line2):
     return None
 
 
+
+def _start_sqlite_lock_holder(db):
+    code = ("import sqlite3, sys\n"
+            "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+            "con.execute('BEGIN EXCLUSIVE')\n"
+            "print('locked', flush=True)\n"
+            "sys.stdin.read()\n")
+    p = subprocess.Popen([sys.executable, "-c", code, db],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True,
+                         start_new_session=True)
+    line = p.stdout.readline()
+    if line.strip() != "locked":
+        _stop_sqlite_holder(p)
+        raise AssertionError("sqlite lock holder failed: %r"
+                             % (line + p.stderr.read()[:200],))
+    return p
+
+
+def _stop_sqlite_holder(p):
+    try:
+        if p.stdin is not None:
+            p.stdin.close()
+    except Exception:
+        pass
+    try:
+        p.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        try:
+            p.wait(timeout=3.0)
+        except Exception:
+            pass
+    for fh in (p.stdin, p.stdout, p.stderr):
+        try:
+            if fh is not None:
+                fh.close()
+        except Exception:
+            pass
+
+
+def _mk_sqlite(path, stmts, params=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    con = sqlite3.connect(path)
+    try:
+        for i, st in enumerate(stmts):
+            prm = params[i] if params else None
+            if prm is None:
+                con.execute(st)
+            else:
+                con.execute(st, prm)
+        con.commit()
+    finally:
+        con.close()
+
+
 def test_metrics(spawn, base_env, home, tmp, script):
     nogit = os.path.join(tmp, "nogit")
     ch = os.path.join(tmp, "codex-main")
@@ -928,6 +993,166 @@ def test_metrics(spawn, base_env, home, tmp, script):
           "CH50.00% from CODEX_HOME")
 
 
+    # ---- C7 regression assertions (new; red before the C7-3/4/5 fixes) ----
+    c7_fail = []
+
+    def _nid():
+        nonlocal rid
+        rid += 1
+        return rid
+
+    # C7-3: 16 exclusively locked state_*.sqlite must share one 0.25s budget
+    ch_locks = os.path.join(tmp, "c7-locks")
+    os.makedirs(ch_locks, exist_ok=True)
+    holders = []
+    try:
+        for i in range(16):
+            db = os.path.join(ch_locks, "state_%02d.sqlite" % i)
+            _mk_sqlite(db, [
+                "CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, "
+                "model TEXT, reasoning_effort TEXT, created_at_ms INTEGER, "
+                "updated_at_ms INTEGER)",
+                "INSERT INTO threads VALUES (?,?,?,?,?,?,?)"],
+                [None, ("t-lock", "/nonexistent", "/tmp", "Model", "", 0, 0)])
+            holders.append(_start_sqlite_lock_holder(db))
+        env_locks = dict(base_env)
+        env_locks["CODEX_HOME"] = ch_locks
+        clk = spawn(env_locks)
+        max_lock_dt = 0.0
+        for k in range(3):
+            t0 = time.monotonic()
+            reply = clk.request(read_result(
+                _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                    nogit, "Model", thread_id="t-lock")}}), timeout=5.0)
+            dt = time.monotonic() - t0
+            if dt > max_lock_dt:
+                max_lock_dt = dt
+            _t, lines, _x = tree_from_reply(reply, "C7-3 locked sqlite")
+            assert len(lines) == 2, "C7-3 tree lines=%r" % (lines,)
+            assert dt <= 1.5, \
+                "C7-3 read %d took %.3fs > 1.5s (16 locked sqlite)" % (k + 1, dt)
+        print("C7-3 locked sqlite evidence: 3 reads max=%.3fs" % max_lock_dt)
+    except AssertionError as exc:
+        c7_fail.append(str(exc))
+    finally:
+        for hp in holders:
+            _stop_sqlite_holder(hp)
+
+    # C7-4a: threads with only id/rollout_path/cwd/model still resolves row;
+    #        missing reasoning_effort/created_at_ms become None (no exception)
+    try:
+        ch4 = os.path.join(tmp, "c7-cols")
+        os.makedirs(ch4, exist_ok=True)
+        tid4 = "t-c7-cols"
+        r4 = rollout_file(ch4, tid4)
+        write_ev(r4, [ev_tc(U(1000, 500, 0, 10), U(1000, 500, 0, 10), ordinal=1)])
+        db4 = os.path.join(ch4, "state_5.sqlite")
+        cwd4 = os.path.join(tmp, "cwd-from-db")
+        _mk_sqlite(db4, [
+            "CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, model TEXT)",
+            "INSERT INTO threads VALUES (?,?,?,?)"],
+            [None, (tid4, r4, cwd4, "DbModel")])
+        env4 = dict(base_env)
+        env4["CODEX_HOME"] = ch4
+        c4 = spawn(env4)
+        reply = c4.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: {
+                "thread": {"id": tid4}}}}))
+        _t, lines, _x = tree_from_reply(reply, "C7-4a columns")
+        assert "cwd-from-db" in lines[0] and "DbModel" in lines[1], \
+            "C7-4a columns missing: %r" % (lines,)
+        assert "CH50.00%" in lines[1], "C7-4a rollout not consumed: %r" % (lines[1],)
+    except AssertionError as exc:
+        c7_fail.append(str(exc))
+
+    # C7-4b: database without threads table is skipped safely
+    try:
+        ch4b = os.path.join(tmp, "c7-notables")
+        os.makedirs(ch4b, exist_ok=True)
+        _mk_sqlite(os.path.join(ch4b, "state_5.sqlite"),
+                   ["CREATE TABLE other (x INTEGER)", "INSERT INTO other VALUES (?)"],
+                   [None, (1,)])
+        env4b = dict(base_env)
+        env4b["CODEX_HOME"] = ch4b
+        c4b = spawn(env4b)
+        reply = c4b.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model", thread_id="t-c7-notables")}}))
+        _t, lines, _x = tree_from_reply(reply, "C7-4b no threads")
+        assert len(lines) == 2, "C7-4b tree lines=%r" % (lines,)
+    except AssertionError as exc:
+        c7_fail.append(str(exc))
+
+    # C7-5a: rollout_path outside CODEX_HOME (even with CH90%) is not consumed
+    try:
+        ch5 = os.path.join(tmp, "c7-anchor-a")
+        os.makedirs(ch5, exist_ok=True)
+        tid5 = "t-c7-anchor"
+        outside = os.path.join(tmp, "outside-codex",
+                               "rollout-2026-01-01T00-00-00-%s.jsonl" % tid5)
+        write_ev(outside, [ev_tc(U(1000, 900, 0, 10),
+                                 U(1000, 900, 0, 10), ordinal=1)])
+        write_state_db(ch5, [{"id": tid5, "rollout_path": outside,
+                              "cwd": nogit, "model": "Model"}])
+        env5 = dict(base_env)
+        env5["CODEX_HOME"] = ch5
+        c5 = spawn(env5)
+        reply = c5.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model", thread_id=tid5)}}))
+        _t, lines, _x = tree_from_reply(reply, "C7-5a outside")
+        assert "CH90.00%" not in lines[1] and "CH" not in lines[1], \
+            "C7-5a consumed rollout outside CODEX_HOME: %r" % (lines[1],)
+    except AssertionError as exc:
+        c7_fail.append(str(exc))
+
+    # C7-5b: positive control, same rollout under sessions/ is consumed
+    try:
+        ch5b = os.path.join(tmp, "c7-anchor-b")
+        os.makedirs(ch5b, exist_ok=True)
+        tid5b = "t-c7-anchor-b"
+        rp = rollout_file(ch5b, tid5b)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10),
+                            U(1000, 900, 0, 10), ordinal=1)])
+        write_state_db(ch5b, [{"id": tid5b, "rollout_path": rp,
+                               "cwd": nogit, "model": "Model"}])
+        env5b = dict(base_env)
+        env5b["CODEX_HOME"] = ch5b
+        c5b = spawn(env5b)
+        reply = c5b.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model", thread_id=tid5b)}}))
+        _t, lines, _x = tree_from_reply(reply, "C7-5b inside")
+        assert "CH90.00%" in lines[1], "C7-5b control not consumed: %r" % (lines[1],)
+    except AssertionError as exc:
+        c7_fail.append(str(exc))
+
+    # C7-5c: CODEX_HOME symlink to real dir, DB stores physical path -> ok
+    try:
+        real5 = os.path.join(tmp, "c7-anchor-real")
+        link5 = os.path.join(tmp, "c7-anchor-link")
+        os.makedirs(real5, exist_ok=True)
+        os.symlink(real5, link5)
+        tid5c = "t-c7-anchor-c"
+        rp5 = rollout_file(real5, tid5c)
+        write_ev(rp5, [ev_tc(U(1000, 900, 0, 10),
+                             U(1000, 900, 0, 10), ordinal=1)])
+        write_state_db(real5, [{"id": tid5c,
+                                "rollout_path": os.path.realpath(rp5),
+                                "cwd": nogit, "model": "Model"}])
+        env5c = dict(base_env)
+        env5c["CODEX_HOME"] = link5
+        c5c = spawn(env5c)
+        reply = c5c.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model", thread_id=tid5c)}}))
+        _t, lines, _x = tree_from_reply(reply, "C7-5c symlink")
+        assert "CH90.00%" in lines[1], \
+            "C7-5c symlinked CODEX_HOME rejected physical path: %r" % (lines[1],)
+    except AssertionError as exc:
+        c7_fail.append(str(exc))
+
+    assert not c7_fail, "C7 failures: " + " | ".join(c7_fail)
 
 
 def _hang_git_files(tmp):
