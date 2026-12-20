@@ -1802,6 +1802,49 @@ def test_install(spawn, base_env, home, tmp, script):
     assert open(real_cfg, encoding="utf-8").read() == orig_sym, \
         "symlink target not restored"
 
+    # ---- C7-2: interpreter switch resyncs sidecar; same interpreter stable ----
+    c72_fail = []
+    try:
+        ch = os.path.join(tmp, "ch-c7-switch")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        rc, out, err = call(ch, ["install", "codex"], sys.executable)
+        assert rc == 0, (rc, out, err)
+        cfg = os.path.join(ch, "config.toml")
+        side = os.path.join(ch, ".wren-codex-state.json")
+        payload = os.path.join(ch, "wren-codex.py")
+        text = open(cfg, encoding="utf-8").read()
+        assert ('command = "%s"' % sys.executable) in text, \
+            "C7-2a absolute install did not rewrite command: %r" % text
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+        assert "wren-statusline" not in after and "wren-codex.py" not in after, \
+            "C7-2a uninstall left dangling MCP config: %r" % after
+        assert not os.path.exists(payload) and not os.path.exists(side), \
+            "C7-2a payload/sidecar not removed"
+    except AssertionError as exc:
+        c72_fail.append(str(exc))
+    try:
+        ch = os.path.join(tmp, "ch-c7-same")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        cfg = os.path.join(ch, "config.toml")
+        sc_before = open(sc, "rb").read()
+        cfg_before = open(cfg, "rb").read()
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        assert open(sc, "rb").read() == sc_before, \
+            "C7-2b same-interpreter reinstall changed sidecar bytes"
+        assert open(cfg, "rb").read() == cfg_before, \
+            "C7-2b same-interpreter reinstall changed config bytes"
+    except AssertionError as exc:
+        c72_fail.append(str(exc))
+    assert not c72_fail, " | ".join(c72_fail)
+
     ev_ok = ig.evidence()
     assert ev_ok, "installer left residual children or new zombies"
 

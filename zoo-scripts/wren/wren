@@ -1328,6 +1328,31 @@ if mode == "write":
         fail("internal TOML edit produced invalid text: %s" % exc)
 
     sidecar_exists = os.path.exists(sidecar_path)
+    try:
+        with open(payload, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        digest = ""
+
+    def _sidecar_valid(state):
+        return (isinstance(state, dict) and state.get("schema") == SCHEMA
+                and isinstance(state.get("command"), str)
+                and (state.get("args") is None
+                     or (isinstance(state.get("args"), list)
+                         and all(isinstance(a, str)
+                                 for a in state.get("args"))))
+                and isinstance(state.get("tables_existed"), dict))
+
+    def _write_sidecar(state):
+        sdir = os.path.dirname(sidecar_path) or "."
+        if sdir and not os.path.isdir(sdir):
+            os.makedirs(sdir, exist_ok=True)
+        tmp = sidecar_path + ".wren-tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, sidecar_path)
+
     backup = ""
     if (not sidecar_exists and os.path.exists(resolved)
             and not os.path.exists(backup_path)):
@@ -1346,12 +1371,7 @@ if mode == "write":
                 fh.write(new_text)
             os.replace(tmp, resolved)
         if not sidecar_exists:
-            try:
-                with open(payload, "rb") as fh:
-                    digest = hashlib.sha256(fh.read()).hexdigest()
-            except OSError:
-                digest = ""
-            state = {
+            _write_sidecar({
                 "schema": SCHEMA,
                 "payload_sha256": digest,
                 "command": command,
@@ -1359,15 +1379,29 @@ if mode == "write":
                 "feature_original": feature_original,
                 "provider_original": provider_original,
                 "tables_existed": flags,
-            }
-            sdir = os.path.dirname(sidecar_path) or "."
-            if sdir and not os.path.isdir(sdir):
-                os.makedirs(sdir, exist_ok=True)
-            tmp = sidecar_path + ".wren-tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(state, fh, ensure_ascii=False, indent=2)
-                fh.write("\n")
-            os.replace(tmp, sidecar_path)
+            })
+        else:
+            old_state = None
+            try:
+                with open(sidecar_path, "r", encoding="utf-8") as fh:
+                    old_state = json.load(fh)
+            except Exception:
+                old_state = None
+            if _sidecar_valid(old_state):
+                if (old_state.get("command") != command
+                        or old_state.get("args") != args
+                        or old_state.get("payload_sha256") != digest):
+                    _write_sidecar({
+                        "schema": SCHEMA,
+                        "payload_sha256": digest,
+                        "command": command,
+                        "args": args,
+                        "feature_original": old_state.get("feature_original"),
+                        "provider_original": old_state.get("provider_original"),
+                        "tables_existed": old_state.get("tables_existed"),
+                    })
+            # invalid/corrupt existing sidecar: leave untouched, do not
+            # fabricate original state.
     except OSError as exc:
         fail("cannot write %s: %s" % (cfg_path, exc.strerror or exc))
     print(backup or "")
