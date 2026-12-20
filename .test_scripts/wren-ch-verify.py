@@ -1316,6 +1316,7 @@ class CodexGuard(object):
     def __init__(self, workroot):
         self.workroot = workroot
         self.children = 0
+        self.pgids = set()
         self.errors = []
         rows = self._ps()
         me = os.getpid()
@@ -1336,6 +1337,23 @@ class CodexGuard(object):
                     continue
                 rows.append({"stat": parts[0], "pid": pid,
                              "ppid": ppid, "args": parts[3]})
+        return rows
+
+    @staticmethod
+    def _pgid_rows():
+        r = subprocess.run(["ps", "-axo", "pgid=,stat=,pid=,args="],
+                           capture_output=True, text=True, timeout=10)
+        rows = []
+        for line in r.stdout.splitlines():
+            parts = line.split(None, 3)
+            if len(parts) < 3:
+                continue
+            try:
+                pgid, pid = int(parts[0]), int(parts[2])
+            except ValueError:
+                continue
+            rows.append({"pgid": pgid, "stat": parts[1], "pid": pid,
+                         "args": parts[3] if len(parts) > 3 else ""})
         return rows
 
     def run_request(self, payload, codex_home, case_name):
@@ -1363,6 +1381,7 @@ class CodexGuard(object):
         proc = subprocess.Popen([sys.executable, marker], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=env, start_new_session=True)
+        self.pgids.add(proc.pid)
         timed_out = False
         out = b""
         err = b""
@@ -1407,6 +1426,17 @@ class CodexGuard(object):
                     pass
             self.errors.append("%s residual child=%s"
                                % (case_name, [r["pid"] for r in marker_rows]))
+        pgid_rows = [r for r in self._pgid_rows()
+                     if r["pgid"] == proc.pid and r["pid"] != os.getpid()]
+        if pgid_rows:
+            for r in pgid_rows:
+                try:
+                    os.kill(r["pid"], signal.SIGKILL)
+                except Exception:
+                    pass
+            self.errors.append("%s residual pgid=%s"
+                               % (case_name, [(r["pid"], r["pgid"], r["stat"])
+                                              for r in pgid_rows]))
         if new_z:
             self.errors.append("%s new zombies=%s" % (case_name, new_z))
         reply = None
@@ -1427,9 +1457,19 @@ class CodexGuard(object):
                  if r["stat"].startswith("Z")
                  and r["pid"] not in self.baseline_z
                  and r["ppid"] in (1, os.getpid())]
-        ok = not marker_rows and not new_z
-        print("codex guardrail: residual child processes=%d; new zombies=%d "
-              "(children=%d)" % (len(marker_rows), len(new_z), self.children))
+        me = os.getpid()
+        pgid_rows = [r for r in self._pgid_rows()
+                     if r["pgid"] in self.pgids and r["pid"] != me]
+        pgid_z = [r["pid"] for r in pgid_rows if r["stat"].startswith("Z")]
+        ok = not marker_rows and not new_z and not pgid_rows
+        print("codex guardrail: residual child processes=%d; "
+              "pgid processes=%d (groups=%d, pgid zombies=%d); "
+              "new zombies=%d (children=%d)"
+              % (len(marker_rows), len(pgid_rows), len(self.pgids),
+                 len(pgid_z), len(new_z), self.children))
+        if pgid_rows:
+            print("codex guardrail detail: pgid residual=%s"
+                  % [(r["pid"], r["pgid"], r["stat"]) for r in pgid_rows])
         return ok
 
 

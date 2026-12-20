@@ -144,19 +144,24 @@ def _kill_git():
     """杀掉 git 整棵进程树：git 以独立会话启动，进程组组长即自身，killpg
     连包装脚本 fork 的子孙一起清（只杀直接子进程会漏孤儿）。"""
     p = _GIT
-    if p is None or p.poll() is not None:
+    if p is None:
         return
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except Exception:
+        if p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+    if p.poll() is None:
         try:
-            p.kill()
+            p.communicate(timeout=1)
         except Exception:
-            pass
-    try:
-        p.communicate(timeout=1)
-    except Exception:
-        pass
+            try:
+                p.wait(timeout=0.2)
+            except Exception:
+                pass
 
 
 def _pdeathsig():
@@ -222,6 +227,11 @@ def sh(args, timeout=3):
                              text=True, **kwargs)
         _GIT = p
         out, _ = p.communicate(timeout=timeout)
+        if hasattr(os, "killpg"):
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except Exception:
+                pass
         return out.strip()
     except Exception:
         _kill_git()

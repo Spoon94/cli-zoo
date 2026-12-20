@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 213 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 214 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -391,13 +391,35 @@ new_box
 printf '[1, 2, 3]\n' >"$SETTINGS"
 cp "$SETTINGS" "$BOX/before"
 run_wren install
-if [[ "$WREN_EXIT" == "1" ]] \
-   && diff -q "$BOX/before" "$SETTINGS" >/dev/null \
-   && [[ -z "$(ls -A "$BIN")" && -z "$(ls -A "$PIEXT")" ]] \
-   && [[ ! -e "$SETTINGS.wren-bak" && ! -e "$SETTINGS.wren-tmp" ]]; then
-    pass T12 "non-object JSON -> exit 1, no side effects"
+t12_ok=1
+if [[ "$WREN_EXIT" != "1" ]] \
+   || ! diff -q "$BOX/before" "$SETTINGS" >/dev/null \
+   || [[ -n "$(ls -A "$BIN")" || -n "$(ls -A "$PIEXT")" ]] \
+   || [[ -e "$SETTINGS.wren-bak" || -e "$SETTINGS.wren-tmp" ]]; then
+    t12_ok=0
+fi
+# B6: non-object statusLine is refused (not silently overwritten), zero side effects
+for t12_h in cc qc agy; do
+    new_box
+    case "$t12_h" in
+        cc)  t12_cfg="$SETTINGS"; t12_payload="$CLAUDE/wren-cc" ;;
+        qc)  t12_cfg="$QODER_SETTINGS"; t12_payload="$QODER/wren-qc.py" ;;
+        agy) t12_cfg="$AGY_SETTINGS"; t12_payload="$AGY/wren-agy.py" ;;
+    esac
+    printf '{"statusLine":"foreign-cmd"}\n' >"$t12_cfg"
+    cp "$t12_cfg" "$BOX/before12-$t12_h"
+    WREN_PYTHON=off WREN_AGY_PYTHON=off run_wren install "$t12_h"
+    if [[ "$WREN_EXIT" != "1" ]] \
+       || ! diff -q "$BOX/before12-$t12_h" "$t12_cfg" >/dev/null \
+       || [[ -e "$t12_payload" || -e "$t12_cfg.wren-bak" || -e "$t12_cfg.wren-tmp" ]]; then
+        t12_ok=0
+        printf 'B6 %s exit=%s payload=%s\n' "$t12_h" "$WREN_EXIT" "$( [[ -e "$t12_payload" ]] && echo yes || echo no )" >&2
+    fi
+done
+if [[ $t12_ok -eq 1 ]]; then
+    pass T12 "non-object JSON / non-object statusLine -> exit 1, no side effects"
 else
-    fail T12 "exit=$WREN_EXIT bin=[$(ls -A "$BIN")] piext=[$(ls -A "$PIEXT")]"
+    fail T12 "non-object check failed (see stderr for B6 host detail)"
 fi
 
 # ============================================================
@@ -2307,8 +2329,20 @@ printf '%s' "$(cat "$OCCONF")" | grep -qF '"./plugins/two.tsx"' || inst_ok=0
 printf '%s' "$(cat "$OCCONF")" | grep -qF '"./plugins/wren-oc.tsx"' || inst_ok=0
 run_wren uninstall oc
 diff -q "$BOX/before88" "$OCCONF" >/dev/null || inst_ok=0
+# A1: line comment after the last object key — comma must go before the comment
+printf '{\n  "theme": "dracula" // my theme\n}\n' >"$OCCONF"
+run_wren install oc
+[[ "$WREN_EXIT" == "0" ]] || inst_ok=0
+python3 - "$OCCONF" <<'PY88' || inst_ok=0
+import json, re, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+assert "// my theme," not in s, s
+assert '"theme": "dracula", // my theme' in s, s
+d = json.loads(re.sub(r"//[^\n]*", "", s))
+assert "./plugins/wren-oc.tsx" in d.get("plugin", []), d
+PY88
 if [[ $inst_ok -eq 1 ]]; then
-    pass T88 "JSONC comments/keys/other plugins preserved; uninstall restores bytes"
+    pass T88 "JSONC comments/keys/other plugins preserved; uninstall restores bytes; A1 comment comma placement"
 else
     fail T88 "after install+uninstall: [$(cat "$OCCONF")]"
 fi
@@ -2343,17 +2377,75 @@ EOF2
 run_wren install oc
 run_wren uninstall oc
 first_out="$WREN_OUT"
-if [[ "$WREN_EXIT" == "0" ]] \
-   && [[ "$(json_field "$OCCONF" "d['plugin']")" == "['./plugins/other.tsx']" ]] \
-   && [[ ! -e "$OC/plugins/wren-oc.tsx" && ! -e "$OC/plugins/wren-oc.ts" ]]; then
+t90_ok=1
+if [[ "$WREN_EXIT" != "0" ]] \
+   || [[ "$(json_field "$OCCONF" "d['plugin']")" != "['./plugins/other.tsx']" ]] \
+   || [[ -e "$OC/plugins/wren-oc.tsx" || -e "$OC/plugins/wren-oc.ts" ]]; then
+    t90_ok=0
+fi
+if [[ $t90_ok -eq 1 ]]; then
     run_wren uninstall oc
-    if [[ "$WREN_EXIT" == "0" ]] && printf '%s' "$WREN_OUT" | grep -qF "left alone"; then
-        pass T90 "uninstall oc removes only our spec/payloads; second run idempotent"
-    else
-        fail T90 "second run exit=$WREN_EXIT out=[$WREN_OUT]"
+    if [[ "$WREN_EXIT" != "0" ]] || ! printf '%s' "$WREN_OUT" | grep -qF "left alone"; then
+        t90_ok=0
     fi
+fi
+# A2: single-line array removal must respect strings/comments
+if [[ $t90_ok -eq 1 ]]; then
+    printf '{"plugin": ["./plugins/wren-oc.tsx", "a,]", "b"]}\n' >"$OCCONF"
+    run_wren uninstall oc
+    python3 - "$OCCONF" <<'PY90' || t90_ok=0
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["plugin"] == ["a,]", "b"], d
+PY90
+    printf '{"plugin": ["./plugins/wren-oc.tsx", /* x, y */ "b"]}\n' >"$OCCONF"
+    run_wren uninstall oc
+    python3 - "$OCCONF" <<'PY90' || t90_ok=0
+import json, re, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+assert "/* x, y */" in s, s
+d = json.loads(re.sub(r"/\*.*?\*/", "", s, flags=re.S))
+assert d["plugin"] == ["b"], d
+PY90
+fi
+# A3: multiline array removing the last element must not leave a trailing comma
+if [[ $t90_ok -eq 1 ]]; then
+    printf '{\n  "plugin": [\n    "other",\n    "./plugins/wren-oc.tsx"\n  ]\n}\n' >"$OCCONF"
+    run_wren uninstall oc
+    python3 - "$OCCONF" <<'PY90' || t90_ok=0
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["plugin"] == ["other"], d
+PY90
+    printf '{\r\n  "plugin": [\r\n    "other",\r\n    "./plugins/wren-oc.tsx"\r\n  ]\r\n}\r\n' >"$OCCONF"
+    run_wren uninstall oc
+    python3 - "$OCCONF" <<'PY90' || t90_ok=0
+import json, sys
+raw = open(sys.argv[1], "rb").read()
+assert b"\r\n" in raw, raw
+d = json.loads(raw.decode("utf-8"))
+assert d["plugin"] == ["other"], d
+PY90
+    # CRLF + multiline + trailing comma + line comment: keep CRLF and restore bytes
+    printf '{\r\n  "plugin": [\r\n    "./plugins/other.ts", // keep\r\n  ]\r\n}\r\n' >"$OCCONF"
+    cp "$OCCONF" "$BOX/before90crlf"
+    run_wren install oc
+    python3 - "$OCCONF" <<'PY90' || t90_ok=0
+import re, sys
+raw = open(sys.argv[1], "rb").read()
+assert b"\r\n" in raw, raw
+assert b"\n" not in raw.replace(b"\r\n", b""), raw
+assert b'"./plugins/other.ts", // keep' in raw, raw
+s = re.sub(r"//[^\n]*", "", raw.decode("utf-8"))
+assert "wren-oc.tsx" in s and "// keep" in raw.decode("utf-8"), s
+PY90
+    run_wren uninstall oc
+    cmp -s "$BOX/before90crlf" "$OCCONF" || t90_ok=0
+fi
+if [[ $t90_ok -eq 1 ]]; then
+    pass T90 "uninstall oc removes only our spec/payloads; idempotent; A2/A3 token removal"
 else
-    fail T90 "first run exit=$WREN_EXIT conf=[$(cat "$OCCONF")] files=[$(ls -A "$OC/plugins" 2>/dev/null | tr '\n' ' ')] out=[$first_out]"
+    fail T90 "exit=$WREN_EXIT conf=[$(cat "$OCCONF")] out=[$first_out]"
 fi
 
 # ============================================================
@@ -3109,20 +3201,49 @@ fi
 new_box
 mkdir -p "$BOX/real"
 printf '{"model":"m"}\n' >"$BOX/real/cc.json"
+printf '{"model":"m"}\n' >"$BOX/real/agy.json"
 printf '{\n  "plugin": []\n}\n' >"$BOX/real/tui.json"
 ln -s "$BOX/real/cc.json" "$SETTINGS"
+ln -s "$BOX/real/agy.json" "$AGY_SETTINGS"
 ln -s "$BOX/real/tui.json" "$OCCONF"
+mkdir -p "$BOX/nope"
+printf '{"model":"m"}\n' >"$BOX/nope/qc.json"
 ln -s "$BOX/nope/qc.json" "$QODER_SETTINGS"
 t112_cc="$CLAUDE/wren-cc"; t112_qc="$QODER/wren-qc.py"
-WREN_PYTHON=off run_wren install all
-if [[ "$WREN_EXIT" == "0" && -L "$SETTINGS" && -L "$OCCONF" && -L "$QODER_SETTINGS" ]] \
-   && [[ "$(json_field "$SETTINGS" 'd.get("statusLine",{}).get("command")')" == "$t112_cc" ]] \
-   && [[ "$(json_field "$OCCONF" "d['plugin']")" == "['./plugins/wren-oc.tsx']" ]] \
-   && [[ -f "$BOX/nope/qc.json" ]] \
-   && [[ "$(json_field "$BOX/nope/qc.json" 'd.get("statusLine",{}).get("command")')" == "$t112_qc" ]]; then
-    pass T112 "symlinked configs resolved, links preserved (incl. dangling)"
+WREN_PYTHON=off WREN_AGY_PYTHON=off run_wren install all
+t112_ok=1
+if [[ "$WREN_EXIT" != "0" || ! -L "$SETTINGS" || ! -L "$OCCONF" || ! -L "$QODER_SETTINGS" || ! -L "$AGY_SETTINGS" ]] \
+   || [[ "$(json_field "$SETTINGS" 'd.get("statusLine",{}).get("command")')" != "$t112_cc" ]] \
+   || [[ "$(json_field "$OCCONF" "d['plugin']")" != "['./plugins/wren-oc.tsx']" ]] \
+   || [[ ! -f "$BOX/nope/qc.json" ]] \
+   || [[ "$(json_field "$BOX/nope/qc.json" 'd.get("statusLine",{}).get("command")')" != "$t112_qc" ]]; then
+    t112_ok=0
+fi
+# B3: backups were written on the resolved target side for all four hosts
+for t112_b in "$BOX/real/cc.json.wren-bak" "$BOX/real/agy.json.wren-bak" "$BOX/real/tui.json.wren-bak" "$BOX/nope/qc.json.wren-bak"; do
+    [[ -e "$t112_b" ]] || t112_ok=0
+done
+if [[ $t112_ok -eq 1 ]]; then
+    run_wren uninstall all
+    [[ "$WREN_EXIT" == "0" ]] || t112_ok=0
+    # B3: uninstall removes backups/tmp via the resolved path, no residue
+    for t112_b in "$BOX/real/cc.json.wren-bak" "$BOX/real/agy.json.wren-bak" "$BOX/real/tui.json.wren-bak" "$BOX/nope/qc.json.wren-bak" \
+                   "$BOX/real/cc.json.wren-tmp" "$BOX/real/agy.json.wren-tmp" "$BOX/real/tui.json.wren-tmp" "$BOX/nope/qc.json.wren-tmp"; do
+        [[ -e "$t112_b" ]] && t112_ok=0
+    done
+fi
+if [[ $t112_ok -eq 1 ]]; then
+    mkdir -p "$BOX/dangle"
+    ln -s "$BOX/nope2/qc.json" "$BOX/dangle/settings.json"
+    QODER_SETTINGS="$BOX/dangle/settings.json" WREN_PYTHON=off run_wren install qc
+    [[ "$WREN_EXIT" == "0" && -L "$BOX/dangle/settings.json" && -f "$BOX/nope2/qc.json" ]] || t112_ok=0
+    QODER_SETTINGS="$BOX/dangle/settings.json" run_wren uninstall qc
+    [[ "$WREN_EXIT" == "0" ]] || t112_ok=0
+fi
+if [[ $t112_ok -eq 1 ]]; then
+    pass T112 "symlinked configs resolved, links preserved (incl. dangling); B3 backups cleaned via resolved path"
 else
-    fail T112 "exit=$WREN_EXIT links=[$(ls -l "$SETTINGS" "$OCCONF" "$QODER_SETTINGS" 2>&1 | tr '\n' ' ')] cc=[$(cat "$SETTINGS" 2>/dev/null | tr '\n' '~')] qc=[$(cat "$BOX/nope/qc.json" 2>/dev/null | tr '\n' '~')]"
+    fail T112 "exit=$WREN_EXIT links=[$(ls -l "$SETTINGS" "$OCCONF" "$QODER_SETTINGS" 2>&1 | tr '\n' ' ')] real=[$(ls -A "$BOX/real" | tr '\n' ' ')] cc=[$(cat "$SETTINGS" 2>/dev/null | tr '\n' '~')] qc=[$(cat "$BOX/nope/qc.json" 2>/dev/null | tr '\n' '~')]"
 fi
 
 # ============================================================
@@ -4710,21 +4831,27 @@ else
 fi
 
 # ============================================================
-# T163: statusLine 非对象（true）→ 归一化成对象；agy/antigravity 别名互通
+# T163: statusLine 非对象（true）→ 拒绝不覆盖（B6）；agy/antigravity 别名互通
 # ============================================================
 new_box
 printf '{"statusLine": true, "model": "m"}\n' >"$AGY_SETTINGS"
+cp "$AGY_SETTINGS" "$BOX/before163"
 WREN_AGY_PYTHON=off run_wren install antigravity
 t163_ok=1
+[[ "$WREN_EXIT" == "1" ]] || t163_ok=0
+diff -q "$BOX/before163" "$AGY_SETTINGS" >/dev/null || t163_ok=0
+[[ ! -e "$AGY/wren-agy.py" ]] || t163_ok=0
+# valid config: alias antigravity installs agy wiring
+printf '{"model":"m"}\n' >"$AGY_SETTINGS"
+WREN_AGY_PYTHON=off run_wren install antigravity
 [[ "$WREN_EXIT" == "0" ]] || t163_ok=0
-[[ "$(json_field "$AGY_SETTINGS" 'type(d["statusLine"]).__name__')" == "dict" ]] || t163_ok=0
 [[ "$(json_field "$AGY_SETTINGS" 'd["statusLine"].get("type")')" == "command" ]] || t163_ok=0
 [[ "$(json_field "$AGY_SETTINGS" 'd["statusLine"].get("command")')" == "$AGY/wren-agy.py" ]] || t163_ok=0
 [[ "$(json_field "$AGY_SETTINGS" 'd["statusLine"].get("enabled")')" == "True" ]] || t163_ok=0
 run_wren uninstall agy
 [[ "$(json_field "$AGY_SETTINGS" '("statusLine" in d)')" == "False" ]] || t163_ok=0
 if [[ $t163_ok -eq 1 ]]; then
-    pass T163 "install antigravity normalizes non-object statusLine; agy/antigravity aliases"
+    pass T163 "install rejects non-object statusLine (B6); agy/antigravity aliases work"
 else
     fail T163 "settings=[$(cat "$AGY_SETTINGS")] exit=$WREN_EXIT"
 fi
@@ -6360,8 +6487,86 @@ T203PY
         t203_ok=0; t203_note="$t203_note [$t203_h timeout=$t203_tok alarm=$t203_aok sig=$t203_sok dt=$t203_dt $t203_detail]"
     fi
 done
+# 早退路径：假 git fork 出 sleep 孙进程、关闭 stdio 后父进程立刻 exit 0；
+# 一次渲染后该孙进程必须不存活（cc/qc/agy/codex 四宿主）。
+for t203_eh in cc qc agy codex; do
+    t203_etag="wren203early-$t203_eh-$$"
+    t203_ebin="$BOX/fakegit-$t203_etag"
+    t203_ecwd="$BOX/c203e-cwd-$t203_eh"
+    t203_ehome="$BOX/c203e-home-$t203_eh"
+    t203_ecache="$BOX/c203e-cache-$t203_eh"
+    t203_ech="$BOX/c203e-codex-$t203_eh"
+    mkdir -p "$t203_ebin" "$t203_ecwd" "$t203_ehome" "$t203_ecache" "$t203_ech"
+    t203_escript="$CC_PAYLOAD"
+    t203_emode=json
+    case "$t203_eh" in
+        qc) t203_escript="$QC_PAYLOAD" ;;
+        agy) t203_escript="$AGY_PAYLOAD" ;;
+        codex) t203_escript="$REPO_ROOT/zoo-scripts/wren/wren-codex.py"; t203_emode=mcp ;;
+    esac
+    cat >"$t203_ebin/git" <<EOF2
+#!/usr/bin/env python3
+import os, signal, sys, time
+if os.fork() == 0:
+    signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    fd = os.open(os.devnull, os.O_RDWR)
+    os.dup2(fd, 0); os.dup2(fd, 1); os.dup2(fd, 2)
+    time.sleep(120)
+    os._exit(0)
+sys.exit(0)
+EOF2
+    chmod +x "$t203_ebin/git"
+    t203_eres="$(T203E_SCRIPT="$t203_escript" T203E_MODE="$t203_emode" \
+        T203E_BIN="$t203_ebin" T203E_TAG="$t203_etag" T203E_CWD="$t203_ecwd" \
+        T203E_HOME="$t203_ehome" T203E_CACHE="$t203_ecache" \
+        T203E_CH="$t203_ech" python3 - <<'T203EPY'
+import json, os, signal, subprocess, sys, time
+script, mode, bindir, tag, cwd, home, cache, ch = (os.environ[k] for k in
+    ("T203E_SCRIPT", "T203E_MODE", "T203E_BIN", "T203E_TAG", "T203E_CWD",
+     "T203E_HOME", "T203E_CACHE", "T203E_CH"))
+env = {k: v for k, v in os.environ.items()
+       if not k.startswith("WREN_") and not k.startswith("HERDR_")}
+env.update({"PATH": bindir + ":" + os.environ["PATH"], "HOME": home,
+            "CODEX_HOME": ch, "WREN_CACHE_DIR": cache,
+            "NO_COLOR": "1", "COLUMNS": "120",
+            "PYTHONDONTWRITEBYTECODE": "1"})
+if mode == "mcp":
+    init = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                       "params": {"protocolVersion": "2025-06-18",
+                                  "capabilities": {},
+                                  "clientInfo": {"name": "t203e", "version": "1"}}})
+    snap = {"thread": {"id": "t203e-tid", "workspace": {"cwd": cwd},
+                       "model": {"display_name": "m"}}}
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "resources/read",
+                      "params": {"uri": "ui://wren-statusline/footer",
+                                 "_meta": {"com.openai/codex-statusline-state": snap}}})
+    data = (init + "\n" + req + "\n").encode("utf-8")
+else:
+    data = json.dumps({"cwd": cwd, "model": {"display_name": "m"}}).encode()
+r = subprocess.run([sys.executable, script], input=data, capture_output=True,
+                   env=env, timeout=15, start_new_session=True)
+time.sleep(0.4)
+out = subprocess.run(["ps", "-axww", "-o", "pid=,stat=,args="],
+                     capture_output=True, text=True).stdout
+left = [l.strip() for l in out.splitlines()
+        if tag in l and "ps -axww" not in l and "T203E_" not in l]
+for l in left:
+    try:
+        os.kill(int(l.split(None, 1)[0]), signal.SIGKILL)
+    except Exception:
+        pass
+lines = r.stdout.count(b"\n")
+print("%d %d %d %d" % (r.returncode, 1 if not left else 0, lines,
+                       len(r.stderr)))
+T203EPY
+)"
+    read -r t203_erc t203_eok t203_elines t203_eerr <<<"$t203_eres"
+    if [[ "$t203_erc" != "0" || "$t203_eok" != "1" || "$t203_eerr" != "0" ]]; then
+        t203_ok=0; t203_note="$t203_note [early-$t203_eh rc=$t203_erc ok=$t203_eok lines=$t203_elines err=$t203_eerr]"
+    fi
+done
 if [[ $t203_ok -eq 1 ]]; then
-    pass T203 "[opt-git-reap] cc/qc git tree killed on timeout + TERM/HUP/INT; no orphans; alarm set in child"
+    pass T203 "[opt-git-reap] cc/qc/agy/codex git tree killed on timeout + early exit + TERM/HUP/INT; no orphans; alarm set in child"
 else
     fail T203 "$t203_note"
 fi
@@ -6821,6 +7026,39 @@ if [[ $t213_rc == 0 ]] \
     pass T213 "[codex-resource] sanitizer/herdr/tokens/ctx/cost, git TTL/0.8s timeout, 3 signals, LRU 70 + RSS, 8MiB stdin line"
 else
     fail T213 "rc=$t213_rc $(tail -2 "$BOX/t213.out" | tr '\n' ' ')"
+fi
+
+
+# ============================================================
+# T214: 安装器重写已有文件时保留权限（settings.json / tui.json / config.toml 600 → 600）
+# ============================================================
+new_box
+t214_ok=1; t214_note=""
+printf '{}\n' >"$SETTINGS"
+printf '{}\n' >"$QODER_SETTINGS"
+printf '{}\n' >"$AGY_SETTINGS"
+printf '{"plugin": []}\n' >"$OCCONF"
+printf '[features]\n' >"$CODEX/config.toml"
+t214_chmod() { python3 -c 'import os, sys; os.chmod(sys.argv[1], 0o600)' "$1"; }
+t214_perm() { python3 -c 'import os, sys; print("%o" % (os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+t214_chmod "$SETTINGS"; t214_chmod "$QODER_SETTINGS"; t214_chmod "$AGY_SETTINGS"
+t214_chmod "$OCCONF"; t214_chmod "$CODEX/config.toml"
+run_wrenx WREN_PYTHON=off -- install cc
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$SETTINGS")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [cc rc=$WREN_EXIT mode=$(t214_perm "$SETTINGS")]"; }
+run_wrenx WREN_PYTHON=off -- install qc
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$QODER_SETTINGS")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [qc rc=$WREN_EXIT mode=$(t214_perm "$QODER_SETTINGS")]"; }
+run_wrenx WREN_PYTHON=off -- install agy
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$AGY_SETTINGS")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [agy rc=$WREN_EXIT mode=$(t214_perm "$AGY_SETTINGS")]"; }
+run_wrenx WREN_PYTHON=off -- install oc
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$OCCONF")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [oc rc=$WREN_EXIT mode=$(t214_perm "$OCCONF")]"; }
+run_wrenx WREN_PYTHON=off -- install codex
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$CODEX/config.toml")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [codex rc=$WREN_EXIT mode=$(t214_perm "$CODEX/config.toml")]"; }
+run_wren uninstall codex
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$CODEX/config.toml")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [codex-un rc=$WREN_EXIT mode=$(t214_perm "$CODEX/config.toml")]"; }
+if [[ $t214_ok -eq 1 ]]; then
+    pass T214 "installer preserves 600 mode on settings.json (cc/qc/agy), tui.json (oc) and config.toml (codex install+uninstall)"
+else
+    fail T214 "$t214_note"
 fi
 
 # ---------- 汇总 ----------

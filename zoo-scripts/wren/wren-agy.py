@@ -354,19 +354,24 @@ def _kill_git():
     就是它本身，killpg 连包装脚本 fork 的子孙一起清——只杀直接子进程会漏孤儿
     （对齐 2026-10-12 测试护栏事故的教训）。"""
     p = _GIT
-    if p is None or p.poll() is not None:
+    if p is None:
         return
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except Exception:
+        if p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+    if p.poll() is None:
         try:
-            p.kill()
+            p.communicate(timeout=min(REAP_TIMEOUT_S, max(0.05, remaining())))
         except Exception:
-            pass
-    try:
-        p.communicate(timeout=min(REAP_TIMEOUT_S, max(0.05, remaining())))
-    except Exception:
-        pass
+            try:
+                p.wait(timeout=min(REAP_TIMEOUT_S, max(0.05, remaining())))
+            except Exception:
+                pass
 
 
 def _pdeathsig():
@@ -412,6 +417,11 @@ def sh(args, timeout=3):
                              text=True, **kwargs)
         _GIT = p
         out, _ = p.communicate(timeout=timeout)
+        if hasattr(os, "killpg"):
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except Exception:
+                pass
         return out.strip()
     except subprocess.TimeoutExpired:
         _F["git_timeout"] = True

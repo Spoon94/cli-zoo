@@ -73,6 +73,24 @@ def ps_rows():
     return rows
 
 
+def ps_pgid_rows():
+    """Process table with process-group ids (for spawned-group evidence)."""
+    r = subprocess.run(["ps", "-axo", "pgid=,stat=,pid=,args="],
+                       capture_output=True, text=True, timeout=10)
+    rows = []
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 3:
+            continue
+        try:
+            pgid, pid = int(parts[0]), int(parts[2])
+        except ValueError:
+            continue
+        rows.append({"pgid": pgid, "stat": parts[1], "pid": pid,
+                     "args": parts[3] if len(parts) > 3 else ""})
+    return rows
+
+
 def zombie_pids(rows):
     return {row["pid"] for row in rows if row["stat"].startswith("Z")}
 
@@ -84,12 +102,17 @@ class Guard:
         self.marker = marker
         self.baseline = zombie_pids(ps_rows())
         self.children = []
+        self.pgids = set()
 
-    def spawn(self, argv, env):
+    def spawn(self, argv, env, cwd=None):
+        kwargs = {}
+        if cwd is not None:
+            kwargs["cwd"] = cwd
         p = subprocess.Popen(argv, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             env=env, start_new_session=True)
+                             env=env, start_new_session=True, **kwargs)
         self.children.append(p)
+        self.pgids.add(p.pid)
         return p
 
     def cleanup_proc(self, p, timeout=5.0):
@@ -133,17 +156,25 @@ class Guard:
                        if r["stat"].startswith("Z")
                        and r["pid"] not in self.baseline
                        and r["ppid"] in (1, me))
+        pgid_rows = [r for r in ps_pgid_rows()
+                     if r["pgid"] in self.pgids and r["pid"] != me]
+        pgid_z = [r["pid"] for r in pgid_rows if r["stat"].startswith("Z")]
         alive = [p.pid for p in self.children if p.poll() is None]
-        ok = not marker_rows and not new_z and not alive
+        ok = not marker_rows and not new_z and not alive and not pgid_rows
         print("EVIDENCE: residual child processes=%d (marker=%s); "
+              "pgid processes=%d (groups=%d, pgid zombies=%d); "
               "new zombies=%d (baseline zombies=%d, after=%d)"
-              % (len(marker_rows), self.marker, len(new_z),
+              % (len(marker_rows), self.marker, len(pgid_rows),
+                 len(self.pgids), len(pgid_z), len(new_z),
                  len(self.baseline), len(after_z)))
         if new_z:
             print("EVIDENCE-DETAIL: new zombie pids=%s" % new_z)
         if marker_rows:
             print("EVIDENCE-DETAIL: residual pids=%s"
                   % [r["pid"] for r in marker_rows])
+        if pgid_rows:
+            print("EVIDENCE-DETAIL: pgid residual pids=%s"
+                  % [(r["pid"], r["pgid"], r["stat"]) for r in pgid_rows])
         return ok
 
 
@@ -1201,6 +1232,315 @@ def test_metrics(spawn, base_env, home, tmp, script):
     assert not c8_fail, "C8 failures: " + " | ".join(c8_fail)
 
 
+    # ---- C10 A1-A5 regression assertions ----
+    c10_fail = []
+
+    # A1: same-path rollout replaced by a larger file resets state
+    try:
+        ch = os.path.join(tmp, "c10-replace")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c10-replace"
+        rp = rollout_file(ch, tid)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10), ordinal=1)])
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2 and "R900" in l2, "A1 setup: %r" % l2
+        newp = rp + ".new"
+        with open(newp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(ev_tc(U(1000, 100, 0, 10),
+                                      U(2000, 300, 0, 20), ordinal=1)) + "\n")
+            for i in range(8):
+                fh.write('{"timestamp":"2026-01-01T00:00:00Z","ordinal":%d,'
+                         '"type":"response_item","payload":{"type":"message",'
+                         '"content":"%s"}}\n' % (i + 2, "z" * 160))
+        os.replace(newp, rp)
+        _l1, l2 = rd(c, tid)
+        assert "CH10.00%" in l2 and "R300" in l2 and "CH90.00%" not in l2, \
+            "A1 replaced rollout kept old state: %r" % l2
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    # A2: sessions fallback respects the read deadline (fault-injected getmtime)
+    try:
+        ch = os.path.join(tmp, "c10-sessions-slow")
+        tid = "t-c10-slow"
+        sess = os.path.join(ch, "sessions")
+        for i in range(200):
+            d = os.path.join(sess, "2026", "01", "01", "d%03d" % i)
+            os.makedirs(d, exist_ok=True)
+            rp = os.path.join(d, "rollout-2026-01-01T00-00-00-%s.jsonl" % tid)
+            write_ev(rp, [ev_tc(U(1000, 800 + i, 0, 10),
+                                U(1000, 800 + i, 0, 10), ordinal=1)])
+        site = os.path.join(tmp, "c10-site")
+        os.makedirs(site, exist_ok=True)
+        with open(os.path.join(site, "sitecustomize.py"), "w") as fh:
+            fh.write("import os, time\n"
+                     "_orig = os.path.getmtime\n"
+                     "def _slow(p):\n"
+                     "    d = os.environ.get('C10_SLOW_DIR', '')\n"
+                     "    if d and str(p).startswith(d):\n"
+                     "        time.sleep(0.01)\n"
+                     "    return _orig(p)\n"
+                     "os.path.getmtime = _slow\n")
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        env["C10_SLOW_DIR"] = sess
+        env["PYTHONPATH"] = site + (os.pathsep + env["PYTHONPATH"]
+                                    if env.get("PYTHONPATH") else "")
+        c = spawn(env)
+        t0 = time.monotonic()
+        reply = c.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model", thread_id=tid)}}), timeout=5.0)
+        dt = time.monotonic() - t0
+        _t, lines, _x = tree_from_reply(reply, "A2 sessions slow")
+        assert len(lines) == 2, "A2 tree lines=%r" % (lines,)
+        assert dt <= 1.5, "A2 sessions fallback took %.3fs > 1.5s" % dt
+        assert "CH99.90%" in lines[1], \
+            "A2 sessions deadline returned stale candidate: %r" % (lines[1],)
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    # A3: postTokens == 0 renders 0.00%/window
+    try:
+        ch = os.path.join(tmp, "c10-post0")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c10-post0"
+        write_ev(rollout_file(ch, tid), [
+            ev_task_started(1000000, ordinal=1),
+            ev_compacted({"compactMetadata": {"postTokens": 0}}, ordinal=2)])
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert line2_ctx_token(l2) == "0.00%/1M", \
+            "A3 postTokens=0 hidden/wrong: %r" % l2
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    # A4: thread lookup cache (miss TTL 2s, hit TTL 10s, switch immediate)
+    try:
+        ch = os.path.join(tmp, "c10-cache")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c10-cache"
+        site = os.path.join(tmp, "c10-cache-site")
+        os.makedirs(site, exist_ok=True)
+        connlog = os.path.join(tmp, "c10-conn.log")
+        open(connlog, "w").close()
+        with open(os.path.join(site, "sitecustomize.py"), "w") as fh:
+            fh.write("import os, sqlite3\n"
+                     "_orig = sqlite3.connect\n"
+                     "def _c(*a, **k):\n"
+                     "    p = os.environ.get('C10_CONN_LOG')\n"
+                     "    if p:\n"
+                     "        open(p, 'a').write('x\\n')\n"
+                     "    return _orig(*a, **k)\n"
+                     "sqlite3.connect = _c\n")
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        env["C10_CONN_LOG"] = connlog
+        env["PYTHONPATH"] = site + (os.pathsep + env["PYTHONPATH"]
+                                    if env.get("PYTHONPATH") else "")
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert "CH" not in l2, "A4 initial unknown thread: %r" % l2
+        assert _log_lines(connlog) == 0
+        rp = rollout_file(ch, tid)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10), ordinal=1)])
+        write_state_db(ch, [{"id": tid, "rollout_path": rp,
+                             "cwd": nogit, "model": "Model"}])
+        _l1, l2 = rd(c, tid)
+        assert "CH" not in l2, \
+            "A4 negative cache not used (miss TTL): %r" % l2
+        assert _log_lines(connlog) == 0, \
+            "A4 negative cache hit reopened sqlite: %d" % _log_lines(connlog)
+        time.sleep(2.1)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2, "A4 cache did not expire after 2s: %r" % l2
+        conns = _log_lines(connlog)
+        assert conns == 1, "A4 first resolve connections=%d" % conns
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2 and _log_lines(connlog) == conns, \
+            "A4 hit cache reopened sqlite: %r conns=%d" % (l2, _log_lines(connlog))
+        # DB path change invalidates the cached hit immediately
+        rp2 = rollout_file(ch, "t-c10-other")
+        write_ev(rp2, [ev_tc(U(1000, 300, 0, 10), U(1000, 300, 0, 10), ordinal=1)])
+        write_state_db(ch, [{"id": tid, "rollout_path": rp2,
+                             "cwd": nogit, "model": "Model"}])
+        _l1, l2 = rd(c, tid)
+        assert "CH30.00%" in l2, "A4 DB path change not refreshed: %r" % l2
+        # thread switch is immediate
+        tid2 = "t-c10-switch"
+        rp3 = rollout_file(ch, tid2)
+        write_ev(rp3, [ev_tc(U(1000, 400, 0, 10), U(1000, 400, 0, 10), ordinal=1)])
+        write_state_db(ch, [{"id": tid, "rollout_path": rp2,
+                             "cwd": nogit, "model": "Model"},
+                            {"id": tid2, "rollout_path": rp3,
+                             "cwd": nogit, "model": "Model"}])
+        _l1, l2 = rd(c, tid2)
+        assert "CH40.00%" in l2, "A4 thread switch not immediate: %r" % l2
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    # A4b: sessions fallback thread cache invalidates on rollout rename/delete
+    try:
+        ch = os.path.join(tmp, "c10-cache-rename")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c10-rename"
+        rp = rollout_file(ch, tid)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10),
+                            ordinal=1)])
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2, "A4b initial sessions resolve: %r" % l2
+        rp2 = os.path.join(os.path.dirname(rp),
+                           "rollout-2026-01-01T00-00-01-%s.jsonl" % tid)
+        os.rename(rp, rp2)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2, \
+            "A4b renamed rollout kept stale cached path: %r" % l2
+        os.unlink(rp2)
+        _l1, l2 = rd(c, tid)
+        assert "CH" not in l2, \
+            "A4b deleted rollout kept cached path: %r" % l2
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    # A5: idle git TTL backoff via test knobs (idle_after=0.2, idle_ttl=0.5)
+    try:
+        ch = os.path.join(tmp, "c10-gitidle")
+        os.makedirs(ch, exist_ok=True)
+        gdir = os.path.join(tmp, "c10-gitcwd")
+        os.makedirs(gdir, exist_ok=True)
+        fakebin = os.path.join(tmp, "c10-fakebin")
+        os.makedirs(fakebin, exist_ok=True)
+        glog = os.path.join(tmp, "c10-git.log")
+        open(glog, "w").close()
+        _write_exec(os.path.join(fakebin, "git"),
+                    "#!/bin/sh\n"
+                    "printf 'x\\n' >> \"$FAKE_GIT_LOG\"\n"
+                    "printf '# branch.head main\\n# branch.ab +1 -2\\n'\n")
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        env["PATH"] = fakebin + os.pathsep + env.get("PATH", "")
+        env["FAKE_GIT_LOG"] = glog
+        env["WREN_CODEX_GIT_IDLE_S"] = "0.2"
+        env["WREN_CODEX_GIT_IDLE_TTL_S"] = "0.5"
+        c = spawn(env)
+        ua = {"total": {"total_input_tokens": 1000, "output_tokens": 10,
+                        "cache_read_input_tokens": 900,
+                        "cache_write_input_tokens": 0}}
+        ub = {"total": {"total_input_tokens": 2000, "output_tokens": 20,
+                        "cache_read_input_tokens": 1800,
+                        "cache_write_input_tokens": 0}}
+
+        def read_git(usage):
+            st = snapshot(gdir, "Model", usage=usage)
+            _t, lines, _x = tree_from_reply(c.request(read_result(
+                _nid(), {"uri": URI, "_meta": {STATE_META_KEY: st}})),
+                "A5 git idle")
+            return lines
+
+        read_git(ua)
+        assert _log_lines(glog) == 1, "A5 first git spawn=%d" % _log_lines(glog)
+        time.sleep(0.3)
+        read_git(ua)
+        assert _log_lines(glog) == 1, "A5 idle TTL not applied yet: %d" % _log_lines(glog)
+        time.sleep(0.3)
+        read_git(ua)
+        assert _log_lines(glog) == 2, "A5 idle TTL did not expire: %d" % _log_lines(glog)
+        read_git(ub)
+        assert _log_lines(glog) == 2, \
+            "A5 activity did not restore active TTL: %d" % _log_lines(glog)
+        time.sleep(0.1)
+        read_git(ub)
+        assert _log_lines(glog) == 2, \
+            "A5 active window respawned git: %d" % _log_lines(glog)
+        time.sleep(0.45)
+        read_git(ub)
+        assert _log_lines(glog) == 3, \
+            "A5 idle TTL did not return after activity aged: %d" % _log_lines(glog)
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    assert not c10_fail, "C10 metric failures: " + " | ".join(c10_fail)
+
+    # ---- C12b: numeric state db order + dead tree cache removal ----
+    c12b_fail = []
+    try:
+        ch = os.path.join(tmp, "c12b-db-order")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c12b-order"
+        for name, model in (("state_9.sqlite", "OLD9"),
+                            ("state_10.sqlite", "NEW10"),
+                            ("state_bad.sqlite", "BAD")):
+            db = os.path.join(ch, name)
+            con = sqlite3.connect(db)
+            try:
+                con.execute(
+                    "CREATE TABLE threads (id TEXT, rollout_path TEXT, "
+                    "cwd TEXT, model TEXT, reasoning_effort TEXT, "
+                    "created_at_ms INTEGER, updated_at_ms INTEGER)")
+                con.execute(
+                    "INSERT INTO threads VALUES (?,?,?,?,?,?,?)",
+                    (tid, "/nonexistent", "/tmp", model, "", 0, 0))
+                con.commit()
+            finally:
+                con.close()
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid, model="")
+        assert "NEW10" in l2 and "OLD9" not in l2 and "BAD" not in l2, \
+            "C12b A1 state db order wrong: %r" % l2
+    except AssertionError as exc:
+        c12b_fail.append(str(exc))
+    try:
+        src = open(PAYLOAD, encoding="utf-8").read()
+        assert "_THREAD_STATE" not in src, \
+            "C12b A2 dead _THREAD_STATE still present"
+    except AssertionError as exc:
+        c12b_fail.append(str(exc))
+    assert not c12b_fail, "C12b metric failures: " + " | ".join(c12b_fail)
+
+    # C13: same-inode in-place rollout rewrite (mtime increases, size grows)
+    try:
+        ch = os.path.join(tmp, "c13-inplace")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c13-inplace"
+        rp = rollout_file(ch, tid)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10),
+                            ordinal=1)])
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2, "C13 initial CH90: %r" % l2
+        ino = os.stat(rp).st_ino
+        mt0 = os.stat(rp).st_mtime_ns
+        time.sleep(0.02)
+        with open(rp, "wb") as fh:
+            fh.write((json.dumps(ev_tc(U(1000, 100, 0, 10),
+                                       U(2000, 300, 0, 20), ordinal=1))
+                      + "\n").encode("utf-8"))
+            fh.write(b'{"timestamp":"2026-01-01T00:00:00Z","ordinal":9,'
+                     b'"type":"response_item","payload":{"type":"message",'
+                     b'"content":"' + b"z" * 400 + b'"}}\n')
+        st2 = os.stat(rp)
+        assert st2.st_ino == ino and st2.st_mtime_ns > mt0, \
+            "C13 fixture did not rewrite same inode with newer mtime"
+        _l1, l2 = rd(c, tid)
+        assert "CH10.00%" in l2 and "CH90.00%" not in l2, \
+            "C13 same-inode rewrite kept stale state: %r" % l2
+    except AssertionError as exc:
+        c12b_fail.append(str(exc))
+    assert not c12b_fail, "C13 metric failures: " + " | ".join(c12b_fail)
+
+
 def _hang_git_files(tmp):
     hangbin = os.path.join(tmp, "hangbin")
     os.makedirs(hangbin, exist_ok=True)
@@ -1550,12 +1890,13 @@ def test_bench(spawn, base_env, home, tmp, script):
           "file, stdin EOF, TERM/HUP/INT all clean")
 
 
-def _run_installer(ig, wren_copy, args, env, wren_python=None, timeout=20):
+def _run_installer(ig, wren_copy, args, env, wren_python=None, timeout=20,
+                   cwd=None):
     e = dict(env)
     e.pop("WREN_PYTHON", None)
     if wren_python is not None:
         e["WREN_PYTHON"] = wren_python
-    p = ig.spawn(["bash", wren_copy] + list(args), e)
+    p = ig.spawn(["bash", wren_copy] + list(args), e, cwd=cwd)
     timed_out = False
     out = b""
     err = b""
@@ -1891,6 +2232,547 @@ def test_install(spawn, base_env, home, tmp, script):
         c72_fail.append(str(exc))
     assert not c72_fail, " | ".join(c72_fail)
 
+    # ---- C10 B1-B4 regression assertions ----
+    c10_fail = []
+    # B1a: foreign same-name server restored byte-for-byte on uninstall
+    try:
+        ch = os.path.join(tmp, "c10-b1-foreign")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("# top comment\n"
+                "[features]\n"
+                "tui_extensions_statusline = false\n"
+                "\n"
+                "[mcp_servers.wren-statusline]\n"
+                'command = "/opt/wrapper"\n'
+                'args = ["--real", "/some/path"]\n'
+                'keep = "yes"\n'
+                "\n"
+                "[mcp_servers.wren-statusline.env]\n"
+                'API_KEY = "x"\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                            encoding="utf-8"))
+        assert st.get("mcp_command_original") is not None and \
+            st.get("mcp_args_original") is not None, \
+            "B1a foreign command/args not recorded: %r" % (st,)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "B1a foreign server not restored byte-for-byte: %r" % open(cfg).read()
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B1c: per-key restore keeps unknown keys added/modified after install
+    try:
+        ch = os.path.join(tmp, "c10-b1-foreign-keys")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                'command = "/opt/wrapper"\n'
+                'args = ["--real", "/some/path"]\n'
+                'keep = "yes"\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        text = text.replace('keep = "yes"', 'keep = "changed"\nadded = 7')
+        assert "added = 7" in text, text
+        open(cfg, "w", encoding="utf-8").write(text)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read()
+        assert 'command = "/opt/wrapper"' in after, after
+        assert 'args = ["--real", "/some/path"]' in after, after
+        assert 'keep = "changed"' in after and "added = 7" in after, \
+            "B1c unknown keys wiped by block restore: %r" % after
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B1b: old install with lost sidecar is treated as ours (no residue)
+    try:
+        ch = os.path.join(tmp, "c10-b1-lost")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        payload = os.path.join(ch, "wren-codex.py")
+        open(cfg, "w", encoding="utf-8").write(
+            "[mcp_servers.wren-statusline]\ncommand = \"%s\"\n" % payload)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                            encoding="utf-8"))
+        assert st.get("mcp_command_original") is None and \
+            st.get("mcp_args_original") is None, \
+            "B1b lost-sidecar old install misclassified: %r" % (st,)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read()
+        assert "wren" not in after and "status_line_provider" not in after \
+            and "tui_extensions_statusline" not in after, \
+            "B1b uninstall left residue: %r" % after
+        assert not os.path.exists(payload) and \
+            not os.path.exists(os.path.join(ch, ".wren-codex-state.json"))
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B2: root-level dotted keys for tui/features/mcp_servers are rejected
+    try:
+        dot_cases = [
+            'tui.status_line_provider = {server="x",tool="y"}',
+            "features.tui_extensions_statusline = true",
+            'mcp_servers.wren-statusline.command = "/x"',
+        ]
+        for i, line in enumerate(dot_cases):
+            ch = os.path.join(tmp, "c10-b2-dot-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            body = line + "\n[features]\ntui_extensions_statusline = false\n"
+            open(cfg, "w", encoding="utf-8").write(body)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 1, "B2 dotted key accepted: %r rc=%r" % (line, rc)
+            assert line.split(".")[0] in err and "table header" in err, \
+                "B2 error lacks key/header hint: %r" % err
+            assert open(cfg, encoding="utf-8").read() == body, \
+                "B2 dotted config changed"
+            assert os.listdir(ch) == ["config.toml"], \
+                "B2 dotted config left side effects: %r" % os.listdir(ch)
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B3: original file without trailing newline restores without one
+    try:
+        ch = os.path.join(tmp, "c10-b3-nonl")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = b"[features]\ntui_extensions_statusline = false\n[other]\nx = 1"
+        open(cfg, "wb").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig, \
+            "B3 trailing newline changed: %r" % open(cfg, "rb").read()
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    # B4: newly created codex config.toml is 0600
+    try:
+        ch = os.path.join(tmp, "c10-b4-mode")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        mode = os.stat(os.path.join(ch, "config.toml")).st_mode & 0o777
+        assert mode == 0o600, "B4 new config mode=%o expected 600" % mode
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+    assert not c10_fail, "C10 install failures: " + " | ".join(c10_fail)
+
+    # ---- C11: env_vars merge/restore + old schema-1 upgrade ----
+    import ast as _ast
+    c11_fail = []
+
+    def _c11_env_val(text):
+        m = re.search(r'env_vars\s*=\s*(\[[^\]]*\])', text, re.S)
+        assert m is not None, "env_vars missing in %r" % text
+        return _ast.literal_eval(m.group(1))
+
+    def _c11_env_case(name, fn):
+        try:
+            fn()
+        except AssertionError as exc:
+            c11_fail.append("%s: %s" % (name, exc))
+
+    def _c11_env_fresh():
+        ch = os.path.join(tmp, "c11-env-fresh")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        cfg = os.path.join(ch, "config.toml")
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        text = open(cfg, encoding="utf-8").read()
+        assert _c11_env_val(text) == ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+        st = json.load(open(sc, encoding="utf-8"))
+        assert "env_vars_original" in st and st["env_vars_original"] is None, st
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+        assert "env_vars" not in after and "wren-statusline" not in after, after
+
+    def _c11_env_existing():
+        ch = os.path.join(tmp, "c11-env-existing")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("# top\n"
+                "[features]\n"
+                "tui_extensions_statusline = false\n"
+                "\n"
+                "[mcp_servers.wren-statusline]\n"
+                'env_vars = ["KEEP", "OTHER",]\n'
+                "\n"
+                "[other]\n"
+                "x = 1\n")
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        assert _c11_env_val(text) == [
+            "KEEP", "OTHER", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        st = json.load(open(sc, encoding="utf-8"))
+        assert st.get("env_vars_original") == 'env_vars = ["KEEP", "OTHER",]\n', st
+        before = open(cfg, "rb").read()
+        sc_before = open(sc, "rb").read()
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == before, "env_vars reinstall changed config"
+        assert open(sc, "rb").read() == sc_before, "env_vars reinstall changed sidecar"
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "env_vars uninstall not byte-exact: %r" % open(cfg).read()
+
+    def _c11_env_single():
+        ch = os.path.join(tmp, "c11-env-single")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                "env_vars = [\n"
+                "  'SINGLE_A',\n"
+                "  'SINGLE_B',\n"
+                "]\n")
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        assert _c11_env_val(text) == [
+            "SINGLE_A", "SINGLE_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "single-quoted env_vars not restored: %r" % open(cfg).read()
+
+    def _c11_env_reject():
+        bads = ['env_vars = ["A", 1]', 'env_vars = ["A" "B"]',
+                'env_vars = "A"']
+        for i, bad in enumerate(bads):
+            ch = os.path.join(tmp, "c11-env-bad-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            body = ("[features]\ntui_extensions_statusline = false\n"
+                    "[mcp_servers.wren-statusline]\n" + bad + "\n")
+            open(cfg, "w", encoding="utf-8").write(body)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 1, "bad env_vars accepted: %r rc=%r" % (bad, rc)
+            assert "refusing to touch it" in err, err
+            assert open(cfg, encoding="utf-8").read() == body, \
+                "bad env_vars changed config"
+            assert os.listdir(ch) == ["config.toml"], \
+                "bad env_vars left side effects: %r" % os.listdir(ch)
+
+    def _c11_env_upgrade():
+        ch = os.path.join(tmp, "c11-env-upgrade")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("# top\n"
+                "[features]\n"
+                "tui_extensions_statusline = false\n"
+                "\n"
+                "[tui]\n"
+                'status_line_provider = {server="old",tool="old"}\n'
+                "\n"
+                "[mcp_servers.wren-statusline]\n"
+                'env_vars = ["USER_A", "USER_B",]\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        st = json.load(open(sc, encoding="utf-8"))
+        assert "env_vars_original" in st, "new sidecar missing env_vars_original"
+        del st["env_vars_original"]
+        open(sc, "w", encoding="utf-8").write(json.dumps(st))
+        cur = open(cfg, encoding="utf-8").read()
+        reverted = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                          'env_vars = ["USER_A", "USER_B",]', cur, count=1)
+        open(cfg, "w", encoding="utf-8").write(reverted)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st2 = json.load(open(sc, encoding="utf-8"))
+        assert st2.get("env_vars_original") == \
+            'env_vars = ["USER_A", "USER_B",]\n', st2
+        merged = open(cfg, encoding="utf-8").read()
+        assert _c11_env_val(merged) == [
+            "USER_A", "USER_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], merged
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "old-sidecar upgrade uninstall not byte-exact: %r" % open(cfg).read()
+
+    def _c11_env_user_change():
+        ch = os.path.join(tmp, "c11-env-userchange")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                'env_vars = ["USER_A",]\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        text2 = text.replace(
+            '["USER_A", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]',
+            '["USER_A", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "USER_NEW"]')
+        assert text2 != text, text
+        open(cfg, "w", encoding="utf-8").write(text2)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read()
+        assert "USER_NEW" in after and "HERDR_SOCKET_PATH" in after, after
+
+    _c11_env_case("fresh", _c11_env_fresh)
+    _c11_env_case("existing", _c11_env_existing)
+    _c11_env_case("single", _c11_env_single)
+    _c11_env_case("reject", _c11_env_reject)
+    _c11_env_case("upgrade", _c11_env_upgrade)
+    _c11_env_case("userchange", _c11_env_user_change)
+    assert not c11_fail, "C11 install failures: " + " | ".join(c11_fail)
+
+    # ---- C12a: installer fixes (zero 0.1-0.3, B1, B2, B4, B5) ----
+    c12a_fail = []
+
+    def _c12a_case(name, fn):
+        try:
+            fn()
+        except AssertionError as exc:
+            c12a_fail.append("%s: %s" % (name, exc))
+
+    def _c12a_zero01():
+        ch = os.path.join(tmp, "c12a-z01")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ('[mcp_servers.wren-statusline]\n'
+                'command = "/opt/wrapper"\n'
+                'keep = "yes"')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                            encoding="utf-8"))
+        assert "mcp_block_original" not in st, st
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "zero 0.1 no-trailing-newline restore failed: %r" % open(cfg).read()
+
+        ch2 = os.path.join(tmp, "c12a-z01b")
+        os.makedirs(ch2)
+        cfg2 = os.path.join(ch2, "config.toml")
+        orig2 = ("[features]\n"
+                 "tui_extensions_statusline = false\n"
+                 "\n"
+                 "[tui]\n"
+                 'status_line_provider = {server="old",tool="old"}\n'
+                 "\n"
+                 "[mcp_servers.wren-statusline]\n"
+                 'command = "/opt/wrapper"\n'
+                 'args = ["--real"]\n')
+        open(cfg2, "w", encoding="utf-8").write(orig2)
+        rc, out, err = call(ch2, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        open(cfg2, "a", encoding="utf-8").write("user_added = 42\n")
+        sc2 = os.path.join(ch2, ".wren-codex-state.json")
+        st2 = json.load(open(sc2, encoding="utf-8"))
+        st2["mcp_block_original"] = (
+            '[mcp_servers.wren-statusline]\ncommand = "BOGUS"\n')
+        open(sc2, "w", encoding="utf-8").write(json.dumps(st2))
+        rc, out, err = call(ch2, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg2, encoding="utf-8").read()
+        assert 'command = "/opt/wrapper"' in after, after
+        assert 'args = ["--real"]' in after, after
+        assert "user_added = 42" in after, \
+            "zero 0.1 per-key restore dropped user key: %r" % after
+        assert "BOGUS" not in after, \
+            "zero 0.1 old mcp_block_original was not ignored: %r" % after
+
+    def _c12a_zero02():
+        ch = os.path.join(tmp, "c12a-z02")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        payload = os.path.join(ch, "wren-codex.py")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                'command = "/opt/my-wrapper"\n'
+                'args = ["--audit", "%s"]\n' % payload)
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                            encoding="utf-8"))
+        assert st.get("mcp_command_original") is not None and \
+            st.get("mcp_args_original") is not None, \
+            "zero 0.2 wrapper with payload arg misclassified: %r" % (st,)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "zero 0.2 wrapper not restored: %r" % open(cfg).read()
+
+        # Old install forms (bare payload or ["-u", payload]) stay ours.
+        ch2 = os.path.join(tmp, "c12a-z02b")
+        os.makedirs(ch2)
+        cfg2 = os.path.join(ch2, "config.toml")
+        p2 = os.path.join(ch2, "wren-codex.py")
+        open(cfg2, "w", encoding="utf-8").write(
+            "[mcp_servers.wren-statusline]\n"
+            'command = "/usr/bin/python3"\n'
+            'args = ["-u", "%s"]\n' % p2)
+        rc, out, err = call(ch2, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        rc, out, err = call(ch2, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert "wren-statusline" not in open(cfg2, encoding="utf-8").read(), \
+            "zero 0.2 old [-u, payload] install left residue"
+
+    def _c12a_zero03():
+        bads = [
+            '[mcp_servers]\nwren-statusline.command = "/x"\n',
+            '[tui]\nstatus_line_provider.x = 1\n',
+            '[features]\ntui_extensions_statusline.x = 1\n',
+        ]
+        for i, body in enumerate(bads):
+            ch = os.path.join(tmp, "c12a-z03-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            open(cfg, "w", encoding="utf-8").write(body)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 1, "zero 0.3 accepted: %r rc=%r" % (body, rc)
+            assert "dotted key" in err and "table header" in err, err
+            assert open(cfg, encoding="utf-8").read() == body, \
+                "zero 0.3 changed config"
+            assert os.listdir(ch) == ["config.toml"], \
+                "zero 0.3 side effects: %r" % os.listdir(ch)
+
+    def _c12a_b1():
+        ch = os.path.join(tmp, "c12a-b1a")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = '["mcp_servers.wren-statusline"]\nx = 1\n'
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        assert '["mcp_servers.wren-statusline"]' in text and \
+            "[mcp_servers.wren-statusline]" in text and "x = 1" in text, text
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "B1 quoted table restore failed: %r" % open(cfg).read()
+
+        ch2 = os.path.join(tmp, "c12a-b1b")
+        os.makedirs(ch2)
+        cfg2 = os.path.join(ch2, "config.toml")
+        orig2 = '[mcp_servers."a.b"]\nx=1\n[mcp_servers.a.b]\ny=2\n'
+        open(cfg2, "w", encoding="utf-8").write(orig2)
+        rc, out, err = call(ch2, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        rc, out, err = call(ch2, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg2, "rb").read() == orig2.encode("utf-8"), \
+            "B1 dot collision restore failed: %r" % open(cfg2).read()
+
+    def _c12a_b2():
+        ch = os.path.join(tmp, "c12a-b2-ro")
+        rw = os.path.join(tmp, "c12a-b2-rw")
+        os.makedirs(ch)
+        os.makedirs(rw)
+        real_cfg = os.path.join(rw, "config.toml")
+        open(real_cfg, "w", encoding="utf-8").write("[features]\n")
+        os.symlink(real_cfg, os.path.join(ch, "config.toml"))
+        env = env_for(ch)
+        dirs = {
+            "CLAUDE_CONFIG_DIR": os.path.join(tmp, "c12a-b2-claude"),
+            "CLAUDE_SETTINGS": os.path.join(tmp, "c12a-b2-claude",
+                                            "settings.json"),
+            "PI_EXT_DIR": os.path.join(tmp, "c12a-b2-pi"),
+            "QODER_CONFIG_DIR": os.path.join(tmp, "c12a-b2-qoder"),
+            "QODER_SETTINGS": os.path.join(tmp, "c12a-b2-qoder",
+                                           "settings.json"),
+            "AGY_CONFIG_DIR": os.path.join(tmp, "c12a-b2-agy"),
+            "AGY_SETTINGS": os.path.join(tmp, "c12a-b2-agy", "settings.json"),
+            "OPENCODE_CONFIG_DIR": os.path.join(tmp, "c12a-b2-oc"),
+            "OPENCODE_TUI_CONFIG": os.path.join(tmp, "c12a-b2-oc",
+                                                "tui.json"),
+        }
+        env.update(dirs)
+        os.chmod(ch, 0o555)
+        try:
+            rc, out, err, to = _run_installer(
+                ig, wren_copy, ["install", "all"], env, "off")
+        finally:
+            os.chmod(ch, 0o755)
+        assert not to and rc == 1, (rc, out, err)
+        assert "cannot write" in err, err
+        assert not os.path.exists(
+            os.path.join(dirs["CLAUDE_CONFIG_DIR"], "wren-cc")), \
+            "B2 half-installed cc payload before codex payload dir probe"
+
+    def _c12a_b4():
+        work = os.path.join(tmp, "c12a-b4-work")
+        os.makedirs(work)
+        env = env_for(os.path.join(work, "unused"))
+        env["CODEX_HOME"] = "./mycodex/"
+        rc, out, err, to = _run_installer(
+            ig, wren_copy, ["install", "codex"], env, "off", cwd=work)
+        assert not to and rc == 0, (rc, out, err)
+        payload = os.path.join(work, "mycodex", "wren-codex.py")
+        cfg = os.path.join(work, "mycodex", "config.toml")
+        assert os.path.isfile(payload), "B4 relative CODEX_HOME payload missing"
+        text = open(cfg, encoding="utf-8").read()
+        assert "/./" not in text and "//" not in text, \
+            "B4 relative CODEX_HOME not normalized: %r" % text
+        rc, out, err, to = _run_installer(
+            ig, wren_copy, ["uninstall", "codex"], env, "off", cwd=work)
+        assert not to and rc == 0, (rc, out, err)
+        assert not os.path.exists(payload), "B4 uninstall left payload"
+
+    def _c12a_b5():
+        cases = [
+            ("spaces", "[a . b]\nx . y = 1\n"),
+            ("mlquote", 's = """hello""""\n'),
+        ]
+        for i, (name, orig) in enumerate(cases):
+            ch = os.path.join(tmp, "c12a-b5-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            open(cfg, "w", encoding="utf-8").write(orig)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, "B5 %s rejected: %r" % (name, err)
+            rc, out, err = call(ch, ["uninstall", "codex"])
+            assert rc == 0, (rc, out, err)
+            assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+                "B5 %s restore failed: %r" % (name, open(cfg).read())
+        ch = os.path.join(tmp, "c12a-b5-mlhash")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ('[tui]\n'
+                'status_line_provider = """\n'
+                'line1\n'
+                'hello # not comment """\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        text = open(cfg, encoding="utf-8").read()
+        assert "# not comment" not in text, \
+            "B5 multiline # copied as comment: %r" % text
+        assert 'status_line_provider = {server="wren-statusline",' in text, text
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "B5 multiline restore failed: %r" % open(cfg).read()
+
+    _c12a_case("zero01", _c12a_zero01)
+    _c12a_case("zero02", _c12a_zero02)
+    _c12a_case("zero03", _c12a_zero03)
+    _c12a_case("b1", _c12a_b1)
+    _c12a_case("b2", _c12a_b2)
+    _c12a_case("b4", _c12a_b4)
+    _c12a_case("b5", _c12a_b5)
+    assert not c12a_fail, "C12a install failures: " + " | ".join(c12a_fail)
+
     ev_ok = ig.evidence()
     assert ev_ok, "installer left residual children or new zombies"
 
@@ -1949,18 +2831,13 @@ def test_render(spawn, base_env, home, tmp, script):
     rid += 1
     assert lines[1] == "A‌B‍C", "ZWNJ/ZWJ lost: %r" % (lines[1],)
 
-    # 2) herdr coordinates: any present shows, missing parts are empty
+    # 2) codex never reads HERDR_*_ID env variables (herdr is queried instead)
     full_env = dict(base_env)
     full_env.update({"HERDR_WORKSPACE_ID": "wX", "HERDR_TAB_ID": "t:3",
                      "HERDR_PANE_ID": "p:7"})
     ch = spawn(full_env)
-    _t, lines, _x = read_state(ch, snapshot(home + "/h", "Model"), 1, "herdr all")
-    assert lines[0] == "~/h | wX:3:7 | codex", lines[0]
-    pane_env = dict(base_env)
-    pane_env["HERDR_PANE_ID"] = "wC:t1:p5"
-    cp = spawn(pane_env)
-    _t, lines, _x = read_state(cp, snapshot(home + "/h", "Model"), 1, "herdr pane")
-    assert lines[0] == "~/h | p5 | codex", lines[0]
+    _t, lines, _x = read_state(ch, snapshot(home + "/h", "Model"), 1, "herdr ids ignored")
+    assert lines[0] == "~/h | codex", "HERDR_*_ID leaked: %r" % (lines[0],)
     _t, lines, _x = read_state(c, snapshot(home + "/h", "Model"), rid, "herdr none")
     rid += 1
     assert lines[0] == "~/h | codex", "herdr leaked when unset: %r" % (lines[0],)
@@ -2305,6 +3182,392 @@ def test_render(spawn, base_env, home, tmp, script):
     r2 = co.request({"jsonrpc": "2.0", "id": 2, "method": "ping"})
     assert r2.get("id") == 2 and r2.get("result") == {} and "error" not in r2, \
         "server did not keep serving after overlong line: %r" % (r2,)
+
+
+    # ---- C11: herdr pane lookup, narrow tier and width clipping ----
+    c11_fail = []
+    wren_cwd = os.path.realpath(os.getcwd())
+
+    def _c11_mk(cwd, tid=None, name=None, model="Model", reasoning=None,
+                usage=None):
+        m = {"display_name": model}
+        if reasoning is not None:
+            m["reasoning_level"] = reasoning
+        th = {"workspace": {"cwd": cwd}, "model": m}
+        if tid is not None:
+            th["id"] = tid
+        if name is not None:
+            th["name"] = name
+        if usage is not None:
+            th["usage"] = usage
+        return {"thread": th}
+
+    def _c11_ent(ws, tab, pane, title=None, cwd=None, agent="codex",
+                 session=None):
+        d = {"agent": agent, "cwd": cwd or wren_cwd,
+             "foreground_cwd": cwd or wren_cwd,
+             "workspace_id": ws, "tab_id": tab, "pane_id": pane}
+        if title is not None:
+            d["terminal_title_stripped"] = title
+        if session is not None:
+            d["agent_session"] = session
+        return d
+
+    def _c11_list(entries):
+        return {"id": "cli:agent:list",
+                "result": {"type": "agent_list", "agents": entries}}
+
+    def _c11_layout(pane, width):
+        panes = []
+        if width is not None:
+            panes = [{"pane_id": pane, "focused": True,
+                      "rect": {"x": 0, "y": 0, "width": width, "height": 20}}]
+        return {"id": "cli:pane:layout",
+                "result": {"type": "pane_layout", "layout": {"panes": panes}}}
+
+    def _c11_herdr(name, cfg):
+        base = os.path.join(tmp, "c11-" + name)
+        bindir = os.path.join(base, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        counter = os.path.join(bindir, "calls.log")
+        open(counter, "w").close()
+        fake = os.path.join(bindir, "herdr")
+        body = ("#!" + sys.executable + "\n"
+                "import json, os, sys, time\n"
+                "try:\n"
+                "    open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "except Exception:\n"
+                "    pass\n"
+                "sock = os.environ.get('HERDR_SOCKET_PATH', '')\n"
+                "try:\n"
+                "    cfg = json.load(open(sock + '.json'))\n"
+                "except Exception:\n"
+                "    sys.exit(2)\n"
+                "a = sys.argv[1:]\n"
+                "if a[:2] == ['agent', 'list']:\n"
+                "    time.sleep(float(cfg.get('sleep_agent', 0)))\n"
+                "    if cfg.get('rc_agent'):\n"
+                "        sys.exit(int(cfg['rc_agent']))\n"
+                "    sys.stdout.write(json.dumps(cfg.get('agent_list', {})))\n"
+                "elif a[:2] == ['pane', 'layout']:\n"
+                "    time.sleep(float(cfg.get('sleep_layout', 0)))\n"
+                "    if cfg.get('rc_layout'):\n"
+                "        sys.exit(int(cfg['rc_layout']))\n"
+                "    sys.stdout.write(json.dumps(cfg.get('pane_layout', {})))\n"
+                "else:\n"
+                "    sys.exit(2)\n") % counter
+        with open(fake, "w") as fh:
+            fh.write(body)
+        os.chmod(fake, 0o755)
+        sock = os.path.join(base, "sock")
+        with open(sock + ".json", "w") as fh:
+            json.dump(cfg, fh)
+        if cfg.get("socket_exists", True):
+            open(sock, "w").close()
+        # Warm the freshly written executable once (macOS first-exec scan adds
+        # ~0.4s on a new script file), then reset the call counter.
+        try:
+            subprocess.run([fake, "warmup"],
+                           env={"HERDR_SOCKET_PATH": sock,
+                                "PATH": os.environ.get("PATH", ""),
+                                "HOME": os.environ.get("HOME", "")},
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5)
+        except Exception:
+            pass
+        open(counter, "w").close()
+        return fake, sock, counter, bindir
+
+    def _c11_env(bindir, sock, binpath=None, with_sock=True):
+        env = dict(base_env)
+        env.pop("HERDR_SOCKET_PATH", None)
+        env.pop("HERDR_BIN_PATH", None)
+        env["PATH"] = bindir + os.pathsep + base_env.get("PATH", "")
+        if with_sock:
+            env["HERDR_SOCKET_PATH"] = sock
+        if binpath is not None:
+            env["HERDR_BIN_PATH"] = binpath
+        return env
+
+    def _c11_calls(counter):
+        with open(counter) as fh:
+            return len([x for x in fh.read().splitlines() if x.strip()])
+
+    def _c11_read(cl, snap, reqid):
+        reply = cl.request(read_result(reqid, {"uri": URI,
+                                               "_meta": {STATE_META_KEY: snap}}))
+        return tree_from_reply(reply, "c11")
+
+    def _c11_case(name, fn):
+        try:
+            fn()
+            print("C11 herdr %s: PASS" % name)
+        except Exception as exc:
+            c11_fail.append("%s: %s" % (name, exc))
+
+    def _c11_s_unique():
+        fake, sock, counter, bindir = _c11_herdr(
+            "unique", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                       "pane_layout": _c11_layout("p5", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        t0 = time.time()
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-unique"), 1)
+        dt = time.time() - t0
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+        print("C11 unique read %.3fs calls=%d" % (dt, _c11_calls(counter)))
+
+    def _c11_s_realids():
+        fake, sock, counter, bindir = _c11_herdr(
+            "realids", {"agent_list": _c11_list([
+                _c11_ent("wC", "wC:t1", "wC:p1M")]),
+                "pane_layout": _c11_layout("wC:p1M", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-realids"), 1)
+        assert "wC:t1:p1M" in lines[0], lines[0]
+        assert "wC:wC" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+        with open(counter) as fh:
+            calls = fh.read()
+        assert "--pane wC:p1M" in calls, calls
+
+    def _c11_s_multi():
+        fake, sock, counter, bindir = _c11_herdr(
+            "multi", {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
+                _c11_ent("w2", "t2", "p2", title="Beta | Proj")]),
+                "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-multi1",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" in lines[0], lines[0]
+        assert "w2:t2:p2" not in lines[0], lines[0]
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-multi2",
+                                              name="Alph"), 2)
+        assert "w1:t1:p1" not in lines[0] and "w2:t2:p2" not in lines[0], lines[0]
+
+    def _c11_s_unnamed():
+        fake, sock, counter, bindir = _c11_herdr(
+            "unnamed", {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
+                _c11_ent("w2", "t2", "p2", title="codex")]),
+                "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-unnamed",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" not in lines[0] and "w2:t2:p2" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_zero():
+        fake, sock, counter, bindir = _c11_herdr(
+            "zero", {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", agent="claude")]),
+                "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-zero"), 1)
+        assert "w1:t1:p1" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_snapcwd():
+        fake, sock, counter, bindir = _c11_herdr(
+            "snapcwd", {"agent_list": _c11_list([_c11_ent("w1", "t1", "p1")]),
+                        "pane_layout": _c11_layout("p1", 140)})
+        other = os.path.join(tmp, "c11-other")
+        os.makedirs(other, exist_ok=True)
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(other, tid="c11-snapcwd"), 1)
+        assert "w1:t1:p1" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_timeout():
+        fake, sock, counter, bindir = _c11_herdr(
+            "timeout", {"agent_list": _c11_list([_c11_ent("w1", "t1", "p1")]),
+                        "pane_layout": _c11_layout("p1", 140),
+                        "sleep_agent": 2.0})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        snap = _c11_mk(wren_cwd, tid="c11-timeout")
+        t0 = time.time()
+        _t, lines, _x = _c11_read(cl, snap, 1)
+        dt = time.time() - t0
+        assert "w1:t1:p1" not in lines[0], lines[0]
+        assert dt <= 1.5, "timeout read took %.3fs" % dt
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+        assert_tag_gone(fake, 1.0, "c11 herdr timeout")
+        t1 = time.time()
+        _t, lines2, _x = _c11_read(cl, snap, 2)
+        dt2 = time.time() - t1
+        assert "w1:t1:p1" not in lines2[0], lines2[0]
+        assert _c11_calls(counter) == 1, \
+            "negative cache respawned: %d" % _c11_calls(counter)
+        print("C11 timeout read %.3fs; negative-cache read %.3fs calls=%d"
+              % (dt, dt2, _c11_calls(counter)))
+
+    def _c11_width_scenario(name, tid, width, model="m[1m]", reasoning="high"):
+        codex_home = base_env["CODEX_HOME"]
+        p = rollout_file(codex_home, tid)
+        write_ev(p, [
+            ev_tc(U(20000, 13884, 0, 3000), U(20000, 13884, 0, 3000),
+                  window=1000000, ordinal=1),
+            ev_task_complete(7000, ordinal=2)])
+        fake, sock, counter, bindir = _c11_herdr(
+            name, {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                   "pane_layout": _c11_layout("p5", width)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid=tid, model=model,
+                                              reasoning=reasoning), 1)
+        return lines
+
+    def _c11_s_width65():
+        lines = _c11_width_scenario("w65", "c11-w65", 65)
+        assert lines[1] == "6K/3K|◈69.42%|▂2% ⏱7.0s|m · hi", repr(lines[1])
+        assert dwidth(lines[0]) <= 63 and dwidth(lines[1]) <= 63, \
+            (dwidth(lines[0]), dwidth(lines[1]))
+        print("C11 width65 lines: %r / %r" % (lines[0], lines[1]))
+
+    def _c11_s_width66():
+        lines = _c11_width_scenario("w66", "c11-w66", 66)
+        assert "↑6K ↓3K" in lines[1] and "CH69.42%" in lines[1], lines[1]
+        assert "TTFT 7.0s" in lines[1] and "m[1m] · high" in lines[1], lines[1]
+        assert "◈" not in lines[1], lines[1]
+        assert dwidth(lines[0]) <= 64 and dwidth(lines[1]) <= 64, \
+            (dwidth(lines[0]), dwidth(lines[1]))
+        print("C11 width66 lines: %r / %r" % (lines[0], lines[1]))
+
+    def _c11_s_clip():
+        lines = _c11_width_scenario("clip", "c11-clip", 65,
+                                    model="M" * 100, reasoning=None)
+        assert dwidth(lines[0]) <= 63 and dwidth(lines[1]) <= 63, \
+            (dwidth(lines[0]), dwidth(lines[1]))
+        assert "M" * 10 in lines[1], lines[1]
+
+    def _c11_s_layoutfail():
+        fake, sock, counter, bindir = _c11_herdr(
+            "layoutfail", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                           "pane_layout": _c11_layout("p5", 65),
+                           "rc_layout": 1})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        snap = _c11_mk(wren_cwd, tid="c11-layoutfail", usage={
+            "total": {"total_input_tokens": 1000, "output_tokens": 10,
+                      "cache_read_input_tokens": 900}})
+        _t, lines, _x = _c11_read(cl, snap, 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert "↑100 ↓10" in lines[1] and "◈" not in lines[1], lines[1]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_nosocket():
+        fake, sock, counter, bindir = _c11_herdr(
+            "nosock", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                       "pane_layout": _c11_layout("p5", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake, with_sock=False))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-nosock"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+        env = _c11_env(bindir, sock, fake, with_sock=False)
+        env["HERDR_SOCKET_PATH"] = os.path.join(tmp, "c11-missing-sock")
+        cl2 = spawn(env)
+        _t, lines, _x = _c11_read(cl2, _c11_mk(wren_cwd, tid="c11-missing"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_binfallback():
+        fake, sock, counter, bindir = _c11_herdr(
+            "binfb", {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+                      "pane_layout": _c11_layout("p5", 140)})
+        cl = spawn(_c11_env(bindir, sock, "relative/herdr"))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-binfb"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_exact():
+        fake, sock, counter, bindir = _c11_herdr(
+            "exact", {
+                "agent_list": _c11_list([
+                    _c11_ent("w1", "t1", "p1", title="Alpha | Proj",
+                             session={"value": "other-thread"}),
+                    _c11_ent("w2", "w2:t2", "w2:p2", title="Beta | Proj",
+                             session={"value": "tid-exact"}),
+                ]),
+                "pane_layout": _c11_layout("w2:p2", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="tid-exact",
+                                              name="Alpha"), 1)
+        assert "w2:t2:p2" in lines[0] and "w1:t1:p1" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+        with open(counter) as fh:
+            calls = fh.read()
+        assert "agent list" in calls and "pane layout --pane w2:p2" in calls, \
+            calls
+
+    def _c11_s_stale():
+        fake, sock, counter, bindir = _c11_herdr(
+            "stale", {
+                "agent_list": _c11_list([
+                    _c11_ent("w1", "t1", "p1", title="Alpha | Proj",
+                             session={"value": "stale-other"}),
+                ]),
+                "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="tid-current",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_null_session():
+        fake, sock, counter, bindir = _c11_herdr(
+            "nullsess", {
+                "agent_list": _c11_list([
+                    _c11_ent("w1", "t1", "p1", title="Alpha | Proj",
+                             session=None),
+                ]),
+                "pane_layout": _c11_layout("p1", 140)})
+        ent = _c11_list([_c11_ent("w1", "t1", "p1")])["result"]["agents"][0]
+        ent["agent_session"] = None
+        cfg = os.path.join(tmp, "c11-nullsess", "sock.json")
+        data = json.load(open(cfg, encoding="utf-8"))
+        data["agent_list"] = {"id": "cli:agent:list", "result": {
+            "type": "agent_list", "agents": [ent]}}
+        json.dump(data, open(cfg, "w", encoding="utf-8"))
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="tid-null"), 1)
+        assert "w1:t1:p1" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_dupe_session():
+        fake, sock, counter, bindir = _c11_herdr(
+            "dupesess", {
+                "agent_list": _c11_list([
+                    _c11_ent("w1", "t1", "p1", title="Alpha | Proj",
+                             session={"value": "tid-dup"}),
+                    _c11_ent("w2", "t2", "p2", title="Beta | Proj",
+                             session={"value": "tid-dup"}),
+                ]),
+                "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="tid-dup",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" not in lines[0] and "w2:t2:p2" not in lines[0], \
+            lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    _c11_case("exact", _c11_s_exact)
+    _c11_case("stale", _c11_s_stale)
+    _c11_case("nullsess", _c11_s_null_session)
+    _c11_case("dupesess", _c11_s_dupe_session)
+    _c11_case("unique", _c11_s_unique)
+    _c11_case("realids", _c11_s_realids)
+    _c11_case("multi", _c11_s_multi)
+    _c11_case("unnamed", _c11_s_unnamed)
+    _c11_case("zero", _c11_s_zero)
+    _c11_case("snapcwd", _c11_s_snapcwd)
+    _c11_case("timeout", _c11_s_timeout)
+    _c11_case("width65", _c11_s_width65)
+    _c11_case("width66", _c11_s_width66)
+    _c11_case("clip", _c11_s_clip)
+    _c11_case("layoutfail", _c11_s_layoutfail)
+    _c11_case("nosocket", _c11_s_nosocket)
+    _c11_case("binfallback", _c11_s_binfallback)
+    if c11_fail:
+        raise AssertionError("C11 herdr failures: " + "; ".join(c11_fail))
 
 
 def run_mode(mode):

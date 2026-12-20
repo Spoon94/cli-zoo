@@ -67,11 +67,13 @@ wren 复制文件副本到宿主。安装完成后，宿主不再依赖本仓库
 
 ![wren statusline 预览（上：宽档；下：窄档）](./docs/wren-preview.zh-CN.svg)
 
-终端宽 ≥ 66 列时，wren 渲染宽档。终端宽 ≤ 65 列时，cc、pi 与 agy 渲染窄档。
+终端宽 ≥ 66 列时，wren 渲染宽档。终端宽 ≤ 65 列时，cc、pi、agy 与 codex 渲染窄档。
 窄档用 3 类图标：`◈` 缓存命中率、`▂▄▆█` 上下文占用四分位、`⏱` 首片延迟。
-窄档覆盖 3 个宿主。qc 拿不到终端宽，oc 暂不实现，codex 没有 66/65 宽窄档（宽度由宿主 footer 布局）。
+窄档覆盖 4 个宿主。qc 拿不到终端宽，需设 `WREN_QC_NARROW=1`；oc 暂不实现。codex 从 herdr 取得窗格宽度（即宿主 footer 宽度），没有 herdr 时走宽档。
 
 codex 侧走 Codex CLI 的实验特性 `tui_extensions_statusline` 加长驻 MCP statusline provider（`wren-codex.py`）。
+安装器通过 `[mcp_servers.wren-statusline] env_vars` 把 `HERDR_SOCKET_PATH` 与 `HERDR_BIN_PATH` 转发给 provider；herdr 运行时，provider 从 herdr 解析 `workspace:tab:pane` 坐标与窗格宽度。
+不接管 Codex 启动入口的精确 pane 身份：推荐先执行 `herdr integration install codex`（用 `herdr integration status` 诊断）。其 SessionStart hook 上报 `agent_session.value = thread_id`，provider 优先按它精确匹配（Tier 1）；没有 plugin、旧版 Herdr 或会话值为空时回退 cwd/标题启发式，且绑定到其它 thread id 的候选会被拒绝。
 执行 `wren install codex` 后需要重启 Codex TUI，在 `/experimental` 开启 Custom status line，再在 `/statusline` 选择 `wren-statusline` provider。
 
 ```bash
@@ -84,7 +86,7 @@ wren -h                                    # 显示帮助
 装到 cc / qc / agy / oc / codex 需要 python3，只装 pi 不需要。`all` 不检查宿主装没装：
 没装 Antigravity CLI 或 Codex CLI、又不想让它凭空生成 `~/.gemini/antigravity-cli/settings.json` 或写入 `~/.codex/config.toml`，就按 target 分开装（`cc`、`pi`、`qc`、`agy`、`oc`、`codex` 均可单独装）。
 
-六个宿主的差异、安装器细节、完整参数，见 [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md)；测试（207 条基线 + codex 新增用例，总数以 `.test_task/wren-test.md` 为准）见 [docs/testing.md](./docs/testing.md)。
+六个宿主的差异、安装器细节、完整参数，见 [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md)；测试（214 条用例，总数以 `.test_task/wren-test.md` 为准）见 [docs/testing.md](./docs/testing.md)。
 
 ## 安装与卸载
 

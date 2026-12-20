@@ -42,7 +42,8 @@
   <line x1="72" y1="554" x2="848" y2="554" stroke="#E0E5EE"/>
   <text x="72" y="572" fill="#1F2A37" font-size="14" font-weight="600" text-anchor="start" letter-spacing="0" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>Codex CLI</text>
   <text x="250" y="572" fill="#7C8AA0" font-size="12" font-weight="400" text-anchor="start" letter-spacing="0" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>MCP statusline provider（实验特性）</text>
-  <text x="848" y="572" fill="#7C8AA0" font-size="12" font-weight="500" text-anchor="end" letter-spacing="0" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>✕  无（宿主 footer 布局）</text>
+  <circle cx="700" cy="568" r="4" fill="#50FA7B"/>
+  <text x="848" y="572" fill="#3D5A80" font-size="12" font-weight="700" text-anchor="end" letter-spacing="0" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>启用 · herdr 窗格宽度</text>
   <rect x="48" y="634" width="376" height="150" rx="10" fill="#FFFFFF" stroke="#E0E5EE" stroke-width="1"/>
   <text x="72" y="666" fill="#3D5A80" font-size="12" font-weight="700" text-anchor="start" letter-spacing="0.12em" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>窄档图标</text>
   <text x="72" y="696" fill="#8BE9FD" font-size="14" font-weight="700" text-anchor="start" letter-spacing="0" font-family='"SF Mono", Menlo, Monaco, Consolas, "Apple Symbols", "Segoe UI Symbol", monospace'>◈</text>
@@ -68,5 +69,5 @@
   <text x="72" y="838" fill="#3D5A80" font-size="12" font-weight="700" text-anchor="start" letter-spacing="0.12em" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>行 1 放不下时的让位顺序</text>
   <text x="72" y="866" fill="#46536B" font-size="13" font-weight="400" text-anchor="start" letter-spacing="0" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>时长  →  ahead-behind  →  分支六档折叠（24→20→16→12→8→4）  →  cwd 折叠（地板 16→8→4）</text>
   <text x="72" y="890" fill="#3D5A80" font-size="13" font-weight="600" text-anchor="start" letter-spacing="0" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>永不丢弃：dmg 计数 · herdr 坐标 · 宿主徽标（徽标两遍锁定）</text>
-  <text x="48" y="936" fill="#7C8AA0" font-size="11.5" font-weight="400" text-anchor="start" letter-spacing="0" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>细节：zoo-scripts/wren/README.md  ·  测试：213 用例  ·  配色：Dracula</text>
+  <text x="48" y="936" fill="#7C8AA0" font-size="11.5" font-weight="400" text-anchor="start" letter-spacing="0" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>细节：zoo-scripts/wren/README.md  ·  测试：214 用例  ·  配色：Dracula</text>
 </svg>

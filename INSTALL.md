@@ -48,7 +48,7 @@ see "Startup cost and shims" in `zoo-scripts/wren/README.md` for details). agy h
 `auto` (default) bypasses a python3 pyenv shim by picking a real interpreter (on codex, bare payload path when there is no shim, or `command` + `args = ["-u", "<payload>"]` when a shim is detected);
 and any other non-empty value is used as an absolute interpreter path (falling back to `auto` with a warning if unusable; on codex this also writes `command` + `args`, never a shell fragment).
 `WREN_AGY_PYTHON`, when non-empty, overrides it for agy only.
-Uninstall recognizes both the fragment / `command+args` form and the bare payload path. Test total: 213 cases (`Total: 213  Pass: 212  Fail: 0  Skip: 1`; T101 needs opencode/tmux, T183 needs a system python < 3.10).
+Uninstall recognizes both the fragment / `command+args` form and the bare payload path. Test total: 214 cases (`Total: 214  Pass: 213  Fail: 0  Skip: 1`; T101 needs opencode/tmux, T183 needs a system python < 3.10).
 
 The oc side has a different shape (opencode has no statusline command protocol): the two payloads (`wren-oc.tsx` + `wren-oc.ts`) are copied into **`<same directory as the tui config>/plugins/`**,
 and one entry `./plugins/wren-oc.tsx` is added to the `plugin` array of `tui.json` / `tui.jsonc`. By default they land in `~/.config/opencode`;
@@ -58,9 +58,9 @@ when `OPENCODE_TUI_CONFIG` is not set explicitly, an existing `tui.jsonc` takes 
 
 The codex side installs via Codex CLI's experimental MCP statusline provider (`wren install codex` / `wren uninstall codex`): the payload is copied to `$CODEX_HOME/wren-codex.py` (default `~/.codex`; redirect with `CODEX_HOME`).
 An embedded Python 3.8 text-level TOML editor merges into `$CODEX_HOME/config.toml` (preserving comments, layout and existing tables, dereferencing symlinks, backing up once to `$CODEX_HOME/config.toml.wren-bak`, and recording initial state in `$CODEX_HOME/.wren-codex-state.json`):
-`[features] tui_extensions_statusline = true`, `[mcp_servers.wren-statusline]` (`command` / optional `args`), and `[tui] status_line_provider = { server = "wren-statusline", tool = "statusline" }`.
+`[features] tui_extensions_statusline = true`, `[mcp_servers.wren-statusline]` (`command` / optional `args`, plus `env_vars` merging `HERDR_SOCKET_PATH` and `HERDR_BIN_PATH` while preserving existing elements and order), and `[tui] status_line_provider = { server = "wren-statusline", tool = "statusline" }`.
 After installing, restart the Codex TUI, enable Custom status line in `/experimental`, and select `wren-statusline` in `/statusline`.
-Uninstall removes only keys still pointing at wren, restores `tui_extensions_statusline` to its pre-install state when untouched (conservative no-op if the sidecar is missing or corrupted), and cleans up the sidecar afterwards.
+Uninstall removes only keys still pointing at wren, restores `tui_extensions_statusline` and `env_vars` to their pre-install states when untouched (an old schema-1 sidecar is upgraded by re-sampling the current raw `env_vars`; conservative no-op if the sidecar is missing or corrupted), and cleans up the sidecar afterwards. The forwarded `HERDR_SOCKET_PATH` lets the provider resolve pane coordinates and width from herdr. For exact pane identity without wrapping `codex`, run `herdr integration install codex` (diagnose with `herdr integration status`); the provider matches the hook-reported `agent_session.value == thread_id` first, then falls back to the cwd/title heuristic when the plugin or session value is absent.
 
 ## Verify
 
@@ -68,7 +68,7 @@ Uninstall removes only keys still pointing at wren, restores `tui_extensions_sta
 otter -h                                                    # otter installed
 wren -h                                                     # wren binary installed
 bash .test_scripts/otter-test.sh                            # expect: Total: 25  Pass: 25
-bash .test_scripts/wren-test.sh                             # expect: Total: 213  Pass: 212  Fail: 0  Skip: 1 (23 SKIP without node, T101 SKIP without opencode/tmux, T183 SKIP without a system python < 3.10)
+bash .test_scripts/wren-test.sh                             # expect: Total: 214  Pass: 213  Fail: 0  Skip: 1 (23 SKIP without node, T101 SKIP without opencode/tmux, T183 SKIP without a system python < 3.10)
 python3 .test_scripts/wren-codex-test.py --protocol --ui --render --metrics
 python3 .test_scripts/wren-ch-verify.py --fixtures --host codex
 ```

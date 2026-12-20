@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -39,11 +40,22 @@ MAX_NODES = 256                  # non-null nodes
 MAX_DEPTH = 16                   # root depth is 0
 MAX_FIELD_BYTES = 4096           # per rendered field, leaves room for the rest
 LINE_MAX_CELLS = 120             # display cells per rendered row (no width channel)
+CODEX_FOOTER_MARGIN_CELLS = 2    # host footer internal padding reserve
+NARROW_MAX_COLS = 65             # <= 65 narrow, >= 66 wide (same as cc/qc/agy)
 
 # Runtime resource limits.
 READ_BUDGET_S = 1.5              # whole resources/read handling
 GIT_TIMEOUT_S = 0.8              # single git status child
-GIT_TTL_S = 7.0                  # per-cwd git result cache
+GIT_TTL_S = 7.0                  # per-cwd git result cache (active)
+GIT_IDLE_AFTER_S = 300.0         # no activity for this long -> idle git TTL
+GIT_TTL_IDLE_S = 60.0            # per-cwd git cache TTL while idle
+THREAD_CACHE_HIT_S = 10.0        # resolved thread lookup cache TTL
+THREAD_CACHE_MISS_S = 2.0        # unresolved thread lookup cache TTL
+HERDR_BUDGET_S = 0.25            # shared agent list + pane layout budget
+HERDR_FAIL_BACKOFF_S = 5.0       # negative cache after herdr failure
+HERDR_TTL_S = 5.0                # positive herdr result cache TTL
+_THINK_SHORT = {"xhigh": "xh", "high": "hi", "medium": "med",
+                "low": "low", "max": "max"}
 REAP_TIMEOUT_S = 0.5             # wait after killpg
 LRU_CAPACITY = 64                # thread and cwd state
 MAX_STDIN_LINE = 8 * 1024 * 1024  # single JSON-RPC input line
@@ -88,9 +100,13 @@ _BIDI_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200b]")
 _SH_FAILED = object()   # sh() sentinel: timeout or spawn exception (not a normal exit)
 _GIT = None
 _GIT_CACHE = None
-_THREAD_STATE = None
 _ROLLOUT_STATE = None
 _LAST_TREE = None
+_THREAD_CACHE = None
+_HERDR_CACHE = None
+_LAST_ACTIVITY = time.monotonic()
+_LAST_USAGE_SIG = object()
+_UNSET = object()
 
 
 class _LRU(object):
@@ -130,6 +146,7 @@ def _default_cache():
 
 
 _CODEX_HOME = _default_cache()
+_CODEX_HOME_REAL = os.path.realpath(_CODEX_HOME)
 
 
 def _clean_text(v):
@@ -222,22 +239,35 @@ def _num_float(v):
 def _kill_git():
     """Kill the whole git process tree (killpg) and reap it; never leave orphans."""
     p = _GIT
-    if p is None or p.poll() is not None:
+    if p is None:
         return
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except Exception:
+        if p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+    if p.poll() is None:
         try:
-            p.kill()
+            p.communicate(timeout=REAP_TIMEOUT_S)
         except Exception:
-            pass
+            try:
+                p.wait(timeout=0.2)
+            except Exception:
+                pass
+
+
+def _sweep_git_group(p):
+    """Kill any processes left in the git process group after the leader
+    exited (early-exit git can fork grandchildren); ESRCH is ignored."""
+    if p is None or not hasattr(os, "killpg"):
+        return
     try:
-        p.communicate(timeout=REAP_TIMEOUT_S)
+        os.killpg(p.pid, signal.SIGKILL)
     except Exception:
-        try:
-            p.wait(timeout=0.2)
-        except Exception:
-            pass
+        pass
 
 
 def _git_child_setup(timeout):
@@ -249,19 +279,26 @@ def _git_child_setup(timeout):
         pass
 
 
-def sh(args, timeout):
-    """Run git in its own session; timeout/exception kills the whole tree and
-    returns the _SH_FAILED sentinel so callers can tell it apart from a normal
-    exit (including a fast non-repo exit with rc 128 and empty stdout)."""
+def sh(args, timeout, env=None, check_rc=False):
+    """Run a child in its own session; timeout/exception kills the whole tree
+    and returns the _SH_FAILED sentinel so callers can tell it apart from a
+    normal exit (including a fast non-repo exit with rc 128 and empty stdout).
+    env is an optional explicit environment whitelist; check_rc also maps a
+    non-zero exit code to _SH_FAILED."""
     global _GIT
     p = None
     try:
         kwargs = {"start_new_session": True} if hasattr(os, "killpg") else {}
         kwargs["preexec_fn"] = lambda: _git_child_setup(timeout)
+        if env is not None:
+            kwargs["env"] = env
         p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, **kwargs)
         _GIT = p
         out, _ = p.communicate(timeout=timeout)
+        _sweep_git_group(p)
+        if check_rc and p.returncode != 0:
+            return _SH_FAILED
         return out.strip()
     except subprocess.TimeoutExpired:
         _kill_git()
@@ -311,15 +348,39 @@ def _parse_git(out):
     return {"branch": branch, "ab": ab, "dmg": dmg, "text": text}
 
 
+def _env_float(name, default, lo, hi):
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v):
+        return default
+    return min(hi, max(lo, v))
+
+
+def _git_idle_after_s():
+    return _env_float("WREN_CODEX_GIT_IDLE_S", GIT_IDLE_AFTER_S, 0.01, 3600.0)
+
+
+def _git_idle_ttl_s():
+    return _env_float("WREN_CODEX_GIT_IDLE_TTL_S", GIT_TTL_IDLE_S, 0.01, 3600.0)
+
+
 def _get_git(cwd, deadline):
-    """7s per-cwd cache (LRU 64); respects the read deadline; skips if cwd is
-    not a directory and reuses a stale cached value when budget is short."""
+    """Per-cwd cache (LRU 64); TTL 7s while active, 60s after idle; respects
+    the read deadline; skips if cwd is not a directory and reuses a stale
+    cached value when budget is short."""
     global _GIT_CACHE
     if _GIT_CACHE is None:
         _GIT_CACHE = _LRU(LRU_CAPACITY)
     entry = _GIT_CACHE.get(cwd)
     now = time.monotonic()
-    if entry is not None and now - entry[0] < GIT_TTL_S:
+    idle = (now - _LAST_ACTIVITY) > _git_idle_after_s()
+    ttl = _git_idle_ttl_s() if idle else GIT_TTL_S
+    if entry is not None and now - entry[0] < ttl:
         return entry[1]
     stale = entry[1] if entry is not None else None
     remaining = deadline - time.monotonic()
@@ -392,6 +453,16 @@ def _parse_iso_ts(value):
         return None
 
 
+def _state_db_key(path):
+    """Order state_<version>.sqlite by numeric version descending; names
+    without a numeric version sort last."""
+    base = os.path.basename(path)
+    m = re.match(r"^state_(\d+)\.sqlite$", base)
+    if m:
+        return (0, -int(m.group(1)), base)
+    return (1, 0, base)
+
+
 def _sqlite_thread(thread_id, deadline):
     """Read-only lookup in $CODEX_HOME/state_*.sqlite under a shared 0.25s
     budget. Each database probes PRAGMA table_info(threads): a missing table
@@ -402,7 +473,7 @@ def _sqlite_thread(thread_id, deadline):
         return {}
     try:
         dbs = sorted(glob.glob(os.path.join(_CODEX_HOME, "state_*.sqlite")),
-                     reverse=True)
+                     key=_state_db_key)
     except Exception:
         dbs = []
     stage_deadline = min(deadline, time.monotonic() + SQLITE_BUDGET_S)
@@ -454,7 +525,7 @@ def _rollout_in_codex_home(path):
     try:
         if not isinstance(path, str) or not path:
             return False
-        base = os.path.realpath(_CODEX_HOME)
+        base = _CODEX_HOME_REAL
         real = os.path.realpath(path)
         return (real.startswith(base + os.sep)
                 and os.path.isfile(real))
@@ -462,20 +533,26 @@ def _rollout_in_codex_home(path):
         return False
 
 
-def _scan_sessions(thread_id):
-    """Bounded scan of $CODEX_HOME/sessions for rollout-*-<thread id>.jsonl."""
+def _scan_sessions(thread_id, deadline):
+    """Bounded scan of $CODEX_HOME/sessions for rollout-*-<thread id>.jsonl,
+    stopping at the read deadline. Candidate paths are sorted newest-looking
+    first (reverse path order; rollout filenames embed ISO timestamps) before
+    stat-ing them, so a deadline hit returns the newest candidate inspected
+    rather than an arbitrary partial best."""
     if not isinstance(thread_id, str) or not thread_id:
         return None
     root = os.path.join(_CODEX_HOME, "sessions")
     if not os.path.isdir(root):
         return None
+    stop_at = deadline - 0.25      # leave headroom for render after the scan
     suffix = "-" + thread_id + ".jsonl"
-    best = None
-    best_m = 0.0
+    cands = []
     dirs = 0
     files_seen = 0
     try:
         for dirpath, dirnames, filenames in os.walk(root):
+            if time.monotonic() >= stop_at:
+                break
             dirs += 1
             if dirs > 512:
                 break
@@ -489,35 +566,84 @@ def _scan_sessions(thread_id):
                 if files_seen > 4096:
                     break
                 if fn.startswith("rollout-") and fn.endswith(suffix):
-                    path = os.path.join(dirpath, fn)
-                    try:
-                        mt = os.path.getmtime(path)
-                    except OSError:
-                        continue
-                    if best is None or mt > best_m:
-                        best = path
-                        best_m = mt
+                    cands.append(os.path.join(dirpath, fn))
             if files_seen > 4096:
                 break
     except Exception:
         pass
+    best = None
+    best_m = 0.0
+    for path in sorted(cands, reverse=True):
+        if time.monotonic() >= stop_at:
+            break
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            continue
+        if best is None or mt > best_m:
+            best = path
+            best_m = mt
     return best
+
+def _sqlite_sig():
+    out = []
+    try:
+        for db in sorted(glob.glob(os.path.join(_CODEX_HOME, "state_*.sqlite")),
+                         key=_state_db_key):
+            try:
+                st = os.stat(db)
+                out.append((db, st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append((db, None, None))
+    except Exception:
+        pass
+    return tuple(out)
+
+
+def _rollout_sig(path):
+    """Identity signature of a resolved rollout path; rename/delete/replace
+    changes it so the thread lookup cache invalidates immediately."""
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        rp = os.path.realpath(path)
+        st = os.stat(rp)
+        return (rp, st.st_dev, st.st_ino)
+    except OSError:
+        return None
 
 
 def _resolve_thread(thread_id, deadline):
+    global _THREAD_CACHE
+    if _THREAD_CACHE is None:
+        _THREAD_CACHE = _LRU(LRU_CAPACITY)
+    if not isinstance(thread_id, str) or not thread_id:
+        return {"rollout_path": None, "cwd": None, "model": None,
+                "reasoning_effort": None, "created_at_ms": None}
+    entry = _THREAD_CACHE.get(thread_id)
+    now = time.monotonic()
+    if entry is not None:
+        ts, cached, found, sig, rsig = entry
+        ttl = THREAD_CACHE_HIT_S if found else THREAD_CACHE_MISS_S
+        if now - ts < ttl and (not found or (
+                sig == _sqlite_sig()
+                and rsig == _rollout_sig(cached.get("rollout_path")))):
+            return dict(cached)
     info = {"rollout_path": None, "cwd": None, "model": None,
             "reasoning_effort": None, "created_at_ms": None}
-    if not isinstance(thread_id, str) or not thread_id:
-        return info
     info.update(_sqlite_thread(thread_id, deadline))
     path = info.get("rollout_path")
     if not _rollout_in_codex_home(path):
         path = None
     if path is None:
-        found = _scan_sessions(thread_id)
+        found = _scan_sessions(thread_id, deadline)
         info["rollout_path"] = found if _rollout_in_codex_home(found) else None
     else:
         info["rollout_path"] = path
+    hit = any(v is not None for v in info.values())
+    _THREAD_CACHE.put(thread_id, (time.monotonic(), dict(info), hit,
+                                  _sqlite_sig(),
+                                  _rollout_sig(info.get("rollout_path"))))
     return info
 
 
@@ -525,7 +651,9 @@ def _new_rollout_state(thread_id):
     return {"thread_id": thread_id, "offset": 0, "last": None,
             "cum": None, "session_cr": 0, "session_cw": 0,
             "compactions": 0, "post_tokens": None, "ttft_ms": None,
-            "first_ts": None, "window_tc": None, "window_ts": None}
+            "first_ts": None, "window_tc": None, "window_ts": None,
+            "st_dev": None, "st_ino": None, "st_mtime_ns": None,
+            "head": None}
 
 
 def _usage_counts(u):
@@ -661,7 +789,7 @@ def _apply_rollout_line(st, line):
 
 def _scan_rollout(path, thread_id, deadline):
     """Incremental 256 KiB rollout scan up to the per-read slice deadline."""
-    global _ROLLOUT_STATE
+    global _ROLLOUT_STATE, _LAST_ACTIVITY
     if _ROLLOUT_STATE is None:
         _ROLLOUT_STATE = _LRU(LRU_CAPACITY)
     st = _ROLLOUT_STATE.get(path)
@@ -671,12 +799,34 @@ def _scan_rollout(path, thread_id, deadline):
     try:
         if not os.path.isfile(path):
             return st
-        size = os.path.getsize(path)
+        fst = os.stat(path)
     except OSError:
         return st
-    if st.get("offset", 0) > size:          # file truncated: reset state
+    size = fst.st_size
+    prev_dev = st.get("st_dev")
+    prev_ino = st.get("st_ino")
+    prev_mt = st.get("st_mtime_ns")
+    prev_head = st.get("head")
+    head = None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        head = None
+    head_changed = (prev_head is not None and head is not None
+                    and prev_head != b"" and not head.startswith(prev_head))
+    replaced = (prev_dev is not None and prev_ino is not None
+                and prev_mt is not None
+                and (fst.st_dev != prev_dev or fst.st_ino != prev_ino
+                     or fst.st_mtime_ns < prev_mt or head_changed))
+    if replaced or st.get("offset", 0) > size:   # replaced/truncated: reset
         st = _new_rollout_state(thread_id)
         _ROLLOUT_STATE.put(path, st)
+    st["st_dev"] = fst.st_dev
+    st["st_ino"] = fst.st_ino
+    st["st_mtime_ns"] = fst.st_mtime_ns
+    if head is not None:
+        st["head"] = head
     offset = st.get("offset", 0)
     if offset >= size:
         return st
@@ -736,6 +886,8 @@ def _scan_rollout(path, thread_id, deadline):
     except (OSError, TypeError, ValueError):
         pass
     st["offset"] = consumed
+    if consumed > offset:
+        _LAST_ACTIVITY = time.monotonic()
     _ROLLOUT_STATE.put(path, st)
     return st
 
@@ -780,7 +932,7 @@ def _ctx_fields(st, usage):
             val = min(100.0, max(0.0, last["input"] / float(window) * 100.0))
             return "%.2f%%/%s" % (val, fmt(window))
         pt = st.get("post_tokens")
-        if isinstance(pt, int) and not isinstance(pt, bool) and pt > 0:
+        if isinstance(pt, int) and not isinstance(pt, bool) and pt >= 0:
             val = min(100.0, max(0.0, pt / float(window) * 100.0))
             return "%.2f%%/%s" % (val, fmt(window))
     if isinstance(snap_ctx, dict):
@@ -945,12 +1097,12 @@ def _enforce_limits(tree):
     return tree
 
 
-def _fit_line(fields, max_cells):
+def _fit_line(fields, max_cells, sep=" | "):
     """Join fields in display order within max_cells display cells. When over
     budget, the lowest-priority non-required field is clipped from its tail
     (removed if nothing fits) until the line fits."""
     fields = [dict(f) for f in fields if f.get("text")]
-    sep_w = _dwidth(" | ")
+    sep_w = _dwidth(sep)
 
     def total_width():
         if not fields:
@@ -981,21 +1133,194 @@ def _fit_line(fields, max_cells):
         victim["text"] = _slice_cells(victim["text"], keep)
         if not victim["text"]:
             fields.remove(victim)
-    return " | ".join(f["text"] for f in fields)
+    return sep.join(f["text"] for f in fields)
 
 
-def _herdr_text():
-    raw = [os.environ.get("HERDR_WORKSPACE_ID") or "",
-           os.environ.get("HERDR_TAB_ID") or "",
-           os.environ.get("HERDR_PANE_ID") or ""]
-    if not any(raw):
+def _herdr_json_result(out):
+    try:
+        obj = json.loads(out)
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if isinstance(obj.get("result"), dict):
+        return obj["result"]
+    return obj
+
+
+def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
+    """Resolve the Codex pane through herdr under a shared 0.25s stage budget.
+
+    Requires an existing HERDR_SOCKET_PATH and a valid HERDR_BIN_PATH
+    (absolute regular executable) or herdr on PATH. Never spawns when the
+    socket is missing; passes only HERDR_SOCKET_PATH, PATH and HOME to the
+    child. Candidates are codex agents whose cwd/foreground_cwd realpath
+    equals wren's os.getcwd() realpath. Tier 1 matches the unique agent_session
+    value equal to thread_id (Herdr Codex integration); Tier 2 is the existing
+    cwd/title heuristic, rejecting candidates bound to another thread id.
+    Returns
+    {"coords": "workspace_id:tab_id:pane_id" or "", "width": int or None}."""
+    global _HERDR_CACHE
+    if _HERDR_CACHE is None:
+        _HERDR_CACHE = _LRU(LRU_CAPACITY)
+    try:
+        wren_cwd = os.path.realpath(os.getcwd())
+    except Exception:
+        wren_cwd = ""
+    tname = thread_name.strip() if isinstance(thread_name, str) else ""
+    key = (wren_cwd, thread_id if isinstance(thread_id, str) else "", tname)
+    now = time.monotonic()
+    entry = _HERDR_CACHE.get(key)
+    if entry is not None and now < entry[0]:
+        return dict(entry[1])
+    fail_result = {"coords": "", "width": None}
+
+    def _fail():
+        _HERDR_CACHE.put(key, (time.monotonic() + HERDR_FAIL_BACKOFF_S,
+                               dict(fail_result)))
+        return dict(fail_result)
+
+    if isinstance(snap_cwd, str) and snap_cwd.strip():
+        try:
+            if os.path.realpath(snap_cwd) != wren_cwd:
+                return _fail()
+        except Exception:
+            return _fail()
+    sock = os.environ.get("HERDR_SOCKET_PATH") or ""
+    if not sock or not os.path.exists(sock):
+        return _fail()
+    exe = None
+    binp = os.environ.get("HERDR_BIN_PATH") or ""
+    if (isinstance(binp, str) and os.path.isabs(binp)
+            and os.path.isfile(binp) and os.access(binp, os.X_OK)):
+        exe = binp
+    else:
+        found = shutil.which("herdr", path=os.environ.get("PATH", ""))
+        if found and os.path.isfile(found) and os.access(found, os.X_OK):
+            exe = found
+    if not exe:
+        return _fail()
+    env = {"HERDR_SOCKET_PATH": sock,
+           "PATH": os.environ.get("PATH", ""),
+           "HOME": os.environ.get("HOME", "")}
+    stage_deadline = min(deadline, time.monotonic() + HERDR_BUDGET_S)
+    rem = stage_deadline - time.monotonic()
+    if rem <= 0:
+        return _fail()
+    out = sh([exe, "agent", "list"], min(0.2, rem), env=env, check_rc=True)
+    if out is _SH_FAILED:
+        return _fail()
+    res = _herdr_json_result(out)
+    agents = res.get("agents") if isinstance(res, dict) else None
+    if not isinstance(agents, list):
+        return _fail()
+    tid = thread_id if isinstance(thread_id, str) else ""
+    snap_real = ""
+    if isinstance(snap_cwd, str) and snap_cwd.strip():
+        try:
+            snap_real = os.path.realpath(snap_cwd)
+        except Exception:
+            snap_real = ""
+
+    def _cwd_match(ent):
+        for k in ("cwd", "foreground_cwd"):
+            v = ent.get(k)
+            if isinstance(v, str) and v:
+                try:
+                    rp = os.path.realpath(v)
+                    if rp == wren_cwd and (not snap_real or rp == snap_real):
+                        return True
+                except Exception:
+                    pass
+        return False
+
+    def _session_val(ent):
+        sess = ent.get("agent_session")
+        if isinstance(sess, dict):
+            v = sess.get("value")
+            return v if isinstance(v, str) else ""
+        if isinstance(sess, str):
+            return sess
         return ""
-    ws = _clip_utf8(_clean_text(raw[0]), MAX_FIELD_BYTES)
-    tab = _clip_utf8(_clean_text(raw[1].split(":")[-1]) if raw[1] else "",
-                     MAX_FIELD_BYTES)
-    pane = _clip_utf8(_clean_text(raw[2].split(":")[-1]) if raw[2] else "",
-                      MAX_FIELD_BYTES)
-    return ":".join(p for p in (ws, tab, pane) if p)
+
+    chosen = None
+    # Tier 1: exact Herdr Codex integration session identity. The thread id
+    # must be globally unique in the agent list and its pane cwd must match.
+    if tid:
+        same = [ent for ent in agents
+                if isinstance(ent, dict) and _session_val(ent) == tid]
+        if len(same) > 1:
+            return _fail()
+        if (len(same) == 1 and same[0].get("agent") == "codex"
+                and _cwd_match(same[0])):
+            chosen = same[0]
+    if chosen is None:
+        # Tier 2: existing cwd/title heuristic. Reject candidates bound to a
+        # different non-empty agent_session (shared-daemon stale env).
+        candidates = []
+        for ent in agents:
+            if not isinstance(ent, dict) or ent.get("agent") != "codex":
+                continue
+            if not _cwd_match(ent):
+                continue
+            sv = _session_val(ent)
+            if sv and sv != tid:
+                continue
+            candidates.append(ent)
+        if not candidates:
+            return _fail()
+        if len(candidates) == 1:
+            chosen = candidates[0]
+        else:
+            prefixes = []
+            for ent in candidates:
+                title = ent.get("terminal_title_stripped")
+                if not isinstance(title, str) or " | " not in title:
+                    return _fail()
+                prefixes.append(title.split(" | ", 1)[0].strip())
+            if len(tname) < 3:
+                return _fail()
+            hits = [i for i, p in enumerate(prefixes) if p == tname]
+            if len(hits) != 1:
+                return _fail()
+            chosen = candidates[hits[0]]
+    def _part(v):
+        if not isinstance(v, str):
+            return ""
+        s = _clean_text(v)
+        return s.split(":")[-1] if s else ""
+
+    ws = _part(chosen.get("workspace_id"))
+    tab = _part(chosen.get("tab_id"))
+    pane = _part(chosen.get("pane_id"))
+    if not ws or not tab or not pane:
+        return _fail()
+    coords = "%s:%s:%s" % (ws, tab, pane)
+    pane_raw = chosen.get("pane_id")
+    width = None
+    rem = stage_deadline - time.monotonic()
+    if rem > 0:
+        out2 = sh([exe, "pane", "layout", "--pane", pane_raw], min(0.2, rem),
+                  env=env, check_rc=True)
+        if out2 is not _SH_FAILED:
+            res2 = _herdr_json_result(out2)
+            layout = res2.get("layout") if isinstance(res2, dict) else None
+            panes = layout.get("panes") if isinstance(layout, dict) else None
+            if isinstance(panes, list):
+                for p in panes:
+                    if not isinstance(p, dict):
+                        continue
+                    pid = p.get("pane_id")
+                    if pid == pane_raw or (isinstance(pid, str)
+                                           and pid.split(":")[-1] == pane):
+                        rect = p.get("rect")
+                        w = rect.get("width") if isinstance(rect, dict) else None
+                        if isinstance(w, int) and not isinstance(w, bool) and w > 0:
+                            width = w
+                        break
+    result = {"coords": coords, "width": width}
+    _HERDR_CACHE.put(key, (time.monotonic() + HERDR_TTL_S, dict(result)))
+    return result
 
 
 def _tokens_texts(usage):
@@ -1041,7 +1366,17 @@ def _render_snapshot(state, deadline):
     thread = state.get("thread")
     if not isinstance(thread, dict):
         return None
+    global _LAST_ACTIVITY, _LAST_USAGE_SIG
+    usage = thread.get("usage")
+    try:
+        sig = json.dumps(usage, sort_keys=True, default=str) if usage is not None else None
+    except Exception:
+        sig = None
+    if _LAST_USAGE_SIG is _UNSET or sig != _LAST_USAGE_SIG:
+        _LAST_USAGE_SIG = sig
+        _LAST_ACTIVITY = time.monotonic()
     workspace = thread.get("workspace")
+    snap_cwd = workspace.get("cwd") if isinstance(workspace, dict) else None
     model_obj = thread.get("model")
     if not isinstance(model_obj, dict):
         model_obj = {}
@@ -1093,44 +1428,96 @@ def _render_snapshot(state, deadline):
         tokens_text, r_text = _rollout_tokens_texts(rst)
     cost_text = _cost_text(usage)
     duration = _duration_text(info, rst)
-    badge = "codex" + (" · " + duration if duration else "")
-
     cwd_display = _clip_utf8(_fold_home(cwd_clean), MAX_FIELD_BYTES)
     model = _clip_utf8(model, MAX_FIELD_BYTES)
     reasoning = _clip_utf8(reasoning, MAX_FIELD_BYTES)
+    model_text = model + (" · " + reasoning if reasoning else "")
+
+    herdr_info = _herdr_lookup(tid, thread.get("name"), snap_cwd, deadline)
+    herdr = _clip_utf8(herdr_info.get("coords") or "", MAX_FIELD_BYTES)
+    pane_width = herdr_info.get("width")
+    if (isinstance(pane_width, int) and not isinstance(pane_width, bool)
+            and pane_width > 0):
+        line_cells = max(1, min(LINE_MAX_CELLS,
+                                pane_width - CODEX_FOOTER_MARGIN_CELLS))
+        narrow = pane_width <= NARROW_MAX_COLS
+    else:
+        line_cells = LINE_MAX_CELLS
+        narrow = False
 
     git_text = ""
     if raw_cwd:
         g = _get_git(raw_cwd, deadline)
         if g and g.get("text"):
             git_text = _clip_utf8(g["text"], MAX_FIELD_BYTES)
-    herdr = _herdr_text()
-    model_text = model + (" · " + reasoning if reasoning else "")
 
-    line1 = _fit_line([
-        {"key": "cwd", "text": cwd_display, "priority": 90},
-        {"key": "git", "text": git_text, "priority": 60},
-        {"key": "herdr", "text": herdr, "priority": 40},
-        {"key": "badge", "text": badge, "priority": 100, "required": True},
-    ], LINE_MAX_CELLS)
-    line2 = _fit_line([
-        {"key": "tokens", "text": tokens_text, "priority": 80},
-        {"key": "r", "text": r_text, "priority": 60},
-        {"key": "ch", "text": ch_text, "priority": 75},
-        {"key": "cp", "text": cp_text, "priority": 50},
-        {"key": "ctx", "text": ctx_text, "priority": 85},
-        {"key": "ttft", "text": ttft_text, "priority": 70},
-        {"key": "model", "text": model_text, "priority": 100},
-        {"key": "cost", "text": cost_text, "priority": 30},
-    ], LINE_MAX_CELLS)
+    if narrow:
+        line1 = _fit_line([
+            {"key": "cwd", "text": cwd_display, "priority": 90},
+            {"key": "git", "text": git_text, "priority": 60},
+            {"key": "herdr", "text": herdr, "priority": 40},
+            {"key": "badge", "text": "codex", "priority": 100, "required": True},
+        ], line_cells)
+        n_fields = []
+        head = ""
+        if tokens_text:
+            ps = tokens_text.split()
+            if (len(ps) == 2 and ps[0].startswith("↑")
+                    and ps[1].startswith("↓")):
+                head = ps[0][1:] + "/" + ps[1][1:]
+            else:
+                head = tokens_text.replace(" ", "")
+        if head:
+            n_fields.append({"key": "tokens", "text": head, "priority": 80})
+        if ch_text:
+            ch_n = ("◈" + ch_text[2:]) if ch_text.startswith("CH") else ch_text
+            n_fields.append({"key": "ch", "text": ch_n, "priority": 75})
+        ctx_n = ""
+        if ctx_text:
+            try:
+                pct = float(ctx_text.split("%")[0])
+                icon = ("▂" if pct < 25 else ("▄" if pct < 50 else
+                                            ("▆" if pct < 75 else "█")))
+                ctx_n = "%s%.0f%%" % (icon, pct)
+            except ValueError:
+                ctx_n = ""
+        ttft_n = (("⏱" + ttft_text[len("TTFT "):])
+                  if ttft_text.startswith("TTFT ") else ttft_text)
+        stat = " ".join(x for x in (ctx_n, ttft_n) if x)
+        if stat:
+            n_fields.append({"key": "stat", "text": stat, "priority": 110})
+        model_n = model.replace("[1m]", "")
+        if reasoning:
+            model_n += " · " + _THINK_SHORT.get(reasoning, reasoning)
+        if model_n:
+            n_fields.append({"key": "model", "text": model_n, "priority": 100})
+        if cost_text:
+            n_fields.append({"key": "cost", "text": cost_text, "priority": 30})
+        line2 = _fit_line(n_fields, line_cells, sep="|")
+    else:
+        badge = "codex" + (" · " + duration if duration else "")
+        line1 = _fit_line([
+            {"key": "cwd", "text": cwd_display, "priority": 90},
+            {"key": "git", "text": git_text, "priority": 60},
+            {"key": "herdr", "text": herdr, "priority": 40},
+            {"key": "badge", "text": badge, "priority": 100, "required": True},
+        ], line_cells)
+        line2 = _fit_line([
+            {"key": "tokens", "text": tokens_text, "priority": 80},
+            {"key": "r", "text": r_text, "priority": 60},
+            {"key": "ch", "text": ch_text, "priority": 75},
+            {"key": "cp", "text": cp_text, "priority": 50},
+            {"key": "ctx", "text": ctx_text, "priority": 85},
+            {"key": "ttft", "text": ttft_text, "priority": 70},
+            {"key": "model", "text": model_text, "priority": 100},
+            {"key": "cost", "text": cost_text, "priority": 30},
+        ], line_cells)
     return _enforce_limits(_build_tree(line1, line2))
 
 
 def render_from_meta(meta, deadline):
     """Resolve the snapshot from params._meta, swallowing all data faults."""
-    global _LAST_TREE, _THREAD_STATE
-    if _THREAD_STATE is None:
-        _THREAD_STATE = _LRU(LRU_CAPACITY)
+    global _LAST_TREE
     if not isinstance(meta, dict):
         return _minimal_tree()
     state = meta.get(STATE_META_KEY)
@@ -1145,11 +1532,6 @@ def render_from_meta(meta, deadline):
     if tree is None:
         return _minimal_tree()
     _LAST_TREE = _copy_tree(tree)
-    thread = state.get("thread")
-    if isinstance(thread, dict):
-        tid = thread.get("id")
-        if isinstance(tid, str) and tid:
-            _THREAD_STATE.put(tid, _copy_tree(tree))
     return tree
 
 

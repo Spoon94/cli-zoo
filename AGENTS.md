@@ -25,7 +25,7 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
 
 - **Six hosts**: Claude Code (`cc`), pi (`pi`), Qoder CLI (`qc`), opencode (`oc`), Antigravity CLI (`agy`), Codex CLI (`codex`).
   cc/qc/agy are statusline commands (stdin JSON → stdout text); pi is an in-process TS extension;
-  oc is an in-process TUI plugin; codex is a long-lived stdio MCP statusline provider using experimental `tui_extensions_statusline`, with no width tier.
+  oc is an in-process TUI plugin; codex is a long-lived stdio MCP statusline provider using experimental `tui_extensions_statusline`, and resolves its pane coordinates and width through herdr when available (Tier 1 exact `agent_session.value == thread_id` from the Herdr Codex integration, Tier 2 cwd/title heuristic).
 - **Output contract**: exactly two lines, `rc=0`, empty stderr, on every path (including broken pipes
   and malformed payloads). Any fallback must still print two lines.
 - **CH (cache hit rate)**: the most recent *valid* request, not the session cumulative.
@@ -41,22 +41,31 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
   `[0, 100]` (ruling D10); codex uses last `input_tokens / window`, then `postTokens`,
   snapshot `used_tokens / window`, then `used_percentage`, hides when the window is missing, and
   does not guess 200K; qc's integer `used_percentage` is not zero-padded (`23%/1M`).
-- **Tiers**: terminal width ≥66 renders wide; ≤65 renders narrow for cc/pi/agy
-  (qc needs `WREN_QC_NARROW=1`, oc and codex have no narrow tier). Narrow keeps CH/TTFT and drops low-frequency fields.
+- **Tiers**: terminal width ≥66 renders wide; ≤65 renders narrow for cc/pi/agy/codex
+  (qc needs `WREN_QC_NARROW=1`, oc has no narrow tier). codex gets its width from `herdr pane layout` (line budget width−2; stays wide without herdr). Narrow keeps CH/TTFT and drops low-frequency fields.
 - **Caches**: `$WREN_CACHE_DIR` (default `~/.cache/wren`), keyed per host + transcript path, byte-offset
   incremental parsing, atomic tmp + `os.replace`. The cc ledger has `schema_ver = 2` (dedupes rows by
   `message.id`); qc/agy are `1`. Reject a cache unless `schema_ver` matches and every expected key exists.
-  All Codex state paths (`state_*.sqlite`, `sessions`/rollout, and caches) derive from `CODEX_HOME`, never a hard-coded `~/.codex`; rollout fallback scans only `$CODEX_HOME/sessions/` and does not use `session_index.jsonl`. Its schema-versioned `state_*.sqlite` files are probed before use.
+  All Codex state paths (`state_*.sqlite`, `sessions`/rollout, and caches) derive from `CODEX_HOME`, never a hard-coded `~/.codex`; rollout fallback scans only `$CODEX_HOME/sessions/` and does not use `session_index.jsonl`. Its schema-versioned `state_*.sqlite` files are ordered by numeric version descending (unparseable names last) and probed before use (no filename-version whitelist). Test-only knobs `WREN_CODEX_GIT_IDLE_S` and `WREN_CODEX_GIT_IDLE_TTL_S` override the idle threshold and idle git TTL.
 - **Installer**: copies payloads (hosts never depend on this repo), only touches `statusLine`/`plugin`
   keys and Codex TOML keys, backs up settings once to `<settings>.wren-bak` (Codex uses
   `config.toml.wren-bak` plus `.wren-codex-state.json`), is idempotent, and uninstalls only its own
-  writes. `WREN_PYTHON` (`off`/`auto`/absolute path) picks the cc/qc/agy/codex interpreter and bypasses
-  pyenv shims; Codex uses `command` plus optional `args` and `WREN_AGY_PYTHON` overrides agy only.
+  writes. A non-object `statusLine` that differs from the wren command is refused, not overwritten;
+  backups/tmp files are cleaned through the resolved symlink target; the opencode `plugin` array is
+  edited by JSONC lexical tokens (strings/comments/commas); relative `CODEX_HOME` is normalized to an
+  absolute path. Codex TOML table identity is a key tuple (quoted dotted table names do not collide),
+  dotted keys under managed tables are rejected, `check` also probes the payload directory, key paths
+  allow spaces around dots, and multi-line TOML strings are scanned with quote-run delimiters. Foreign
+  same-name MCP servers are restored per key (`command`/`args` raw statements; old
+  `mcp_block_original` is ignored) and only the two wren-written forms count as ours. `WREN_PYTHON`
+  (`off`/`auto`/absolute path) picks the cc/qc/agy/codex interpreter and bypasses pyenv shims; Codex
+  uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`) into
+  its server table, and `WREN_AGY_PYTHON` overrides agy only.
 
 ## Tests and acceptance
 
 ```bash
-bash .test_scripts/wren-test.sh                       # 213 cases; expect Total: 213  Pass: 212  Fail: 0  Skip: 1
+bash .test_scripts/wren-test.sh                       # 214 cases; expect Total: 214  Pass: 213  Fail: 0  Skip: 1
 bash .test_scripts/otter-test.sh                      # 25 cases
 python3 .test_scripts/wren-ch-verify.py --fixtures    # independent CH/ctx reference (currently 48 scenarios)
 python3 .test_scripts/wren-ch-verify.py --live        # read-only scan of real local sessions (24 rows)
@@ -73,7 +82,7 @@ orphan zombies, and re-runs the git-tree cleanup check on timeout and TERM/HUP/I
 that cc/qc checkpoint under a 1s host cancel, Codex rotates more than 64 thread/cwd entries without exceeding its LRU/RSS budget, and that a 50 MiB single line is skipped whole.
 
 - Case catalog: `.test_task/wren-test.md`.
-- **When adding a case**: take the next number (`T214` onwards), append a row to the catalog, and sync
+- **When adding a case**: take the next number (`T215` onwards), append a row to the catalog, and sync
   the total everywhere it appears: the header of `.test_scripts/wren-test.sh`, `docs/testing.md`,
   `INSTALL.md` and `INSTALL.zh-CN.md`, `docs/wren-card.svg` and `docs/wren-card.zh-CN.svg`, and
   `zoo-scripts/wren/README.md`.
@@ -97,13 +106,20 @@ that cc/qc checkpoint under a 1s host cancel, Codex rotates more than 64 thread/
   cc/qc, 1.0s for agy), persist the offset already read, and resume from it on the next frame. A
   large cold transcript therefore converges over several frames; until it does, cumulative counters
   and `last_*` reflect the breakpoint, not the file tail.
-- git runs in its own session; reap the whole process tree with `killpg` on timeout and on
-  `SIGTERM`/`SIGHUP`/`SIGINT`, and give the child its own expiry (`alarm`) so a SIGKILLed parent
-  leaves no orphan. The Codex provider additionally keeps git at ≤0.8s, rollout at 0.25s, each
-  read at ≤1.5s, and SQLite in read-only mode with a 100ms busy timeout. Its LRU is capped at 64,
+- git runs in its own session; reap the whole process tree with `killpg` on timeout, on
+  `SIGTERM`/`SIGHUP`/`SIGINT`, and after an early exit (sweep the group after `communicate` returns;
+  signal re-entry falls back to `p.wait()`), and give the child its own expiry (`alarm`) so a
+  SIGKILLed parent leaves no orphan. The Codex provider additionally keeps git at ≤0.8s (cache TTL 7s while active,
+  60s after 300s idle; any activity restores 7s), rollout at 0.25s, each read at ≤1.5s, SQLite in
+  read-only mode sharing one 0.25s budget across state_*.sqlite (ordered by numeric version
+  descending, unparseable names last; per-connection timeout/busy_timeout min(100ms, remaining)),
+  sessions fallback bounded by the read deadline, and a thread lookup cache (10s hit / 2s miss; hit
+  entries invalidated when SQLite files or the resolved rollout path change). Its per-cwd/thread/
+  rollout/herdr LRUs are capped at 64 (the write-only tree cache was removed),
   RSS is ≤40 MiB, and after 100 reads rotating over 64 thread/cwd keys the RSS increase is ≤2 MiB.
   Codex test drivers use `start_new_session=True`, close stdin in `finally`, wait with a timeout, killpg on timeout,
-  and finish with `ps` assertions for zero residual children and zero newly-created zombies.
+  record every spawned process group, and finish with `ps -axo pgid=` assertions that no process
+  (including zombies) remains in those groups, plus zero residual children and zero newly-created zombies.
 - Python payloads must stay Python 3.8-compatible (no `match`, no PEP 604 `|` types, no
   `str.removeprefix`, etc.).
 - The installer and shell tests must keep working under macOS system bash 3.2: quote `${var}` before
