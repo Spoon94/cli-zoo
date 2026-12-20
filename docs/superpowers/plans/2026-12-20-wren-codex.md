@@ -265,3 +265,9 @@
 | 2026-12-20 | G2 复审（north） | 通过 | 复审提交 a469b6c：上一轮四条条件逐条收口，C7 改动无新问题；注明等隔离 worktree 的 AC6 回归全绿后即可开 PR |
 | 2026-12-20 | G2 复审（lumen） | 不通过 | 确认两处裁定成立（动态 table_info 探测、每连接 100ms 封顶），sidecar、SVG、注释无回归。剩一条阻断：_resolve_thread 只校验 SQLite 给的 rollout_path，_scan_sessions 的返回值没有过 _rollout_in_codex_home，sessions/ 下指向 CODEX_HOME 之外的软链会被消费（lumen 复现 fallback_symlink_escape=True）。flint 裁定：属实，是上一轮划范围时主动排除的边角，但方案写的是 CODEX_HOME 为唯一根，不变量要在两个入口都成立 |
 | 2026-12-20 | 退回 | 已派 | C8 派给 anvil：_scan_sessions 的返回值同样过 _rollout_in_codex_home，不通过当没找到；--metrics 补 sessions 软链越界不消费、软链指向 CODEX_HOME 之内照常消费两组断言 |
+| 2026-12-20 | 派活 | 完成 | C8 交付提交 5fcaad0（anvil） |
+| 2026-12-20 | C8 交付门 | 通过 | 提交 5fcaad0：wren-codex.py 改 3 行，_resolve_thread 对 _scan_sessions 的返回值同样过 _rollout_in_codex_home，不通过当没找到；--metrics 新增 C8a（越界软链不消费）与 C8b（CODEX_HOME 内软链照常消费）断言，先红后绿。flint 的独立核验：探针加了 sessions 软链两组用例，对着 a469b6c 是红的（越界软链被消费），对着 5fcaad0 八项全过，残余进程 0 |
+| 2026-12-20 | G2 复审（north，第二次） | 通过 | 复审提交 5fcaad0：C8 改动无新问题，软链 CODEX_HOME 与 CODEX_HOME 内软链仍可用；a469b6c 上的四条条件已全部收口，a469b6c 的终验收全绿 |
+| 2026-12-20 | G2 复审（lumen，第二次） | 通过 | 复审提交 5fcaad0：sessions 外链越界已收口，独立探针与 --metrics 通过，动态 table_info 探测与每连接 100ms 封顶符合方案 v3 本意，a469b6c..5fcaad0 无新回归。两位架构师在同一提交上双通过 |
+| 2026-12-20 | 终验收 | 通过 | 提交 5fcaad0 在隔离 worktree 重跑 AC1 到 AC6：七个机检模式全 PASS，各模式残余进程 0、新增僵尸 0；套件 213 用例 212 过 0 挂 1 跳过（T101，环境缺 opencode/tmux）；对拍器 fixtures 48、live 24、codex fixtures 11、codex live 4 全部 0 失败；perf bench 通过；真实 ~/.codex/config.toml 的 sha1 与 mtime 前后一致，~/.codex 无 wren 条目，测试进程零残留 |
+| 2026-12-20 | G3 | 双通过 | north 与 lumen 都在 5fcaad0 上写通过，终验收全绿。按人的要求：推送 feat/wren-codex-host 并开 PR，不合并、不推 main，等待人审核 |
