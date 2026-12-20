@@ -154,8 +154,8 @@
 | C1 | MCP stdio 协议骨架与两行 UI tree | wren-codex.py、.test_scripts/wren-codex-test.py | AC1 AC3 | 完成 | feat/wren-codex-host | 0 |
 | C2 | 快照渲染、字段净化与运行时资源约束 | wren-codex.py、wren-codex-test.py | AC3 AC5 | 完成 | feat/wren-codex-host | 0 1 |
 | C3 | rollout/SQLite 历史层与对拍器第六宿主接入 | wren-codex.py、wren-ch-verify.py、wren-codex-test.py | AC2 AC6 | 完成 | feat/wren-codex-host | 0 |
-| C4 | 安装器 codex 目标（先补沙箱，再安装与卸载）；登记 T208 | wren-test.sh、zoo-scripts/wren/wren、wren-codex-test.py | AC4 AC6 | 进行中 | feat/wren-codex-host | 0 |
-| C5 | 全量机检与资源基准（无孤儿、无泄露）；登记 T209 起 | wren-codex-test.py、wren-test.sh、用例书与计数 | AC5 AC6 | 待派 | feat/wren-codex-host | 0 |
+| C4 | 安装器 codex 目标（先补沙箱，再安装与卸载）；登记 T208 | wren-test.sh、zoo-scripts/wren/wren、wren-codex-test.py | AC4 AC6 | 完成 | feat/wren-codex-host | 0 |
+| C5 | 全量机检与资源基准（无孤儿、无泄露）；登记 T209 起 | wren-codex-test.py、wren-test.sh、用例书与计数 | AC5 AC6 | 进行中 | feat/wren-codex-host | 0 |
 | C6a | README 等文档内容由两位架构师更新（lumen 负责 wren README 与 AGENTS.md） | zoo-scripts/wren/README.md、AGENTS.md | AC6 | 待派 | feat/wren-codex-host | 0 |
 | C6b | README 等文档内容由两位架构师更新（north 负责顶层 README、INSTALL、docs/testing.md） | README.md、README.zh-CN.md、INSTALL.md、INSTALL.zh-CN.md、docs/testing.md | AC6 | 待派 | feat/wren-codex-host | 0 |
 | C6c | 四张 SVG 从 5 宿主更新到 6 宿主 | docs/*.svg | AC6 | 待派 | feat/wren-codex-host | 0 |
@@ -244,7 +244,9 @@
 | 2026-12-20 | C2 交付门 | 通过（第 1 次退回的处理） | 提交 49a8f8e：wren-codex.py 改 13 行，sh() 在超时或启动异常时返回哨兵，_get_git 收到哨兵不刷新缓存时间戳、沿用旧值；测试新增瞬时超时恢复用例，TTL 用例先预热再断言。隔离 worktree 复跑：--protocol、--ui 退出码 0，--render 连跑三次都过，均有零残留证据；Python 3.8 语法通过，对拍器离线 48 例 0 失败。flint 的两个探针共 42 项全过：瞬时超时后的下一次读取即恢复（修前要等 7 秒）；SIGTERM、SIGHUP、SIGINT 都把挂住的 git 清掉且 rc=0；200 次轮换读取后 RSS 15.0 到 15.3 MiB；9 MiB 的行回 -32600 后仍能服务。flint 独立突变：把超时结果重新写进缓存，anvil 的 --render 与 flint 的探针都变红 |
 | 2026-12-20 | 派活 | 完成 | C3 派给工作者 anvil |；交付提交 8b03cd5 |
 | 2026-12-20 | C3 交付门 | 通过 | 提交 8b03cd5 改了 3 个文件（wren-codex.py 到 1315 行、测试到 1436 行、对拍器加 codex 宿主）。隔离 worktree 复跑：--protocol、--ui、--metrics 退出码 0；--render 第一次失败（fake git never started），重跑三次全过，属偶发：C3 把 rollout 扫描放在 git 之前，两者共用 read 的 1.5 秒预算，负载高时 rollout 扫描挤占预算导致 git 被跳过（设计取舍，非缺陷；C5 要把 git 用例全部改成先预热）。对拍器 codex fixtures 11 例 0 失败、live codex 4 例 0 失败；原有五宿主 fixtures 48 例、live 24 例不变。Python 3.8 语法通过。flint 的两个探针（C1、C2）全部通过。flint 独立突变三个全部被抓住：CH 分母改成 input 减 cached（FAIL CH100.00%）、去掉 D2 门控（FAIL CH0.00%）、去掉 offset 续读（FAIL rollout did not converge in 80 slices） |
-| 2026-12-20 | 派活 | 进行中 | C4 派给工作者 anvil |
+| 2026-12-20 | 派活 | 完成 | C4 派给工作者 anvil |；交付提交 a132898 |
+| 2026-12-20 | C4 交付门 | 通过 | 提交 a132898 改了 11 个文件（安装器加 codex_toml 文本级 TOML 编辑器、T208、沙箱补 CODEX_HOME 到 new_box/run_wren/run_wrenx 与 direct env 调用、计数同步到 208）。隔离 worktree 复跑：--protocol、--ui、--render、--metrics、--install 全部退出码 0 且有零残留证据；/bin/bash -n 通过；对拍器 codex fixtures 11 例 0 失败；真实 ~/.codex/config.toml 的 sha1 与 mtime 前后完全相同（26966c904d6ab688776f47748ef25bc6b6bb2c51 / 1797756841），未被触碰。套件与对拍器里 pi/oc 的用例失败（shown=None），在 C4 之前的提交（8b03cd5）上同样失败，属本机 node 环境 dyld 依赖失配（brew 并发升级 llhttp/simdutf），与 C4 无关；anvil 已用临时 node PATH 包装（指向旧依赖 keg）绕过，未改系统库。T208 通过 |
+| 2026-12-20 | 派活 | 进行中 | C5 派给工作者 anvil |
 | 2026-12-20 | 派活 | 进行中 | C6a（wren README 与 AGENTS.md）派给架构师 lumen；C6b（顶层 README、INSTALL、docs/testing.md）派给架构师 north。两卡与 C4、C5 并行 |
 | 2026-12-20 | 需求变更 | 已记 | 人追加：终审需要 north 与 lumen 双通过。已写进需求说明的约束与协作规则 |
 | 2026-12-20 | 需求变更 | 已记 | 人追加：两架构师通过后提交 PR，等待人的审核。已写进需求说明 |
