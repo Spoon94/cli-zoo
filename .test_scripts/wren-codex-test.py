@@ -739,24 +739,37 @@ def test_render(spawn, base_env, home, tmp, script):
     gdir = os.path.join(tmp, "gitrepo")
     os.makedirs(gdir)
     stg = snapshot(gdir, "Model", thread_id="tg")
+    lines = ["", ""]
+    for attempt in range(10):
+        _t, lines, _x = tree_from_reply(cg.request(read_result(
+            600 + attempt, {"uri": URI, "_meta": {STATE_META_KEY: stg}})),
+            "git ttl warmup")
+        if "main ↑1↓2 +1 ~1 ✱1" in lines[0]:
+            break
+    else:
+        raise AssertionError("git segment never appeared during warmup: %r "
+                             "(spawns=%d)" % (lines[0], _log_lines(git_log)))
+    assert "gitrepo" in lines[0] and lines[0].index("gitrepo") < lines[0].index("main") \
+        and lines[0].endswith(" | codex"), lines[0]
+    warm_spawns = _log_lines(git_log)
+    assert warm_spawns >= 1, "fake git never started during warmup"
     for i in range(3):
         _t, lines, _x = tree_from_reply(cg.request(read_result(
-            600 + i, {"uri": URI, "_meta": {STATE_META_KEY: stg}})),
+            620 + i, {"uri": URI, "_meta": {STATE_META_KEY: stg}})),
             "git ttl")
         assert "main ↑1↓2 +1 ~1 ✱1" in lines[0], \
             "%r (git spawns=%d)" % (lines[0], _log_lines(git_log))
     spawned = _log_lines(git_log)
-    assert spawned == 1, \
-        "git spawned %d times within 7s TTL (expected 1)" % spawned
-    assert "gitrepo" in lines[0] and lines[0].index("gitrepo") < lines[0].index("main") \
-        and lines[0].endswith(" | codex"), lines[0]
+    assert spawned == warm_spawns, \
+        "git spawned %d extra times within 7s TTL (warm=%d)" % (
+            spawned - warm_spawns, warm_spawns)
 
     fakebin2 = os.path.join(tmp, "fakebin2")
     os.makedirs(fakebin2)
     log2 = os.path.join(tmp, "git2.log")
     open(log2, "w").close()
     _write_exec(os.path.join(fakebin2, "git"),
-                "#!/usr/bin/env python3\n"
+                "#!" + sys.executable + "\n"
                 "import os, sys\n"
                 "open(os.environ['FAKE_GIT_LOG'], 'a').write('x\\n')\n"
                 "sys.stdout.buffer.write(b'# branch.head ma\\x1b[31min"
@@ -765,9 +778,13 @@ def test_render(spawn, base_env, home, tmp, script):
     genv2["PATH"] = fakebin2 + os.pathsep + base_env.get("PATH", "")
     genv2["FAKE_GIT_LOG"] = log2
     cg2 = spawn(genv2)
-    _t, lines, _x = tree_from_reply(cg2.request(read_result(
-        650, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(gdir, "Model")}})),
-        "git branch clean")
+    lines = ["", ""]
+    for attempt in range(3):
+        _t, lines, _x = tree_from_reply(cg2.request(read_result(
+            650 + attempt, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                gdir, "Model")}})), "git branch clean")
+        if "main" in lines[0]:
+            break
     assert "main" in lines[0], "branch not cleaned: %r" % (lines[0],)
     assert "\x1b" not in lines[0] and "\u202e" not in lines[0]
 
@@ -798,6 +815,53 @@ def test_render(spawn, base_env, home, tmp, script):
     assert "main" not in lines[0] and lines[0].endswith(" | codex"), lines[0]
     assert _log_lines(hang_log) >= 1, "fake git never started"
     assert_tag_gone(tag, 1.5, "git timeout")
+
+    # 9b) a transient timeout must not be cached: first git hangs 2s, later
+    #     runs recover; the next 1s reads must show git and spawn it again
+    recbin = os.path.join(tmp, "recbin")
+    os.makedirs(recbin)
+    rec_log = os.path.join(tmp, "rec.log")
+    open(rec_log, "w").close()
+    _write_exec(os.path.join(recbin, "git"),
+                "#!/bin/sh\n"
+                "printf 'x\\n' >> \"$FAKE_GIT_LOG\"\n"
+                "n=$(wc -l < \"$FAKE_GIT_LOG\" | tr -d ' ')\n"
+                "if [ \"$n\" -eq 1 ]; then sleep 2; exit 0; fi\n"
+                "printf '# branch.head main\\n# branch.ab +1 -2\\n'\n")
+    renv = dict(base_env)
+    renv["PATH"] = recbin + os.pathsep + base_env.get("PATH", "")
+    renv["FAKE_GIT_LOG"] = rec_log
+    crec = spawn(renv)
+    first_spawns = 0
+    for attempt in range(5):
+        t0 = time.monotonic()
+        _t, lines, _x = tree_from_reply(crec.request(read_result(
+            750 + attempt, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                gdir, "Model")}}), timeout=5.0), "transient timeout")
+        elapsed = time.monotonic() - t0
+        assert 0.5 <= elapsed <= 1.6, \
+            "transient timeout read took %.2fs (expect ~0.8s timeout)" % elapsed
+        assert "main" not in lines[0] and lines[0].endswith(" | codex"), lines[0]
+        first_spawns = _log_lines(rec_log)
+        if first_spawns >= 1:
+            break
+    assert first_spawns >= 1, \
+        "fake git never started for transient timeout (spawns=%d)" % first_spawns
+    for i in range(3):
+        time.sleep(1.0)
+        _t, lines, _x = tree_from_reply(crec.request(read_result(
+            760 + i, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                gdir, "Model")}}), timeout=5.0), "recover")
+        if i == 0:
+            assert "main" in lines[0], \
+                "git did not recover after transient timeout: %r (spawns=%d)" \
+                % (lines[0], _log_lines(rec_log))
+            assert _log_lines(rec_log) > first_spawns, \
+                "git spawn count did not increase after timeout: %d" \
+                % _log_lines(rec_log)
+        else:
+            assert "main" in lines[0], \
+                "git segment lost after recovery: %r" % (lines[0],)
 
     # 10) SIGTERM/SIGHUP/SIGINT while git is hung: rc 0, no orphan, no traceback
     for sig_name in ("SIGTERM", "SIGHUP", "SIGINT"):

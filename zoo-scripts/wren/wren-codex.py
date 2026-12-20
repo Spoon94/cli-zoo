@@ -77,6 +77,7 @@ _ESC_RE = re.compile(
 _BIDI_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200b]")
 
 # ---- git process and caches ----
+_SH_FAILED = object()   # sh() sentinel: timeout or spawn exception (not a normal exit)
 _GIT = None
 _GIT_CACHE = None
 _THREAD_STATE = None
@@ -239,7 +240,9 @@ def _git_child_setup(timeout):
 
 
 def sh(args, timeout):
-    """Run git in its own session; timeout/exception kills the whole tree."""
+    """Run git in its own session; timeout/exception kills the whole tree and
+    returns the _SH_FAILED sentinel so callers can tell it apart from a normal
+    exit (including a fast non-repo exit with rc 128 and empty stdout)."""
     global _GIT
     p = None
     try:
@@ -252,10 +255,10 @@ def sh(args, timeout):
         return out.strip()
     except subprocess.TimeoutExpired:
         _kill_git()
-        return ""
+        return _SH_FAILED
     except Exception:
         _kill_git()
-        return ""
+        return _SH_FAILED
     finally:
         _GIT = None
 
@@ -319,6 +322,10 @@ def _get_git(cwd, deadline):
         return None
     timeout = min(GIT_TIMEOUT_S, remaining)
     out = sh(["git", "-C", cwd, "status", "--porcelain=v2", "--branch"], timeout)
+    if out is _SH_FAILED:
+        # Timeout/exception: do NOT stamp the cache (a transient timeout must
+        # not hide git for 7s). Keep any stale value; the next read retries.
+        return stale
     result = _parse_git(out)
     _GIT_CACHE.put(cwd, (time.monotonic(), result))
     return result
