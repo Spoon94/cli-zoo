@@ -59,7 +59,7 @@ otter -h                         # 帮助
 
 ### [wren](./zoo-scripts/wren)
 
-wren 把两行 statusline（Dracula 配色）装到 5 个宿主：Claude Code（`cc`）、pi（`pi`）、Qoder CLI（`qc`）、opencode（`oc`）、Antigravity CLI（`agy`）。
+wren 把两行 statusline（Dracula 配色）装到 6 个宿主：Claude Code（`cc`）、pi（`pi`）、Qoder CLI（`qc`）、opencode（`oc`）、Antigravity CLI（`agy`）、Codex CLI（`codex`）。
 括号里是 `wren install` 的 target 名。
 wren 复制文件副本到宿主。安装完成后，宿主不再依赖本仓库的位置。
 
@@ -69,19 +69,22 @@ wren 复制文件副本到宿主。安装完成后，宿主不再依赖本仓库
 
 终端宽 ≥ 66 列时，wren 渲染宽档。终端宽 ≤ 65 列时，cc、pi 与 agy 渲染窄档。
 窄档用 3 类图标：`◈` 缓存命中率、`▂▄▆█` 上下文占用四分位、`⏱` 首片延迟。
-窄档覆盖 3 个宿主。qc 拿不到终端宽，oc 暂不实现。
+窄档覆盖 3 个宿主。qc 拿不到终端宽，oc 暂不实现，codex 没有 66/65 宽窄档（宽度由宿主 footer 布局）。
+
+codex 侧走 Codex CLI 的实验特性 `tui_extensions_statusline` 加长驻 MCP statusline provider（`wren-codex.py`）。
+执行 `wren install codex` 后需要重启 Codex TUI，在 `/experimental` 开启 Custom status line，再在 `/statusline` 选择 `wren-statusline` provider。
 
 ```bash
-./cli-zoo-install.sh wren            # 第一步：把 wren 装到 $PREFIX
-wren install [cc|pi|qc|oc|agy|all]   # 装到宿主。默认 all。幂等。别名：claude、qoder、opencode、antigravity
-wren uninstall [cc|pi|qc|oc|agy|all] # 卸载。默认 all
-wren -h                              # 显示帮助
+./cli-zoo-install.sh wren                  # 第一步：把 wren 装到 $PREFIX
+wren install [cc|pi|qc|oc|agy|codex|all]   # 装到宿主。默认 all。幂等。别名：claude、qoder、opencode、antigravity
+wren uninstall [cc|pi|qc|oc|agy|codex|all] # 卸载。默认 all
+wren -h                                    # 显示帮助
 ```
 
-装到 cc / qc / agy / oc 需要 python3，只装 pi 不需要。`all` 不检查宿主装没装：
-没装 Antigravity CLI、又不想让它凭空生成 `~/.gemini/antigravity-cli/settings.json`，就按 target 分开装。
+装到 cc / qc / agy / oc / codex 需要 python3，只装 pi 不需要。`all` 不检查宿主装没装：
+没装 Antigravity CLI 或 Codex CLI、又不想让它凭空生成 `~/.gemini/antigravity-cli/settings.json` 或写入 `~/.codex/config.toml`，就按 target 分开装（`cc`、`pi`、`qc`、`agy`、`oc`、`codex` 均可单独装）。
 
-五个宿主的差异、安装器细节、完整参数，见 [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md)；测试见 [docs/testing.md](./docs/testing.md)。
+六个宿主的差异、安装器细节、完整参数，见 [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md)；测试（207 条基线 + codex 新增用例，总数以 `.test_task/wren-test.md` 为准）见 [docs/testing.md](./docs/testing.md)。
 
 ## 安装与卸载
 
@@ -106,14 +109,15 @@ wren -h                              # 显示帮助
 | `qc` | Qoder CLI | `$QODER_CONFIG_DIR/wren-qc.py` | `settings.json` 的 `statusLine` |
 | `agy` | Antigravity CLI | `$AGY_CONFIG_DIR/wren-agy.py` | `settings.json` 的 `statusLine` |
 | `oc` | opencode | `<tui.json 同目录>/plugins/wren-oc.tsx`（连同 `wren-oc.ts`） | `tui.json` 的 `plugin` 数组 |
+| `codex` | Codex CLI | `$CODEX_HOME/wren-codex.py` | `config.toml` 的 `[features]`、`[mcp_servers.wren-statusline]` 与 `[tui]` |
 
-payload 默认落在 `~/.claude`、`~/.pi/agent/extensions`、`~/.qoder`、`~/.gemini/antigravity-cli`、`~/.config/opencode`。
-写入只动 `statusLine` / `plugin`，其余键与顺序原样保留。
+payload 默认落在 `~/.claude`、`~/.pi/agent/extensions`、`~/.qoder`、`~/.gemini/antigravity-cli`、`~/.config/opencode`、`~/.codex`。
+写入只动 `statusLine` / `plugin` / `config.toml` 里的三项 codex 键，其余键与顺序原样保留。
 
 **wren 卸载要先拆线再卸本体**，否则上表右两列的 payload 副本和配置接线会留下：
 
 ```bash
-wren uninstall              # 拆掉五个宿主的接线
+wren uninstall              # 拆掉六个宿主的接线
 ./cli-zoo-uninstall.sh wren # 再摘掉 wren 本体
 ```
 

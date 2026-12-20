@@ -59,7 +59,7 @@ Allowed values for `-c` (the `ALLOWED_TOOLS` allowlist): `claude`, `qodercli`, `
 
 ### [wren](./zoo-scripts/wren)
 
-wren installs a two-line statusline (Dracula color scheme) into 5 hosts: Claude Code (`cc`), pi (`pi`), Qoder CLI (`qc`), opencode (`oc`), Antigravity CLI (`agy`).
+wren installs a two-line statusline (Dracula color scheme) into 6 hosts: Claude Code (`cc`), pi (`pi`), Qoder CLI (`qc`), opencode (`oc`), Antigravity CLI (`agy`), Codex CLI (`codex`).
 The names in parentheses are the target names for `wren install`.
 wren copies the files to each host. After installation, the hosts no longer depend on the location of this repository.
 
@@ -69,19 +69,22 @@ wren copies the files to each host. After installation, the hosts no longer depe
 
 When the terminal is 66 columns wide or more, wren renders the wide tier. When it is 65 columns wide or less, cc, pi and agy render the narrow tier.
 The narrow tier uses 3 kinds of icons: `◈` cache hit rate, `▂▄▆█` context usage quartile, `⏱` time to first chunk.
-The narrow tier covers 3 hosts. qc cannot get the terminal width, and oc does not implement it yet.
+The narrow tier covers 3 hosts. qc cannot get the terminal width, oc does not implement it yet, and codex has no 66/65 wide/narrow tier (the host lays out the footer width directly).
+
+The codex side uses Codex CLI's experimental `tui_extensions_statusline` feature together with a long-lived MCP statusline provider (`wren-codex.py`).
+After `wren install codex`, restart the Codex TUI, enable Custom status line in `/experimental`, and select the `wren-statusline` provider in `/statusline`.
 
 ```bash
-./cli-zoo-install.sh wren            # Step 1: install wren into $PREFIX
-wren install [cc|pi|qc|oc|agy|all]   # Install to the hosts. Default: all. Idempotent. Aliases: claude, qoder, opencode, antigravity
-wren uninstall [cc|pi|qc|oc|agy|all] # Uninstall. Default: all
-wren -h                              # Show help
+./cli-zoo-install.sh wren                  # Step 1: install wren into $PREFIX
+wren install [cc|pi|qc|oc|agy|codex|all]   # Install to the hosts. Default: all. Idempotent. Aliases: claude, qoder, opencode, antigravity
+wren uninstall [cc|pi|qc|oc|agy|codex|all] # Uninstall. Default: all
+wren -h                                    # Show help
 ```
 
-Installing to cc / qc / agy / oc requires python3; installing pi alone does not. `all` does not check whether a host is installed:
-if Antigravity CLI is not installed and you do not want it to generate a `~/.gemini/antigravity-cli/settings.json` out of nowhere, install per target instead.
+Installing to cc / qc / agy / oc / codex requires python3; installing pi alone does not. `all` does not check whether a host is installed:
+if Antigravity CLI or Codex CLI is not installed and you do not want it to generate `~/.gemini/antigravity-cli/settings.json` or write `~/.codex/config.toml` out of nowhere, install per target instead (`cc`, `pi`, `qc`, `agy`, `oc`, `codex` can each be installed on their own).
 
-For the differences between the five hosts, installer details and the full arguments, see [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md); for tests, see [docs/testing.md](./docs/testing.md).
+For the differences between the six hosts, installer details and the full arguments, see [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md); for tests (207 baseline cases + codex cases, authoritative count in `.test_task/wren-test.md`), see [docs/testing.md](./docs/testing.md).
 
 ## Install and uninstall
 
@@ -106,14 +109,15 @@ At install time the installer checks that the source script exists and is execut
 | `qc` | Qoder CLI | `$QODER_CONFIG_DIR/wren-qc.py` | `statusLine` in `settings.json` |
 | `agy` | Antigravity CLI | `$AGY_CONFIG_DIR/wren-agy.py` | `statusLine` in `settings.json` |
 | `oc` | opencode | `<same directory as tui.json>/plugins/wren-oc.tsx` (together with `wren-oc.ts`) | The `plugin` array in `tui.json` |
+| `codex` | Codex CLI | `$CODEX_HOME/wren-codex.py` | `[features]`, `[mcp_servers.wren-statusline]` and `[tui]` in `config.toml` |
 
-The payloads land by default in `~/.claude`, `~/.pi/agent/extensions`, `~/.qoder`, `~/.gemini/antigravity-cli`, `~/.config/opencode`.
-The write touches only `statusLine` / `plugin`; all other keys and their order are preserved as they are.
+The payloads land by default in `~/.claude`, `~/.pi/agent/extensions`, `~/.qoder`, `~/.gemini/antigravity-cli`, `~/.config/opencode`, `~/.codex`.
+The write touches only `statusLine` / `plugin` / the three codex keys in `config.toml`; all other keys and their order are preserved as they are.
 
 **When uninstalling wren, remove the wiring first and then wren itself**, otherwise the payload copies and config wiring in the two right-hand columns of the table above are left behind:
 
 ```bash
-wren uninstall              # Remove the wiring from the five hosts
+wren uninstall              # Remove the wiring from the six hosts
 ./cli-zoo-uninstall.sh wren # Then remove wren itself
 ```
 

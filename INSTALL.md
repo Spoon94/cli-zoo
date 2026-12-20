@@ -9,7 +9,7 @@ This file is for automated agents. Human users, see [README.md](./README.md).
 | Dependency | Used by | Check |
 |------|--------|------|
 | bash | install scripts, tests | `command -v bash` |
-| python3 | wren's python payloads (`wren-cc.py` / `wren-qc.py` / `wren-agy.py`), the targeted JSONC editing of `tui.json(c)` on the opencode side, and the JSON assertions in the wren tests | `command -v python3` |
+| python3 | wren's python payloads (`wren-cc.py` / `wren-qc.py` / `wren-agy.py` / `wren-codex.py`), the targeted JSONC editing of `tui.json(c)` on the opencode side, the targeted TOML editing of `config.toml` on the codex side, and the JSON assertions in the wren tests | `command -v python3` |
 | claude | prerequisite check for otter tests T06+ (the otter tests exit 2 without it) | `command -v claude` |
 | git | the lazygit window in otter's layout, and wren's statusline git segment (the oc side runs `git status` itself) | `command -v git` |
 | node ≥ 22.18 (or 23.6) | only the 23 wren test cases that depend on node (T27-T32/T38/T40/T43/T46/T69-T73/T77-T78/T80/T96-T100, T105, T106; versions that execute `.ts` directly without a flag; 22.6-22.17 needs an explicit flag, which the probe does not add, so they SKIP); wren itself does not need it | `node -v` (the tests SKIP when missing, which does not count as FAIL) |
@@ -17,7 +17,7 @@ This file is for automated agents. Human users, see [README.md](./README.md).
 | tmux | all otter features; wren test T101 (real-device e2e) | `command -v tmux` |
 
 A missing node only makes those 23 wren test cases SKIP; a missing opencode or tmux only makes T101 SKIP; neither counts as FAIL. Without python3, the wren test script itself exits 2,
-and `wren install cc` / `wren install qc` / `wren install agy` / `wren install oc` exit 3 (`wren install pi` does not need python3).
+and `wren install cc` / `wren install qc` / `wren install agy` / `wren install oc` / `wren install codex` exit 3 (`wren install pi` does not need python3).
 
 ## Install
 
@@ -32,7 +32,7 @@ and `wren install cc` / `wren install qc` / `wren install agy` / `wren install o
 After installing the wren binary there is one more wiring step (it installs file copies and is idempotent):
 
 ```bash
-wren install            # install to all five hosts; or install per side with wren install cc / pi / qc / agy / oc (aliases claude / qoder / antigravity / opencode)
+wren install            # install to all six hosts; or install per side with wren install cc / pi / qc / agy / oc / codex (aliases claude / qoder / antigravity / opencode)
 ```
 
 This step writes the `statusLine` key of `$CLAUDE_SETTINGS` (only that key; it is backed up to `<settings>.wren-bak` on first change) and copies the payload to **`wren-cc` in the same directory as settings.json** and to `$PI_EXT_DIR/wren-pi.ts`. By default they land in `~/.claude/wren-cc` and `~/.pi/agent/extensions/wren-pi.ts`; redirect them with `CLAUDE_SETTINGS` / `PI_EXT_DIR` (changing the settings path changes where the payload lands). The qc side works the same way: the payload is copied to `$QODER_CONFIG_DIR/wren-qc.py` (default `~/.qoder`; redirect with `QODER_CONFIG_DIR` / `QODER_SETTINGS`), and `statusLine.command` is written as that absolute path.
@@ -44,10 +44,11 @@ see "Startup cost and shims" in `zoo-scripts/wren/README.md` for details). agy h
 (a leftover `false` makes the install a no-op); the user's existing sub-keys such as `padding` / `stack_with_default` are preserved. Uninstall removes only the
 `type` / `command` written by wren plus the default-equivalent `enabled:true`; `enabled:false` (turned off by the user) is preserved.
 
-`WREN_PYTHON` controls the interpreter used by the cc/qc/agy statusline commands: `off` writes the bare payload path (shebang),
-`auto` (default) bypasses a python3 pyenv shim by picking a real interpreter, and any other non-empty value is used as an absolute
-interpreter path (falling back to `auto` with a warning if unusable). `WREN_AGY_PYTHON`, when non-empty, overrides it for agy only.
-Uninstall recognizes both the fragment and the bare payload path. Test total: 207 cases (`Total: 207  Pass: 206  Fail: 0  Skip: 1` here).
+`WREN_PYTHON` controls the interpreter used by the cc/qc/agy/codex hosts: `off` writes the bare payload path (shebang);
+`auto` (default) bypasses a python3 pyenv shim by picking a real interpreter (on codex, bare payload path when there is no shim, or `command` + `args = ["-u", "<payload>"]` when a shim is detected);
+and any other non-empty value is used as an absolute interpreter path (falling back to `auto` with a warning if unusable; on codex this also writes `command` + `args`, never a shell fragment).
+`WREN_AGY_PYTHON`, when non-empty, overrides it for agy only.
+Uninstall recognizes both the fragment / `command+args` form and the bare payload path. Test total: 207 baseline cases + codex cases (see `.test_task/wren-test.md` for the authoritative count).
 
 The oc side has a different shape (opencode has no statusline command protocol): the two payloads (`wren-oc.tsx` + `wren-oc.ts`) are copied into **`<same directory as the tui config>/plugins/`**,
 and one entry `./plugins/wren-oc.tsx` is added to the `plugin` array of `tui.json` / `tui.jsonc`. By default they land in `~/.config/opencode`;
@@ -55,13 +56,21 @@ redirect with `OPENCODE_CONFIG_DIR` (the official redirect variable) or `OPENCOD
 The write is a targeted text-level edit: comments and layout are preserved, a multi-line array gets a line inserted before the first element, an inline array gets the entry inserted after `[`, so uninstalling restores it byte for byte;
 when `OPENCODE_TUI_CONFIG` is not set explicitly, an existing `tui.jsonc` takes precedence (if neither exists, a new `tui.json` is created).
 
+The codex side installs via Codex CLI's experimental MCP statusline provider (`wren install codex` / `wren uninstall codex`): the payload is copied to `$CODEX_HOME/wren-codex.py` (default `~/.codex`; redirect with `CODEX_HOME`).
+An embedded Python 3.8 text-level TOML editor merges into `$CODEX_HOME/config.toml` (preserving comments, layout and existing tables, dereferencing symlinks, backing up once to `$CODEX_HOME/config.toml.wren-bak`, and recording initial state in `$CODEX_HOME/.wren-codex-state.json`):
+`[features] tui_extensions_statusline = true`, `[mcp_servers.wren-statusline]` (`command` / optional `args`), and `[tui] status_line_provider = { server = "wren-statusline", tool = "statusline" }`.
+After installing, restart the Codex TUI, enable Custom status line in `/experimental`, and select `wren-statusline` in `/statusline`.
+Uninstall removes only keys still pointing at wren, restores `tui_extensions_statusline` to its pre-install state when untouched (conservative no-op if the sidecar is missing or corrupted), and cleans up the sidecar afterwards.
+
 ## Verify
 
 ```bash
-otter -h                                # otter installed
-wren -h                                 # wren binary installed
-bash .test_scripts/otter-test.sh        # expect: Total: 25  Pass: 25
-bash .test_scripts/wren-test.sh         # expect: Total: 207  Pass: 206  Fail: 0  Skip: 1 (23 SKIP without node, T101 SKIP without opencode/tmux, T183 SKIP without a system python < 3.10)
+otter -h                                                    # otter installed
+wren -h                                                     # wren binary installed
+bash .test_scripts/otter-test.sh                            # expect: Total: 25  Pass: 25
+bash .test_scripts/wren-test.sh                             # 207 baseline cases + codex cases (authoritative count in .test_task/wren-test.md; 23 SKIP without node, T101 SKIP without opencode/tmux, T183 SKIP without a system python < 3.10)
+python3 .test_scripts/wren-codex-test.py --protocol --ui --render --metrics
+python3 .test_scripts/wren-ch-verify.py --fixtures --host codex
 ```
 
 With wren installed you can feed it a statusline JSON as a smoke test:
@@ -94,12 +103,12 @@ P=zoo-scripts/wren/wren-oc.ts node -e 'import(process.env.P).then(m=>console.log
 ## Uninstall
 
 ```bash
-wren uninstall                          # remove the wiring from the five hosts first (idempotent)
+wren uninstall                          # remove the wiring from the six hosts first (idempotent; or per side e.g. wren uninstall codex)
 ./cli-zoo-uninstall.sh wren             # then remove the wren binary
 ./cli-zoo-uninstall.sh otter            # otter uninstalls directly
 ```
 
-The order matters: once `cli-zoo-uninstall.sh wren` removes the `$PREFIX/wren` symlink, `wren uninstall` has no entry point, leaving behind `~/.claude/wren-cc`, the `statusLine` in three settings files, `~/.pi/agent/extensions/wren-pi.ts`, `~/.qoder/wren-qc.py`, `~/.gemini/antigravity-cli/wren-agy.py` and the `statusLine` in its `settings.json`, `~/.config/opencode/plugins/wren-oc.{tsx,core.ts}` and the `plugin` entry in `tui.json(c)`. uninstall removes only the files wren installed itself; targets whose contents were modified are `left alone`.
+The order matters: once `cli-zoo-uninstall.sh wren` removes the `$PREFIX/wren` symlink, `wren uninstall` has no entry point, leaving behind `~/.claude/wren-cc`, the `statusLine` in three settings files, `~/.pi/agent/extensions/wren-pi.ts`, `~/.qoder/wren-qc.py`, `~/.gemini/antigravity-cli/wren-agy.py` and the `statusLine` in its `settings.json`, `~/.config/opencode/plugins/wren-oc.{tsx,core.ts}` and the `plugin` entry in `tui.json(c)`, and `~/.codex/wren-codex.py` along with the codex entries in `~/.codex/config.toml`. uninstall removes only the files wren installed itself; targets whose contents were modified are `left alone`.
 Uninstalling the oc side may leave an empty `"plugin": []` (the host treats it as no plugins). A deliberate trade-off: leave an empty array rather than delete a key from the user's config.
 
 ## Exit codes (wren)
