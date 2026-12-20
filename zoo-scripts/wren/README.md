@@ -308,16 +308,16 @@ Codex 0.177.4 的接入是实验特性 `tui_extensions_statusline` 加 MCP statu
 
 | 位置 | 来源与口径 |
 |------|------|
-| cwd / git / herdr | cwd 优先快照 `thread.workspace.cwd`，回退 `$CODEX_HOME/state_*.sqlite`；git 在 cwd 执行 `git status --porcelain=v2 --branch`，按 cwd 缓存 7 秒，子进程超时 ≤0.8 秒且瞬时超时不写负缓存；herdr 与其它宿主一致，用 `any(...)` 检查 `HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID`，任一存在即显示已提供字段。 |
+| cwd / git / herdr | cwd 优先快照 `thread.workspace.cwd`，回退 `$CODEX_HOME/state_*.sqlite`；git 在 cwd 执行 `git status --porcelain=v2 --branch`，按 cwd 缓存 7 秒（距最近活动超过 300 秒的空闲期改为 60 秒，任何活动立即恢复 7 秒），子进程超时 ≤0.8 秒且瞬时超时不写负缓存；herdr 与其它宿主一致，用 `any(...)` 检查 `HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID`，任一存在即显示已提供字段。 |
 | 模型 / 思考等级 / 徽标 | 模型从快照 `thread.model.display_name/id/provider` 回退 SQLite，思考等级取 `thread.model.reasoning_level` 回退 SQLite，宿主徽标固定为 `codex`。 |
-| 历史路径 | `CODEX_HOME = os.environ.get("CODEX_HOME") or ~/.codex` 是唯一根。`state_*.sqlite` 用 `mode=ro`、`busy_timeout=100ms`，先探测字段再读带 schema 版本的文件；rollout 由 SQLite 的 `threads.rollout_path` 定位，缺失时只在 `$CODEX_HOME/sessions/` 有界扫描，不使用没有 `rollout_path` 的 `session_index.jsonl`。 |
+| 历史路径 | `CODEX_HOME = os.environ.get("CODEX_HOME") or ~/.codex` 是唯一根。`state_*.sqlite` 用 `mode=ro`，全部库共享 0.25 秒查询预算（每连接 timeout 与 `busy_timeout` 取 `min(100ms, 剩余)`），先 `PRAGMA table_info(threads)` 探测字段（无 `threads` 或 `rollout_path` 跳过、缺列当 None，不按文件名版本白名单）；查询结果按 thread_id 缓存（命中 10 秒、未命中 2 秒；已命中的结果在 SQLite 文件变化时立即失效）。rollout 由 SQLite 的 `threads.rollout_path` 定位且必须 realpath 落在 `CODEX_HOME` 内；缺失或越界时只在 `$CODEX_HOME/sessions/` 有界扫描（受 read 截止时间约束、软链同样校验不越界），不使用没有 `rollout_path` 的 `session_index.jsonl`。rollout 文件被替换（dev/ino 变化或 mtime 回退）时重置解析状态。 |
 | ↑in / ↓out / R | Codex 的 `input_tokens` 是 gross input，包含 cached 与 cache_write；`↑in` 取 `other_input_tokens`，缺失时为 gross 减 cached 与 write，`↓out` 取 output，`R` 取 cached。 |
 | CH | 最近一次有效 `last_token_usage`：`cached_input_tokens / input_tokens`。有效记录要求数字非负、`input_tokens > 0` 且不小于 cached+write；按 D2，`session_cr + session_cw + last_cr + last_cw > 0` 才显示，门控通过且末次 cached 为 0 显示 `CH0.00%`，结果钳 `[0,100]`、两位小数半偶舍入。`token_count` 与 `token_usage_record` 并存时同语义取最新，不相加。 |
 | ctx% / 窗口 | 顺序是末次有效 `last_token_usage.input_tokens ÷ 窗口` → `postTokens` → 快照 `used_tokens / context_window_size` → `used_percentage`。窗口缺失就隐藏，不猜 200K，结果钳 `[0,100]`、两位小数半偶舍入；窗口与 CH 同源。 |
 | CPn / TTFT | CPn 计顶层 `compacted` 事件。TTFT 取最新完成 turn 的 `time_to_first_token_ms`，活动 turn 沿用上一完成 turn，切 thread 清空。 |
 | 时长 / cost | 时长是会话年龄，用 `created_at_ms` 或首条 `session_meta` 时间戳到 now，`age >= 0` 才显示。cost 只取快照可选字段，缺失即隐藏，绝不造数。 |
 | 宽度与 UI 上限 | provider 没有终端宽度通道，渲染树限制为 JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16；颜色只用 `statusline.d.ts` 允许的 token，单行按 120 display cells 自截断。 |
-| 资源与降级 | 单次 `resources/read` 总预算 ≤1.5 秒，其中 rollout 扫描 0.25 秒、SQLite 只读与 busy timeout 100ms、git ≤0.8 秒；内存状态 LRU 64，单行 >8 MiB 跳过，单行跳过上限 64 MiB，目标 RSS ≤40 MiB。数据故障返回上次树或最小两行合法 UI tree，只有协议级非法才报 JSON-RPC error；stdin EOF、BrokenPipe、TERM/HUP/INT 先清 git 进程组再 rc=0 退出。 |
+| 资源与降级 | 单次 `resources/read` 总预算 ≤1.5 秒，其中 rollout 扫描 0.25 秒、SQLite 只读共享 0.25 秒、sessions 回退同样受 1.5 秒截止时间约束、git ≤0.8 秒；内存状态 LRU 64，单行 >8 MiB 跳过，单行跳过上限 64 MiB，目标 RSS ≤40 MiB。数据故障返回上次树或最小两行合法 UI tree，只有协议级非法才报 JSON-RPC error；stdin EOF、BrokenPipe、TERM/HUP/INT 先清 git 进程组再 rc=0 退出。 |
 | 安装 / 卸载 | `wren install codex` 写 `[features] tui_extensions_statusline=true`、`[mcp_servers.wren-statusline]` 的 `command`/`args`、`[tui] status_line_provider={server="wren-statusline",tool="statusline"}`，首次备份 `config.toml.wren-bak`，首次写 sidecar `.wren-codex-state.json`，重装不覆盖。卸载只删自身键并在仍是安装值时还原 feature，缺失或损坏 sidecar 时保守不删。`WREN_PYTHON=auto` 复用 `pick_python`，无 shim 写 `command=payload` 并省略 args，有 shim 或显式路径写 `command+args`。安装后重启 TUI，在 `/experimental` 开启 Custom status line，再用 `/statusline` 选择 provider。 |
 
 ## 安装器行为
@@ -368,6 +368,8 @@ oc 侧：`install oc` 拷两个 payload（`wren-oc.tsx` + `wren-oc.ts`）到 `<t
 | `AGY_CONFIG_DIR` | `$HOME/.gemini/antigravity-cli` | Antigravity CLI 配置目录（settings 在这里的 `settings.json`，**不是** `~/.gemini/settings.json`） |
 | `AGY_SETTINGS` | `$AGY_CONFIG_DIR/settings.json` | agy 侧要改的 settings 文件（显式设置时优先级最高）；payload 落点 = 它同目录的 `wren-agy.py` |
 | `CODEX_HOME` | `$HOME/.codex` | Codex 配置、rollout、SQLite 与 provider 状态的根目录；所有 Codex 路径都从此变量派生。 |
+| `WREN_CODEX_GIT_IDLE_S` | （不设，300s） | 测试旋钮：空闲判定阈值（秒，钳在 `[0.01, 3600]`，非法回落 300） |
+| `WREN_CODEX_GIT_IDLE_TTL_S` | （不设，60s） | 测试旋钮：空闲期 git 缓存 TTL（秒，钳在 `[0.01, 3600]`，非法回落 60） |
 | `WREN_PYTHON` | `auto` | cc/qc/agy/codex 状态栏解释器：`off` = 裸脚本（走 shebang）；`auto` = 绕开 python3 shim 挑真解释器；其它非空值当作解释器绝对路径（不可用则告警并按 `auto` 继续） |
 | `WREN_AGY_PYTHON` | （不设） | agy 专用覆盖：非空时优先于 `WREN_PYTHON`（取值语义同上）；设成 `off` 可让 agy 单独走裸路径 |
 | `WREN_AGY_HARD_LIMIT` | （不设，3.0s） | agy 硬墙钟覆盖（秒，钳在 `[0.2, 4.0]`），测试专用 |

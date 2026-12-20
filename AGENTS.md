@@ -46,7 +46,7 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
 - **Caches**: `$WREN_CACHE_DIR` (default `~/.cache/wren`), keyed per host + transcript path, byte-offset
   incremental parsing, atomic tmp + `os.replace`. The cc ledger has `schema_ver = 2` (dedupes rows by
   `message.id`); qc/agy are `1`. Reject a cache unless `schema_ver` matches and every expected key exists.
-  All Codex state paths (`state_*.sqlite`, `sessions`/rollout, and caches) derive from `CODEX_HOME`, never a hard-coded `~/.codex`; rollout fallback scans only `$CODEX_HOME/sessions/` and does not use `session_index.jsonl`. Its schema-versioned `state_*.sqlite` files are probed before use.
+  All Codex state paths (`state_*.sqlite`, `sessions`/rollout, and caches) derive from `CODEX_HOME`, never a hard-coded `~/.codex`; rollout fallback scans only `$CODEX_HOME/sessions/` and does not use `session_index.jsonl`. Its schema-versioned `state_*.sqlite` files are probed before use (no filename-version whitelist). Test-only knobs `WREN_CODEX_GIT_IDLE_S` and `WREN_CODEX_GIT_IDLE_TTL_S` override the idle threshold and idle git TTL.
 - **Installer**: copies payloads (hosts never depend on this repo), only touches `statusLine`/`plugin`
   keys and Codex TOML keys, backs up settings once to `<settings>.wren-bak` (Codex uses
   `config.toml.wren-bak` plus `.wren-codex-state.json`), is idempotent, and uninstalls only its own
@@ -99,8 +99,11 @@ that cc/qc checkpoint under a 1s host cancel, Codex rotates more than 64 thread/
   and `last_*` reflect the breakpoint, not the file tail.
 - git runs in its own session; reap the whole process tree with `killpg` on timeout and on
   `SIGTERM`/`SIGHUP`/`SIGINT`, and give the child its own expiry (`alarm`) so a SIGKILLed parent
-  leaves no orphan. The Codex provider additionally keeps git at ≤0.8s, rollout at 0.25s, each
-  read at ≤1.5s, and SQLite in read-only mode with a 100ms busy timeout. Its LRU is capped at 64,
+  leaves no orphan. The Codex provider additionally keeps git at ≤0.8s (cache TTL 7s while active,
+  60s after 300s idle; any activity restores 7s), rollout at 0.25s, each read at ≤1.5s, SQLite in
+  read-only mode sharing one 0.25s budget across state_*.sqlite (per-connection timeout/busy_timeout
+  min(100ms, remaining)), sessions fallback bounded by the read deadline, and a thread lookup cache
+  (10s hit / 2s miss; hit entries invalidated when SQLite files change). Its LRU is capped at 64,
   RSS is ≤40 MiB, and after 100 reads rotating over 64 thread/cwd keys the RSS increase is ≤2 MiB.
   Codex test drivers use `start_new_session=True`, close stdin in `finally`, wait with a timeout, killpg on timeout,
   and finish with `ps` assertions for zero residual children and zero newly-created zombies.

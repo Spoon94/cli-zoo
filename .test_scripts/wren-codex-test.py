@@ -1286,6 +1286,127 @@ def test_metrics(spawn, base_env, home, tmp, script):
     except AssertionError as exc:
         c10_fail.append(str(exc))
 
+    # A4: thread lookup cache (miss TTL 2s, hit TTL 10s, switch immediate)
+    try:
+        ch = os.path.join(tmp, "c10-cache")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c10-cache"
+        site = os.path.join(tmp, "c10-cache-site")
+        os.makedirs(site, exist_ok=True)
+        connlog = os.path.join(tmp, "c10-conn.log")
+        open(connlog, "w").close()
+        with open(os.path.join(site, "sitecustomize.py"), "w") as fh:
+            fh.write("import os, sqlite3\n"
+                     "_orig = sqlite3.connect\n"
+                     "def _c(*a, **k):\n"
+                     "    p = os.environ.get('C10_CONN_LOG')\n"
+                     "    if p:\n"
+                     "        open(p, 'a').write('x\\n')\n"
+                     "    return _orig(*a, **k)\n"
+                     "sqlite3.connect = _c\n")
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        env["C10_CONN_LOG"] = connlog
+        env["PYTHONPATH"] = site + (os.pathsep + env["PYTHONPATH"]
+                                    if env.get("PYTHONPATH") else "")
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert "CH" not in l2, "A4 initial unknown thread: %r" % l2
+        assert _log_lines(connlog) == 0
+        rp = rollout_file(ch, tid)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10), ordinal=1)])
+        write_state_db(ch, [{"id": tid, "rollout_path": rp,
+                             "cwd": nogit, "model": "Model"}])
+        _l1, l2 = rd(c, tid)
+        assert "CH" not in l2, \
+            "A4 negative cache not used (miss TTL): %r" % l2
+        assert _log_lines(connlog) == 0, \
+            "A4 negative cache hit reopened sqlite: %d" % _log_lines(connlog)
+        time.sleep(2.1)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2, "A4 cache did not expire after 2s: %r" % l2
+        conns = _log_lines(connlog)
+        assert conns == 1, "A4 first resolve connections=%d" % conns
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2 and _log_lines(connlog) == conns, \
+            "A4 hit cache reopened sqlite: %r conns=%d" % (l2, _log_lines(connlog))
+        # DB path change invalidates the cached hit immediately
+        rp2 = rollout_file(ch, "t-c10-other")
+        write_ev(rp2, [ev_tc(U(1000, 300, 0, 10), U(1000, 300, 0, 10), ordinal=1)])
+        write_state_db(ch, [{"id": tid, "rollout_path": rp2,
+                             "cwd": nogit, "model": "Model"}])
+        _l1, l2 = rd(c, tid)
+        assert "CH30.00%" in l2, "A4 DB path change not refreshed: %r" % l2
+        # thread switch is immediate
+        tid2 = "t-c10-switch"
+        rp3 = rollout_file(ch, tid2)
+        write_ev(rp3, [ev_tc(U(1000, 400, 0, 10), U(1000, 400, 0, 10), ordinal=1)])
+        write_state_db(ch, [{"id": tid, "rollout_path": rp2,
+                             "cwd": nogit, "model": "Model"},
+                            {"id": tid2, "rollout_path": rp3,
+                             "cwd": nogit, "model": "Model"}])
+        _l1, l2 = rd(c, tid2)
+        assert "CH40.00%" in l2, "A4 thread switch not immediate: %r" % l2
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    # A5: idle git TTL backoff via test knobs (idle_after=0.2, idle_ttl=0.5)
+    try:
+        ch = os.path.join(tmp, "c10-gitidle")
+        os.makedirs(ch, exist_ok=True)
+        gdir = os.path.join(tmp, "c10-gitcwd")
+        os.makedirs(gdir, exist_ok=True)
+        fakebin = os.path.join(tmp, "c10-fakebin")
+        os.makedirs(fakebin, exist_ok=True)
+        glog = os.path.join(tmp, "c10-git.log")
+        open(glog, "w").close()
+        _write_exec(os.path.join(fakebin, "git"),
+                    "#!/bin/sh\n"
+                    "printf 'x\\n' >> \"$FAKE_GIT_LOG\"\n"
+                    "printf '# branch.head main\\n# branch.ab +1 -2\\n'\n")
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        env["PATH"] = fakebin + os.pathsep + env.get("PATH", "")
+        env["FAKE_GIT_LOG"] = glog
+        env["WREN_CODEX_GIT_IDLE_S"] = "0.2"
+        env["WREN_CODEX_GIT_IDLE_TTL_S"] = "0.5"
+        c = spawn(env)
+        ua = {"total": {"total_input_tokens": 1000, "output_tokens": 10,
+                        "cache_read_input_tokens": 900,
+                        "cache_write_input_tokens": 0}}
+        ub = {"total": {"total_input_tokens": 2000, "output_tokens": 20,
+                        "cache_read_input_tokens": 1800,
+                        "cache_write_input_tokens": 0}}
+
+        def read_git(usage):
+            st = snapshot(gdir, "Model", usage=usage)
+            _t, lines, _x = tree_from_reply(c.request(read_result(
+                _nid(), {"uri": URI, "_meta": {STATE_META_KEY: st}})),
+                "A5 git idle")
+            return lines
+
+        read_git(ua)
+        assert _log_lines(glog) == 1, "A5 first git spawn=%d" % _log_lines(glog)
+        time.sleep(0.3)
+        read_git(ua)
+        assert _log_lines(glog) == 1, "A5 idle TTL not applied yet: %d" % _log_lines(glog)
+        time.sleep(0.3)
+        read_git(ua)
+        assert _log_lines(glog) == 2, "A5 idle TTL did not expire: %d" % _log_lines(glog)
+        read_git(ub)
+        assert _log_lines(glog) == 2, \
+            "A5 activity did not restore active TTL: %d" % _log_lines(glog)
+        time.sleep(0.1)
+        read_git(ub)
+        assert _log_lines(glog) == 2, \
+            "A5 active window respawned git: %d" % _log_lines(glog)
+        time.sleep(0.45)
+        read_git(ub)
+        assert _log_lines(glog) == 3, \
+            "A5 idle TTL did not return after activity aged: %d" % _log_lines(glog)
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
     assert not c10_fail, "C10 metric failures: " + " | ".join(c10_fail)
 
 

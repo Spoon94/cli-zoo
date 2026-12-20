@@ -44,6 +44,10 @@ LINE_MAX_CELLS = 120             # display cells per rendered row (no width chan
 READ_BUDGET_S = 1.5              # whole resources/read handling
 GIT_TIMEOUT_S = 0.8              # single git status child
 GIT_TTL_S = 7.0                  # per-cwd git result cache (active)
+GIT_IDLE_AFTER_S = 300.0         # no activity for this long -> idle git TTL
+GIT_TTL_IDLE_S = 60.0            # per-cwd git cache TTL while idle
+THREAD_CACHE_HIT_S = 10.0        # resolved thread lookup cache TTL
+THREAD_CACHE_MISS_S = 2.0        # unresolved thread lookup cache TTL
 REAP_TIMEOUT_S = 0.5             # wait after killpg
 LRU_CAPACITY = 64                # thread and cwd state
 MAX_STDIN_LINE = 8 * 1024 * 1024  # single JSON-RPC input line
@@ -91,6 +95,10 @@ _GIT_CACHE = None
 _THREAD_STATE = None
 _ROLLOUT_STATE = None
 _LAST_TREE = None
+_THREAD_CACHE = None
+_LAST_ACTIVITY = time.monotonic()
+_LAST_USAGE_SIG = object()
+_UNSET = object()
 
 
 class _LRU(object):
@@ -130,6 +138,7 @@ def _default_cache():
 
 
 _CODEX_HOME = _default_cache()
+_CODEX_HOME_REAL = os.path.realpath(_CODEX_HOME)
 
 
 def _clean_text(v):
@@ -311,15 +320,39 @@ def _parse_git(out):
     return {"branch": branch, "ab": ab, "dmg": dmg, "text": text}
 
 
+def _env_float(name, default, lo, hi):
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v):
+        return default
+    return min(hi, max(lo, v))
+
+
+def _git_idle_after_s():
+    return _env_float("WREN_CODEX_GIT_IDLE_S", GIT_IDLE_AFTER_S, 0.01, 3600.0)
+
+
+def _git_idle_ttl_s():
+    return _env_float("WREN_CODEX_GIT_IDLE_TTL_S", GIT_TTL_IDLE_S, 0.01, 3600.0)
+
+
 def _get_git(cwd, deadline):
-    """7s per-cwd cache (LRU 64); respects the read deadline; skips if cwd is
-    not a directory and reuses a stale cached value when budget is short."""
+    """Per-cwd cache (LRU 64); TTL 7s while active, 60s after idle; respects
+    the read deadline; skips if cwd is not a directory and reuses a stale
+    cached value when budget is short."""
     global _GIT_CACHE
     if _GIT_CACHE is None:
         _GIT_CACHE = _LRU(LRU_CAPACITY)
     entry = _GIT_CACHE.get(cwd)
     now = time.monotonic()
-    if entry is not None and now - entry[0] < GIT_TTL_S:
+    idle = (now - _LAST_ACTIVITY) > _git_idle_after_s()
+    ttl = _git_idle_ttl_s() if idle else GIT_TTL_S
+    if entry is not None and now - entry[0] < ttl:
         return entry[1]
     stale = entry[1] if entry is not None else None
     remaining = deadline - time.monotonic()
@@ -454,7 +487,7 @@ def _rollout_in_codex_home(path):
     try:
         if not isinstance(path, str) or not path:
             return False
-        base = os.path.realpath(_CODEX_HOME)
+        base = _CODEX_HOME_REAL
         real = os.path.realpath(path)
         return (real.startswith(base + os.sep)
                 and os.path.isfile(real))
@@ -510,11 +543,37 @@ def _scan_sessions(thread_id, deadline):
     return best
 
 
+def _sqlite_sig():
+    out = []
+    try:
+        for db in sorted(glob.glob(os.path.join(_CODEX_HOME, "state_*.sqlite")),
+                         reverse=True):
+            try:
+                st = os.stat(db)
+                out.append((db, st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append((db, None, None))
+    except Exception:
+        pass
+    return tuple(out)
+
+
 def _resolve_thread(thread_id, deadline):
+    global _THREAD_CACHE
+    if _THREAD_CACHE is None:
+        _THREAD_CACHE = _LRU(LRU_CAPACITY)
+    if not isinstance(thread_id, str) or not thread_id:
+        return {"rollout_path": None, "cwd": None, "model": None,
+                "reasoning_effort": None, "created_at_ms": None}
+    entry = _THREAD_CACHE.get(thread_id)
+    now = time.monotonic()
+    if entry is not None:
+        ts, cached, found, sig = entry
+        ttl = THREAD_CACHE_HIT_S if found else THREAD_CACHE_MISS_S
+        if now - ts < ttl and (not found or sig == _sqlite_sig()):
+            return dict(cached)
     info = {"rollout_path": None, "cwd": None, "model": None,
             "reasoning_effort": None, "created_at_ms": None}
-    if not isinstance(thread_id, str) or not thread_id:
-        return info
     info.update(_sqlite_thread(thread_id, deadline))
     path = info.get("rollout_path")
     if not _rollout_in_codex_home(path):
@@ -524,6 +583,9 @@ def _resolve_thread(thread_id, deadline):
         info["rollout_path"] = found if _rollout_in_codex_home(found) else None
     else:
         info["rollout_path"] = path
+    hit = any(v is not None for v in info.values())
+    _THREAD_CACHE.put(thread_id, (time.monotonic(), dict(info), hit,
+                                  _sqlite_sig()))
     return info
 
 
@@ -668,7 +730,7 @@ def _apply_rollout_line(st, line):
 
 def _scan_rollout(path, thread_id, deadline):
     """Incremental 256 KiB rollout scan up to the per-read slice deadline."""
-    global _ROLLOUT_STATE
+    global _ROLLOUT_STATE, _LAST_ACTIVITY
     if _ROLLOUT_STATE is None:
         _ROLLOUT_STATE = _LRU(LRU_CAPACITY)
     st = _ROLLOUT_STATE.get(path)
@@ -754,6 +816,8 @@ def _scan_rollout(path, thread_id, deadline):
     except (OSError, TypeError, ValueError):
         pass
     st["offset"] = consumed
+    if consumed > offset:
+        _LAST_ACTIVITY = time.monotonic()
     _ROLLOUT_STATE.put(path, st)
     return st
 
@@ -1059,6 +1123,15 @@ def _render_snapshot(state, deadline):
     thread = state.get("thread")
     if not isinstance(thread, dict):
         return None
+    global _LAST_ACTIVITY, _LAST_USAGE_SIG
+    usage = thread.get("usage")
+    try:
+        sig = json.dumps(usage, sort_keys=True, default=str) if usage is not None else None
+    except Exception:
+        sig = None
+    if _LAST_USAGE_SIG is _UNSET or sig != _LAST_USAGE_SIG:
+        _LAST_USAGE_SIG = sig
+        _LAST_ACTIVITY = time.monotonic()
     workspace = thread.get("workspace")
     model_obj = thread.get("model")
     if not isinstance(model_obj, dict):
