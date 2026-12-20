@@ -291,3 +291,5 @@
 | 2026-12-21 | G4 最终终审 | 双通过 | north 在 5ebd034 上首次通过，lumen 对 5ebd034 退回 1 个 P1 与 2 个 P2；15500b7 修复后 north 复审通过，lumen 最终复审通过。最终头独立验证：herdr/窄档/超时/负缓存全 PASS，JSONC 0/23，TOML 0/40，六模式残余进程/进程组/僵尸均为 0，全量 214/213/0/1 |
 | 2026-12-21 | G3 | 已完成 | 按用户目标：C9 到 C12a、README 指标逐项文档、独立差分与最终双架构师复审均完成。下一步推送 `fix/wren-install-file-mode` 并以新 PR 等待用户审核，不合并、不推 main |
 | 2026-12-21 | 最终头确认（north） | 通过 | north 在 HEAD 16bc90c 上确认 15500b7 的 CRLF JSONC、sessions 候选、同 inode rollout 三处修复无新问题；独立证据闭环为 JSONC 0/23、TOML 0/40、六模式全 PASS、全量 214/213/0/1。north 与 lumen 均已在最终修复头通过 |
+| 2026-12-21 | Herdr Codex plugin 精确匹配 | 通过 | 提交 9277586：消费 Herdr Codex integration 上报的 `agent_session.value == thread.id`，精确命中优先，agent_session 缺失时回退现有 cwd/title 启发式；不自动安装或修改 Herdr plugin，不接管 Codex 启动。独立验证 exact/stale/nullsess/dupesess、herdr/窄档全 PASS；全量套件 214/213/0/1；JSONC 0/23、TOML 0/40 |
+| 2026-12-21 | PR17 更新 | 已推送 | PR #17 分支已包含 9277586，默认 Codex 入口不变。真实 Herdr plugin 双 TUI 门禁仍需人在两个同 cwd Codex TUI 中观察每个 thread 的 `agent_session.value` 与 pane 坐标是否分别对应 |
