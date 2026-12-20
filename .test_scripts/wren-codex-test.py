@@ -19,16 +19,19 @@ Each mode ends with a ps check for residual children and new zombies and
 prints that evidence line. Fixtures are synthetic and use a temp HOME/CODEX_HOME.
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAYLOAD = os.path.join(ROOT, "zoo-scripts", "wren", "wren-codex.py")
@@ -39,6 +42,7 @@ MAX_TREE_BYTES = 64 * 1024
 MAX_LEAF_BYTES = 16 * 1024
 MAX_NODES = 256
 MAX_DEPTH = 16
+LINE_MAX_CELLS = 120
 ALLOWED_COLORS = frozenset((
     "primary", "surface", "accent",
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
@@ -57,8 +61,12 @@ def ps_rows():
     for line in r.stdout.splitlines():
         parts = line.split(None, 3)
         if len(parts) == 4:
-            rows.append({"stat": parts[0], "pid": int(parts[1]),
-                         "ppid": int(parts[2]), "args": parts[3]})
+            try:
+                pid, ppid = int(parts[1]), int(parts[2])
+            except ValueError:
+                continue
+            rows.append({"stat": parts[0], "pid": pid,
+                         "ppid": ppid, "args": parts[3]})
     return rows
 
 
@@ -114,7 +122,14 @@ class Guard:
         marker_rows = [r for r in rows
                        if self.marker in r["args"] and "ps -axww" not in r["args"]]
         after_z = zombie_pids(rows)
-        new_z = sorted(after_z - self.baseline)
+        # Only zombies attributable to this run count: direct children of the
+        # test process or orphans reparented to init (ppid 1). The host has
+        # unrelated transient zombies under long-lived GUI processes.
+        me = os.getpid()
+        new_z = sorted(r["pid"] for r in rows
+                       if r["stat"].startswith("Z")
+                       and r["pid"] not in self.baseline
+                       and r["ppid"] in (1, me))
         alive = [p.pid for p in self.children if p.poll() is None]
         ok = not marker_rows and not new_z and not alive
         print("EVIDENCE: residual child processes=%d (marker=%s); "
@@ -195,11 +210,16 @@ class Client:
         return self.finished
 
 
-def snapshot(cwd, model, reasoning=None):
+def snapshot(cwd, model, reasoning=None, usage=None, thread_id=None):
     m = {"display_name": model}
     if reasoning is not None:
         m["reasoning_level"] = reasoning
-    return {"thread": {"workspace": {"cwd": cwd}, "model": m}}
+    thread = {"workspace": {"cwd": cwd}, "model": m}
+    if thread_id is not None:
+        thread["id"] = thread_id
+    if usage is not None:
+        thread["usage"] = usage
+    return {"thread": thread}
 
 
 def flatten_tree(tree):
@@ -272,11 +292,50 @@ def check_limits(tree, text):
             o = ord(ch)
             assert o >= 0x20 and not (0x7f <= o <= 0x9f), \
                 "control char U+%04X in tree text" % o
-            assert ch not in "\r\n\t  ", \
+            assert ch not in "\r\n\t\u2028\u2029", \
                 "line break not flattened in tree text"
     for color in colors:
         assert color in ALLOWED_COLORS or HEX_COLOR_RE.match(color or ""), \
             "disallowed color %r" % (color,)
+
+
+def dwidth(s):
+    w = 0
+    for ch in s:
+        w += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return w
+
+
+def tag_rows(tag):
+    return [r for r in ps_rows() if tag in r["args"] and "ps -axww" not in r["args"]]
+
+
+def assert_tag_gone(tag, timeout=1.5, label=""):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not tag_rows(tag):
+            return
+        time.sleep(0.05)
+    survivors = tag_rows(tag)
+    for row in survivors:
+        try:
+            os.kill(row["pid"], signal.SIGKILL)
+        except Exception:
+            try:
+                os.killpg(row["pid"], signal.SIGKILL)
+            except Exception:
+                pass
+    raise AssertionError("orphan survived %s: tag=%s pids=%s"
+                         % (label, tag, [r["pid"] for r in survivors]))
+
+
+def rss_kb(pid):
+    r = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)],
+                       capture_output=True, text=True, timeout=10)
+    try:
+        return int(r.stdout.strip())
+    except ValueError:
+        return -1
 
 
 def read_result(req_id, params):
@@ -297,6 +356,10 @@ def tree_from_reply(reply, label=""):
     tree = json.loads(text)
     lines = flatten_tree(tree)
     check_limits(tree, text)
+    for ln in lines:
+        assert dwidth(ln) <= LINE_MAX_CELLS, \
+            "%s line wider than %d cells: %d" % (label, LINE_MAX_CELLS,
+                                                 dwidth(ln))
     return tree, lines, text
 
 
@@ -423,7 +486,7 @@ def test_ui(client, home):
     r = client.request(read_result(1, {"uri": URI,
                                        "_meta": {STATE_META_KEY: snap}}))
     tree, lines, text = tree_from_reply(r, "normal")
-    assert lines[0] == "~/project/demo codex", "line1=%r" % (lines[0],)
+    assert lines[0] == "~/project/demo | codex", "line1=%r" % (lines[0],)
     assert "Test Model" in lines[1] and "high" in lines[1]
     assert " · " in lines[1]
 
@@ -432,7 +495,7 @@ def test_ui(client, home):
     r = client.request(read_result(2, {"uri": URI,
                                        "_meta": {STATE_META_KEY: snap2}}))
     _tree, lines2, _text = tree_from_reply(r, "no reasoning")
-    assert lines2[0] == "~/work codex"
+    assert lines2[0] == "~/work | codex"
     assert lines2[1] == "Solo Model", "line2=%r" % (lines2[1],)
 
     # oversized ASCII snapshot with ANSI, newline and tab: must be truncated,
@@ -469,11 +532,360 @@ def test_ui(client, home):
     assert lines5 == ["?", "codex"]
 
 
+
+def _write_exec(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(path, 0o755)
+
+
+def _log_lines(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return len([ln for ln in fh.read().splitlines() if ln.strip()])
+    except OSError:
+        return 0
+
+
+def test_render(spawn, base_env, home, tmp, script):
+    """C2 render/sanitize/git/resource checks."""
+    c = spawn(base_env)
+    rid = 1
+
+    def read_state(cl, state, req_id, label="render"):
+        params = {"uri": URI, "_meta": {STATE_META_KEY: state}}
+        return tree_from_reply(cl.request(read_result(req_id, params)), label)
+
+    # 1) control-character / bidi cleaning at the START of the field
+    clean_cases = [
+        ("\x1b Model", "Model"),                 # lone ESC
+        ("\x1b[31mModel\x1b[0m", "Model"),       # CSI
+        ("\x1b]0;title\x07Model", "Model"),      # OSC
+        ("\nModel", "Model"),                    # newline
+        ("\tModel", "Model"),                    # tab
+        ("\x07Model", "Model"),                  # BEL
+        ("\x7f\x80\x9fModel", "Model"),          # 0x7F..0x9F controls
+        ("Mo\x85del", "Mo del"),                 # U+0085 flattened
+        ("\u202eModel\u2066", "Model"),          # bidi controls
+        ("\u200bModel", "Model"),                # zero-width space
+        ("Mo\u2028del", "Mo del"),               # line separator flattened
+    ]
+    for evil, expected in clean_cases:
+        _t, lines, _x = read_state(c, snapshot(home + "/ctl", evil), rid,
+                                   "clean %r" % (evil,))
+        rid += 1
+        assert lines[1] == expected, \
+            "clean %r -> %r (want %r)" % (evil, lines[1], expected)
+        assert lines[0] == "~/ctl | codex", "line1=%r" % (lines[0],)
+    _t, lines, _x = read_state(
+        c, snapshot(home + "/\u202e/ctl", "Model"), rid, "cwd bidi")
+    rid += 1
+    assert lines[0] == "~//ctl | codex", "cwd bidi not stripped: %r" % (lines[0],)
+    assert "\u202e" not in lines[0]
+    _t, lines, _x = read_state(
+        c, snapshot(home + "/ctl", "A‌B‍C"), rid, "zwnj/zwj")
+    rid += 1
+    assert lines[1] == "A‌B‍C", "ZWNJ/ZWJ lost: %r" % (lines[1],)
+
+    # 2) herdr coordinates: any present shows, missing parts are empty
+    full_env = dict(base_env)
+    full_env.update({"HERDR_WORKSPACE_ID": "wX", "HERDR_TAB_ID": "t:3",
+                     "HERDR_PANE_ID": "p:7"})
+    ch = spawn(full_env)
+    _t, lines, _x = read_state(ch, snapshot(home + "/h", "Model"), 1, "herdr all")
+    assert lines[0] == "~/h | wX:3:7 | codex", lines[0]
+    pane_env = dict(base_env)
+    pane_env["HERDR_PANE_ID"] = "wC:t1:p5"
+    cp = spawn(pane_env)
+    _t, lines, _x = read_state(cp, snapshot(home + "/h", "Model"), 1, "herdr pane")
+    assert lines[0] == "~/h | p5 | codex", lines[0]
+    _t, lines, _x = read_state(c, snapshot(home + "/h", "Model"), rid, "herdr none")
+    rid += 1
+    assert lines[0] == "~/h | codex", "herdr leaked when unset: %r" % (lines[0],)
+
+    # 3) token accumulation: fallback gross-cached-write, other_input_tokens
+    #    precedence, non-negative integer sanitize, hidden without usage
+    tok_cases = [
+        ({"total": {"total_input_tokens": 500, "output_tokens": 20,
+                    "cache_read_input_tokens": 120,
+                    "cache_write_input_tokens": 80}},
+         "↑300 ↓20 | R120 | Model"),
+        ({"total": {"total_input_tokens": 500, "output_tokens": 20,
+                    "cache_read_input_tokens": 120,
+                    "cache_write_input_tokens": 80,
+                    "other_input_tokens": 40}},
+         "↑40 ↓20 | R120 | Model"),
+        ({"total": {"total_input_tokens": 100, "output_tokens": 5.9,
+                    "cache_read_input_tokens": 30,
+                    "cache_write_input_tokens": 10,
+                    "other_input_tokens": -7}},
+         "↑0 ↓5 | R30 | Model"),
+        ({"total": {"total_input_tokens": 100, "output_tokens": 5.9,
+                    "cache_read_input_tokens": 30,
+                    "cache_write_input_tokens": 10,
+                    "other_input_tokens": True}},
+         "↑60 ↓5 | R30 | Model"),
+        ({"total": {"total_input_tokens": 100, "output_tokens": 5.9,
+                    "cache_read_input_tokens": 30,
+                    "cache_write_input_tokens": 10,
+                    "other_input_tokens": "bad"}},
+         "↑60 ↓5 | R30 | Model"),
+    ]
+    for usage, expected in tok_cases:
+        _t, lines, _x = read_state(
+            c, snapshot(home + "/tok", "Model", usage=usage), rid, "tokens")
+        rid += 1
+        assert lines[1] == expected, "tokens %r -> %r (want %r)" % (
+            usage, lines[1], expected)
+    for usage in (None, {"total": "bad"}):
+        st = snapshot(home + "/tok", "Model", usage=usage)
+        if usage is None:
+            st["thread"].pop("usage", None)
+        _t, lines, _x = read_state(c, st, rid, "tokens hidden")
+        rid += 1
+        assert lines[1] == "Model", "usage missing not hidden: %r" % (lines[1],)
+
+    # 4) ctx%: used/window, clamp, half-even, hidden without a positive window
+    ctx_cases = [
+        ({"used_tokens": 50000, "context_window_size": 200000},
+         "25.00%/200K | Model"),
+        ({"used_tokens": 500000, "context_window_size": 200000},
+         "100.00%/200K | Model"),
+        ({"used_tokens": -5, "context_window_size": 200000},
+         "0.00%/200K | Model"),
+        ({"used_tokens": 1000, "context_window_size": 800000},
+         "0.12%/800K | Model"),
+        ({"used_tokens": 3000, "context_window_size": 800000},
+         "0.38%/800K | Model"),
+    ]
+    for context, expected in ctx_cases:
+        _t, lines, _x = read_state(
+            c, snapshot(home + "/ctx", "Model", usage={"context": context}),
+            rid, "ctx")
+        rid += 1
+        assert lines[1] == expected, "ctx %r -> %r (want %r)" % (
+            context, lines[1], expected)
+    for context in ({"used_tokens": 100}, {"used_tokens": 100,
+                                           "context_window_size": 0},
+                    {"used_tokens": 100, "context_window_size": -1},
+                    {"used_tokens": 100, "context_window_size": "200000"},
+                    {"context_window_size": 200000}):
+        _t, lines, _x = read_state(
+            c, snapshot(home + "/ctx", "Model", usage={"context": context}),
+            rid, "ctx hidden")
+        rid += 1
+        assert lines[1] == "Model", "ctx not hidden for %r: %r" % (
+            context, lines[1])
+
+    # 5) cost: shown when present, hidden when missing/invalid, never estimated
+    _t, lines, _x = read_state(
+        c, snapshot(home + "/cost", "Model",
+                    usage={"cost": {"total_cost_usd": 1.84}}), rid, "cost")
+    rid += 1
+    assert lines[1] == "Model | $1.84", lines[1]
+    for cost in (None, {"total_cost_usd": -1}, {"total_cost_usd": "x"}):
+        usage = {} if cost is None else {"cost": cost}
+        _t, lines, _x = read_state(
+            c, snapshot(home + "/cost", "Model", usage=usage), rid, "cost hidden")
+        rid += 1
+        assert lines[1] == "Model", "cost not hidden: %r" % (lines[1],)
+
+    # 6) full line2 order: tokens, R, ctx, model/reasoning, cost
+    usage = {"total": {"total_input_tokens": 500, "output_tokens": 20,
+                       "cache_read_input_tokens": 120,
+                       "cache_write_input_tokens": 80},
+             "context": {"used_tokens": 50000, "context_window_size": 200000},
+             "cost": {"total_cost_usd": 1.84}}
+    _t, lines, _x = read_state(
+        c, snapshot(home + "/full", "Model", "high", usage=usage), rid, "order")
+    rid += 1
+    assert lines[1] == ("↑300 ↓20 | R120 | 25.00%/200K | "
+                        "Model · high | $1.84"), lines[1]
+    assert lines[0] == "~/full | codex", lines[0]
+
+    # 7) oversized fields are truncated to LINE_MAX_CELLS, still two lines
+    huge_cwd = os.path.join(home, "\x1b[31m" + "A" * 70000 + "\nsecond")
+    _t, lines, _x = read_state(
+        c, snapshot(huge_cwd, "M" * 70000, "\t" + "R" * 70000), rid, "huge")
+    rid += 1
+    assert lines[0].startswith("~/") and "codex" in lines[0]
+    assert "A" * 5000 not in lines[0] and "M" * 5000 not in lines[1]
+    assert dwidth(lines[0]) <= LINE_MAX_CELLS
+    assert dwidth(lines[1]) <= LINE_MAX_CELLS
+    cjk_cwd = os.path.join(home, "目录" * 8000)
+    _t, lines, _x = read_state(
+        c, snapshot(cjk_cwd, "模型" * 8000, "思考" * 8000),
+        rid, "huge cjk")
+    rid += 1
+    assert "模型" in lines[1]
+    assert dwidth(lines[0]) <= LINE_MAX_CELLS and dwidth(lines[1]) <= LINE_MAX_CELLS
+
+    # 8) git: 7s per-cwd TTL, parse, sanitized branch
+    fakebin = os.path.join(tmp, "fakebin")
+    os.makedirs(fakebin)
+    git_log = os.path.join(tmp, "git.log")
+    open(git_log, "w").close()
+    _write_exec(os.path.join(fakebin, "git"),
+                "#!/bin/sh\n"
+                "printf 'x\\n' >> \"$FAKE_GIT_LOG\"\n"
+                "printf '# branch.head main\\n# branch.ab +1 -2\\n"
+                "? new.txt\\n"
+                "1 .D N... 100644 100644 100644 a a del.txt\\n"
+                "1 .M N... 100644 100644 100644 a a mod.txt\\n'\n")
+    genv = dict(base_env)
+    genv["PATH"] = fakebin + os.pathsep + base_env.get("PATH", "")
+    genv["FAKE_GIT_LOG"] = git_log
+    cg = spawn(genv)
+    gdir = os.path.join(tmp, "gitrepo")
+    os.makedirs(gdir)
+    stg = snapshot(gdir, "Model", thread_id="tg")
+    for i in range(3):
+        _t, lines, _x = tree_from_reply(cg.request(read_result(
+            600 + i, {"uri": URI, "_meta": {STATE_META_KEY: stg}})),
+            "git ttl")
+        assert "main ↑1↓2 +1 ~1 ✱1" in lines[0], \
+            "%r (git spawns=%d)" % (lines[0], _log_lines(git_log))
+    spawned = _log_lines(git_log)
+    assert spawned == 1, \
+        "git spawned %d times within 7s TTL (expected 1)" % spawned
+    assert "gitrepo" in lines[0] and lines[0].index("gitrepo") < lines[0].index("main") \
+        and lines[0].endswith(" | codex"), lines[0]
+
+    fakebin2 = os.path.join(tmp, "fakebin2")
+    os.makedirs(fakebin2)
+    log2 = os.path.join(tmp, "git2.log")
+    open(log2, "w").close()
+    _write_exec(os.path.join(fakebin2, "git"),
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "open(os.environ['FAKE_GIT_LOG'], 'a').write('x\\n')\n"
+                "sys.stdout.buffer.write(b'# branch.head ma\\x1b[31min"
+                "\\xe2\\x80\\xae\\n')\n")
+    genv2 = dict(base_env)
+    genv2["PATH"] = fakebin2 + os.pathsep + base_env.get("PATH", "")
+    genv2["FAKE_GIT_LOG"] = log2
+    cg2 = spawn(genv2)
+    _t, lines, _x = tree_from_reply(cg2.request(read_result(
+        650, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(gdir, "Model")}})),
+        "git branch clean")
+    assert "main" in lines[0], "branch not cleaned: %r" % (lines[0],)
+    assert "\x1b" not in lines[0] and "\u202e" not in lines[0]
+
+    # 9) hung git: ~0.8s timeout hides git, no orphan grandchild
+    hangbin = os.path.join(tmp, "hangbin")
+    os.makedirs(hangbin)
+    hang_log = os.path.join(tmp, "hang.log")
+    open(hang_log, "w").close()
+    _write_exec(os.path.join(hangbin, "git"),
+                "#!/bin/sh\n"
+                "printf 'x\\n' >> \"$FAKE_GIT_LOG\"\n"
+                + shlex.quote(sys.executable)
+                + " -c 'import time; time.sleep(60)' \"$FAKE_GIT_TAG\" &\n"
+                "sleep 60\n")
+    tag = "codexhang-%d-timeout" % os.getpid()
+    henv = dict(base_env)
+    henv["PATH"] = hangbin + os.pathsep + base_env.get("PATH", "")
+    henv["FAKE_GIT_LOG"] = hang_log
+    henv["FAKE_GIT_TAG"] = tag
+    chg = spawn(henv)
+    t0 = time.monotonic()
+    _t, lines, _x = tree_from_reply(chg.request(read_result(
+        700, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(gdir, "Model")}}),
+        timeout=5.0), "hung git")
+    elapsed = time.monotonic() - t0
+    assert 0.5 <= elapsed <= 1.5, \
+        "hung git read took %.2fs (expect ~0.8s timeout)" % elapsed
+    assert "main" not in lines[0] and lines[0].endswith(" | codex"), lines[0]
+    assert _log_lines(hang_log) >= 1, "fake git never started"
+    assert_tag_gone(tag, 1.5, "git timeout")
+
+    # 10) SIGTERM/SIGHUP/SIGINT while git is hung: rc 0, no orphan, no traceback
+    for sig_name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        sig = getattr(signal, sig_name)
+        st = "codexhang-%d-%s" % (os.getpid(), sig_name)
+        senv = dict(henv)
+        senv["FAKE_GIT_TAG"] = st
+        cs = spawn(senv)
+        cs.send_obj(read_result(800, {"uri": URI,
+                                      "_meta": {STATE_META_KEY: snapshot(
+                                          gdir, "Model")}}))
+        deadline = time.time() + 3.0
+        while time.time() < deadline and not tag_rows(st):
+            time.sleep(0.02)
+        assert tag_rows(st), "hung git did not start for %s" % sig_name
+        os.kill(cs.p.pid, sig)
+        fin = cs.finish(timeout=5.0)
+        assert not fin["timed_out"], "%s: server did not exit" % sig_name
+        assert fin["rc"] == 0, "%s: rc=%r (want 0)" % (sig_name, fin["rc"])
+        assert fin["stderr"] == b"", "%s: stderr=%r" % (sig_name, fin["stderr"])
+        assert_tag_gone(st, 1.5, sig_name)
+
+    # 11) LRU: 70 threads/cwds evict oldest, cached tail stays; RSS bounded
+    spec = importlib.util.spec_from_file_location("wren_codex_under_test", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    lru = mod._LRU(64)
+    for i in range(70):
+        lru.put("k%d" % i, i)
+    assert len(lru) == 64 and lru.get("k0") is None and lru.get("k69") == 69, \
+        "module LRU is not bounded at 64"
+
+    lru_log = os.path.join(tmp, "lru.log")
+    open(lru_log, "w").close()
+    lru_env = dict(genv)
+    lru_env["FAKE_GIT_LOG"] = lru_log
+    cl = spawn(lru_env)
+    dirs1 = [os.path.join(tmp, "lru1", "d%d" % i) for i in range(70)]
+    dirs2 = [os.path.join(tmp, "lru2", "d%d" % i) for i in range(70)]
+    for d in dirs1 + dirs2:
+        os.makedirs(d)
+    for i, d in enumerate(dirs1):
+        _t, lines, _x = tree_from_reply(cl.request(read_result(
+            1000 + i, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                d, "Model", thread_id="t%d" % i)}})), "lru")
+        assert "main" in lines[0]
+    assert _log_lines(lru_log) == 70, "70 unique cwds spawned %d gits" \
+        % _log_lines(lru_log)
+    tree_from_reply(cl.request(read_result(
+        1200, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+            dirs1[0], "Model", thread_id="t0")}})), "lru evict")
+    n2 = _log_lines(lru_log)
+    assert n2 == 71, "evicted cwd #0 reused cache (spawns=%d)" % n2
+    tree_from_reply(cl.request(read_result(
+        1201, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+            dirs1[-1], "Model", thread_id="t69")}})), "lru hit")
+    n3 = _log_lines(lru_log)
+    assert n3 == 71, "cached cwd #69 respawned git (spawns=%d)" % n3
+    rss1 = rss_kb(cl.p.pid)
+    for i, d in enumerate(dirs2):
+        tree_from_reply(cl.request(read_result(
+            1300 + i, {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                d, "Model", thread_id="u%d" % i)}})), "lru2")
+    rss2 = rss_kb(cl.p.pid)
+    assert rss1 > 0 and rss2 > 0, "could not read server RSS"
+    assert rss2 - rss1 <= 4096, \
+        "RSS grew %d KiB over 70 more LRU reads" % (rss2 - rss1)
+    print("RSS LRU evidence: %d KiB -> %d KiB after 70 more threads/cwds"
+          % (rss1, rss2))
+
+    # 12) stdin line > 8 MiB: -32600, line discarded, server keeps serving
+    co = spawn(base_env)
+    pad = b"x" * (8 * 1024 * 1024 + 1024)
+    co.send_raw(b'{"jsonrpc":"2.0","id":1,"method":"ping","pad":"'
+                + pad + b'"}\n')
+    r = co.read_line(timeout=10.0)
+    assert r.get("error", {}).get("code") == -32600 and r.get("id") is None, \
+        "overlong stdin line reply %r" % (r,)
+    r2 = co.request({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+    assert r2.get("id") == 2 and r2.get("result") == {} and "error" not in r2, \
+        "server did not keep serving after overlong line: %r" % (r2,)
+
+
 def run_mode(mode):
     tmp = tempfile.mkdtemp(prefix="wren-codex-test-")
     failures = []
+    clients = []
     guard = None
-    client = None
     try:
         home = os.path.join(tmp, "home")
         codex_home = os.path.join(tmp, "codex-home")
@@ -482,34 +894,44 @@ def run_mode(mode):
         script = os.path.join(tmp, "wren-codex.py")
         shutil.copy2(PAYLOAD, script)
         env = dict(os.environ)
+        for key in list(env):
+            if key.startswith("HERDR_") or key.startswith("WREN_"):
+                env.pop(key, None)
         env["HOME"] = home
         env["CODEX_HOME"] = codex_home
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-        env.pop("WREN_CACHE_DIR", None)
         guard = Guard(script)
-        client = Client(guard, script, env)
+
+        def spawn(child_env):
+            client = Client(guard, script, child_env)
+            clients.append(client)
+            return client
+
         try:
             if mode == "protocol":
-                test_protocol(client, home)
+                test_protocol(spawn(env), home)
+            elif mode == "ui":
+                test_ui(spawn(env), home)
             else:
-                test_ui(client, home)
-            fin = client.finish()
-            if fin["timed_out"]:
-                raise AssertionError("payload did not exit after stdin EOF")
-            if fin["rc"] != 0:
-                raise AssertionError("payload rc=%r" % (fin["rc"],))
-            if fin["stderr"]:
-                raise AssertionError("payload wrote stderr: %r" % (fin["stderr"],))
-            if fin["extra"]:
-                raise AssertionError("unexpected extra stdout: %r" % (fin["extra"],))
+                test_render(spawn, env, home, tmp, script)
         except AssertionError as exc:
             failures.append(str(exc))
         finally:
-            if client.p.poll() is None:
+            for idx, client in enumerate(clients):
                 try:
-                    client.finish()
-                except Exception:
-                    pass
+                    fin = client.finish()
+                except Exception as exc:
+                    failures.append("client %d finish failed: %s" % (idx, exc))
+                    continue
+                if fin["timed_out"]:
+                    failures.append("client %d did not exit" % idx)
+                if fin["rc"] != 0:
+                    failures.append("client %d rc=%r" % (idx, fin["rc"]))
+                if fin["stderr"]:
+                    failures.append("client %d stderr=%r" % (idx, fin["stderr"]))
+                if fin["extra"]:
+                    failures.append("client %d extra stdout=%r"
+                                    % (idx, fin["extra"]))
     finally:
         if guard is not None:
             if not guard.evidence():
@@ -524,14 +946,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--protocol", action="store_true")
     ap.add_argument("--ui", action="store_true")
+    ap.add_argument("--render", action="store_true")
     args = ap.parse_args()
     modes = []
     if args.protocol:
         modes.append("protocol")
     if args.ui:
         modes.append("ui")
+    if args.render:
+        modes.append("render")
     if not modes:
-        ap.error("choose --protocol and/or --ui")
+        ap.error("choose --protocol, --ui and/or --render")
     try:
         for mode in modes:
             run_mode(mode)
