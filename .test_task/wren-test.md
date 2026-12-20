@@ -245,6 +245,7 @@
 | T211 | codex 安装机检 | `--install`：临时 CODEX_HOME 全场景（合并/CRLF/>40 行/重复键/损坏 TOML/off/shim/绝对路径/幂等/用户改值/损坏 sidecar/symlink；切换解释器重装重写 sidecar、卸载不残留 MCP 配置、同解释器重复安装 sidecar 字节不变） | PASS --install、零残留证据（**codex-install-check**） |
 | T212 | codex 信号 | `--signals`：假 git 挂起 + 标记孙进程超时与 TERM/HUP/INT；SQLite 排他锁；坏 JSON；截断；stdin EOF | 全部 rc0、合法两行树、stderr 无 traceback、无孤儿/僵尸（**codex-signals**） |
 | T213 | codex 资源 | `--render`：净化/herdr/token/ctx/成本、git TTL、0.8s 超时、三信号、LRU 70 与 RSS、8 MiB 行 | PASS --render、RSS 有界、零残留/零新增僵尸（**codex-resource**） |
+| T214 | 安装器 | 把 cc/qc/agy 的 settings.json、oc 的 tui.json、codex 的 config.toml 权限设 600 后分别 install；再 uninstall codex | 重写后权限仍为 600（cc/qc/agy/oc/codex 安装与 codex 卸载均保留 600；**install-file-mode**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 213 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 214 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -6821,6 +6821,39 @@ if [[ $t213_rc == 0 ]] \
     pass T213 "[codex-resource] sanitizer/herdr/tokens/ctx/cost, git TTL/0.8s timeout, 3 signals, LRU 70 + RSS, 8MiB stdin line"
 else
     fail T213 "rc=$t213_rc $(tail -2 "$BOX/t213.out" | tr '\n' ' ')"
+fi
+
+
+# ============================================================
+# T214: 安装器重写已有文件时保留权限（settings.json / tui.json / config.toml 600 → 600）
+# ============================================================
+new_box
+t214_ok=1; t214_note=""
+printf '{}\n' >"$SETTINGS"
+printf '{}\n' >"$QODER_SETTINGS"
+printf '{}\n' >"$AGY_SETTINGS"
+printf '{"plugin": []}\n' >"$OCCONF"
+printf '[features]\n' >"$CODEX/config.toml"
+t214_chmod() { python3 -c 'import os, sys; os.chmod(sys.argv[1], 0o600)' "$1"; }
+t214_perm() { python3 -c 'import os, sys; print("%o" % (os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+t214_chmod "$SETTINGS"; t214_chmod "$QODER_SETTINGS"; t214_chmod "$AGY_SETTINGS"
+t214_chmod "$OCCONF"; t214_chmod "$CODEX/config.toml"
+run_wrenx WREN_PYTHON=off -- install cc
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$SETTINGS")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [cc rc=$WREN_EXIT mode=$(t214_perm "$SETTINGS")]"; }
+run_wrenx WREN_PYTHON=off -- install qc
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$QODER_SETTINGS")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [qc rc=$WREN_EXIT mode=$(t214_perm "$QODER_SETTINGS")]"; }
+run_wrenx WREN_PYTHON=off -- install agy
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$AGY_SETTINGS")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [agy rc=$WREN_EXIT mode=$(t214_perm "$AGY_SETTINGS")]"; }
+run_wrenx WREN_PYTHON=off -- install oc
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$OCCONF")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [oc rc=$WREN_EXIT mode=$(t214_perm "$OCCONF")]"; }
+run_wrenx WREN_PYTHON=off -- install codex
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$CODEX/config.toml")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [codex rc=$WREN_EXIT mode=$(t214_perm "$CODEX/config.toml")]"; }
+run_wren uninstall codex
+[[ "$WREN_EXIT" == "0" && "$(t214_perm "$CODEX/config.toml")" == "600" ]] || { t214_ok=0; t214_note="$t214_note [codex-un rc=$WREN_EXIT mode=$(t214_perm "$CODEX/config.toml")]"; }
+if [[ $t214_ok -eq 1 ]]; then
+    pass T214 "installer preserves 600 mode on settings.json (cc/qc/agy), tui.json (oc) and config.toml (codex install+uninstall)"
+else
+    fail T214 "$t214_note"
 fi
 
 # ---------- 汇总 ----------

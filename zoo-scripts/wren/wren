@@ -191,6 +191,10 @@ try:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
+    try:
+        os.chmod(tmp, os.stat(path).st_mode)
+    except OSError:
+        pass
     os.replace(tmp, path)
 except OSError as exc:
     fail("cannot write %s: %s" % (path, exc.strerror or exc))
@@ -253,6 +257,10 @@ try:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
+    try:
+        os.chmod(tmp, os.stat(path).st_mode)
+    except OSError:
+        pass
     os.replace(tmp, path)
 except OSError:
     sys.exit(0)
@@ -511,6 +519,10 @@ try:
             tmp = path + ".wren-tmp"
             with open(tmp, "w", encoding="utf-8", newline="") as fh:
                 fh.write(body)
+            try:
+                os.chmod(tmp, os.stat(path).st_mode)
+            except OSError:
+                pass
             os.replace(tmp, path)
         print("removed")
         sys.exit(0)
@@ -563,6 +575,10 @@ try:
     tmp = path + ".wren-tmp"
     with open(tmp, "w", encoding="utf-8", newline="") as fh:
         fh.write(body)
+    try:
+        os.chmod(tmp, os.stat(path).st_mode)
+    except OSError:
+        pass
     os.replace(tmp, path)
     print(backup)
     sys.exit(0)
@@ -1351,6 +1367,10 @@ if mode == "write":
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(state, fh, ensure_ascii=False, indent=2)
             fh.write("\n")
+        try:
+            os.chmod(tmp, os.stat(sidecar_path).st_mode)
+        except OSError:
+            pass
         os.replace(tmp, sidecar_path)
 
     backup = ""
@@ -1369,6 +1389,10 @@ if mode == "write":
             tmp = resolved + ".wren-tmp"
             with open(tmp, "w", encoding="utf-8", newline="") as fh:
                 fh.write(new_text)
+            try:
+                os.chmod(tmp, os.stat(resolved).st_mode)
+            except OSError:
+                pass
             os.replace(tmp, resolved)
         if not sidecar_exists:
             _write_sidecar({
@@ -1471,6 +1495,10 @@ if mode == "uninstall":
             tmp = resolved + ".wren-tmp"
             with open(tmp, "w", encoding="utf-8", newline="") as fh:
                 fh.write(new_text)
+            try:
+                os.chmod(tmp, os.stat(resolved).st_mode)
+            except OSError:
+                pass
             os.replace(tmp, resolved)
     except OSError as exc:
         fail("cannot write %s: %s" % (cfg_path, exc.strerror or exc))

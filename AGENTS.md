@@ -56,7 +56,7 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
 ## Tests and acceptance
 
 ```bash
-bash .test_scripts/wren-test.sh                       # 213 cases; expect Total: 213  Pass: 212  Fail: 0  Skip: 1
+bash .test_scripts/wren-test.sh                       # 214 cases; expect Total: 214  Pass: 213  Fail: 0  Skip: 1
 bash .test_scripts/otter-test.sh                      # 25 cases
 python3 .test_scripts/wren-ch-verify.py --fixtures    # independent CH/ctx reference (currently 48 scenarios)
 python3 .test_scripts/wren-ch-verify.py --live        # read-only scan of real local sessions (24 rows)
@@ -73,7 +73,7 @@ orphan zombies, and re-runs the git-tree cleanup check on timeout and TERM/HUP/I
 that cc/qc checkpoint under a 1s host cancel, Codex rotates more than 64 thread/cwd entries without exceeding its LRU/RSS budget, and that a 50 MiB single line is skipped whole.
 
 - Case catalog: `.test_task/wren-test.md`.
-- **When adding a case**: take the next number (`T214` onwards), append a row to the catalog, and sync
+- **When adding a case**: take the next number (`T215` onwards), append a row to the catalog, and sync
   the total everywhere it appears: the header of `.test_scripts/wren-test.sh`, `docs/testing.md`,
   `INSTALL.md` and `INSTALL.zh-CN.md`, `docs/wren-card.svg` and `docs/wren-card.zh-CN.svg`, and
   `zoo-scripts/wren/README.md`.

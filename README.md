@@ -84,7 +84,7 @@ wren -h                                    # Show help
 Installing to cc / qc / agy / oc / codex requires python3; installing pi alone does not. `all` does not check whether a host is installed:
 if Antigravity CLI or Codex CLI is not installed and you do not want it to generate `~/.gemini/antigravity-cli/settings.json` or write `~/.codex/config.toml` out of nowhere, install per target instead (`cc`, `pi`, `qc`, `agy`, `oc`, `codex` can each be installed on their own).
 
-For the differences between the six hosts, installer details and the full arguments, see [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md); for tests (207 baseline cases + codex cases, authoritative count in `.test_task/wren-test.md`), see [docs/testing.md](./docs/testing.md).
+For the differences between the six hosts, installer details and the full arguments, see [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md); for tests (214 cases, authoritative count in `.test_task/wren-test.md`), see [docs/testing.md](./docs/testing.md).
 
 ## Install and uninstall
 

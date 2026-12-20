@@ -84,7 +84,7 @@ wren -h                                    # 显示帮助
 装到 cc / qc / agy / oc / codex 需要 python3，只装 pi 不需要。`all` 不检查宿主装没装：
 没装 Antigravity CLI 或 Codex CLI、又不想让它凭空生成 `~/.gemini/antigravity-cli/settings.json` 或写入 `~/.codex/config.toml`，就按 target 分开装（`cc`、`pi`、`qc`、`agy`、`oc`、`codex` 均可单独装）。
 
-六个宿主的差异、安装器细节、完整参数，见 [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md)；测试（207 条基线 + codex 新增用例，总数以 `.test_task/wren-test.md` 为准）见 [docs/testing.md](./docs/testing.md)。
+六个宿主的差异、安装器细节、完整参数，见 [zoo-scripts/wren/README.md](./zoo-scripts/wren/README.md)；测试（214 条用例，总数以 `.test_task/wren-test.md` 为准）见 [docs/testing.md](./docs/testing.md)。
 
 ## 安装与卸载
 
