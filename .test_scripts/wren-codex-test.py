@@ -19,6 +19,7 @@ Each mode ends with a ps check for residual children and new zombies and
 prints that evidence line. Fixtures are synthetic and use a temp HOME/CODEX_HOME.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -927,6 +928,309 @@ def test_metrics(spawn, base_env, home, tmp, script):
           "CH50.00% from CODEX_HOME")
 
 
+
+def _run_installer(ig, wren_copy, args, env, wren_python=None, timeout=20):
+    e = dict(env)
+    e.pop("WREN_PYTHON", None)
+    if wren_python is not None:
+        e["WREN_PYTHON"] = wren_python
+    p = ig.spawn(["bash", wren_copy] + list(args), e)
+    timed_out = False
+    out = b""
+    err = b""
+    try:
+        out, err = p.communicate(input=b"", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except Exception:
+                pass
+        try:
+            out, err = p.communicate(timeout=3)
+        except Exception:
+            pass
+    finally:
+        try:
+            if p.stdin is not None:
+                p.stdin.close()
+        except Exception:
+            pass
+    return p.returncode, out.decode("utf-8", "replace"), \
+        err.decode("utf-8", "replace"), timed_out
+
+
+def test_install(spawn, base_env, home, tmp, script):
+    wren_dir = os.path.join(tmp, "installer-src")
+    shutil.copytree(os.path.join(ROOT, "zoo-scripts", "wren"), wren_dir,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    wren_copy = os.path.join(wren_dir, "wren")
+    ig = Guard(wren_copy)
+    prefix = os.path.join(tmp, "prefix")
+
+    def env_for(ch, extra_path=None):
+        e = dict(base_env)
+        e["CODEX_HOME"] = ch
+        e["PREFIX"] = prefix
+        if extra_path:
+            e["PATH"] = extra_path + os.pathsep + e.get("PATH", "")
+        return e
+
+    def call(ch, args, wren_python=None, extra_path=None):
+        rc, out, err, to = _run_installer(
+            ig, wren_copy, args, env_for(ch, extra_path), wren_python)
+        assert not to, "installer timed out: %r" % (args,)
+        return rc, out, err
+
+    # 1) fresh install (auto, no shim) -> bare payload command, no args;
+    #    idempotent; uninstall cleans payload/sidecar and removes our tables
+    ch = os.path.join(tmp, "ch-fresh")
+    os.makedirs(ch)
+    rc, out, err = call(ch, ["install", "codex"], "auto")
+    assert rc == 0, (rc, out, err)
+    payload = os.path.join(ch, "wren-codex.py")
+    cfg = os.path.join(ch, "config.toml")
+    sidecar = os.path.join(ch, ".wren-codex-state.json")
+    assert os.path.isfile(payload) and os.access(payload, os.X_OK)
+    text = open(cfg, encoding="utf-8").read()
+    assert "[features]" in text and "tui_extensions_statusline = true" in text
+    assert '[tui]' in text and \
+        'status_line_provider = {server="wren-statusline",tool="statusline"}' in text
+    assert "[mcp_servers.wren-statusline]" in text
+    assert ('command = "%s"' % payload) in text
+    assert "args =" not in text, "auto without shim must omit args"
+    assert not os.path.exists(cfg + ".wren-bak"), "no backup when no config existed"
+    st = json.load(open(sidecar, encoding="utf-8"))
+    assert st["schema"] == 1
+    assert st["command"] == payload and st["args"] is None
+    assert st["payload_sha256"] == hashlib.sha256(open(payload, "rb").read()).hexdigest()
+    before = open(cfg, "rb").read()
+    rc, out, err = call(ch, ["install", "codex"], "auto")
+    assert rc == 0 and open(cfg, "rb").read() == before, "reinstall not byte-identical"
+    rc, out, err = call(ch, ["uninstall", "codex"])
+    assert rc == 0, (rc, out, err)
+    assert not os.path.exists(payload) and not os.path.exists(sidecar)
+    assert not os.path.exists(cfg + ".wren-bak")
+    leftover = open(cfg, encoding="utf-8").read()
+    for needle in ("[features]", "[tui]", "wren-statusline", "tui_extensions_statusline"):
+        assert needle not in leftover, "uninstall left %r: %r" % (needle, leftover)
+
+    # 2) existing tables + CRLF + comments + >40 lines: merge without duplicate
+    #    headers, preserve bytes/EOL, backup once, idempotent, exact restore
+    ch = os.path.join(tmp, "ch-merge")
+    os.makedirs(ch)
+    cfg = os.path.join(ch, "config.toml")
+    orig_lines = ["# comment line %d" % i for i in range(55)]
+    orig_lines += [
+        "[features]",
+        "tui_extensions_statusline = false",
+        "other_feature = true",
+        "",
+        "[tui]",
+        'status_line_provider = {server="old", tool="old"}',
+        'theme = "dark"',
+        "",
+        "[mcp_servers]",
+        'note = "keep-me"',
+        "",
+        "[mcp_servers.other]",
+        'command = "other-tool"',
+        "",
+    ]
+    orig = ("\r\n".join(orig_lines) + "\r\n").encode("utf-8")
+    open(cfg, "wb").write(orig)
+    rc, out, err = call(ch, ["install", "codex"], "off")
+    assert rc == 0, (rc, out, err)
+    raw = open(cfg, "rb").read()
+    merged = raw.decode("utf-8")
+    assert merged.count("[features]") == 1
+    assert merged.count("[tui]") == 1
+    assert merged.count("[mcp_servers.wren-statusline]") == 1
+    assert merged.count("[mcp_servers]") == 1
+    assert 'note = "keep-me"' in merged
+    assert "tui_extensions_statusline = true" in merged
+    assert "other_feature = true" in merged
+    assert 'theme = "dark"' in merged
+    assert 'command = "other-tool"' in merged
+    assert "comment line 0" in merged and "comment line 54" in merged
+    assert "\r\n" in merged and merged.count("\n") == merged.count("\r\n"), \
+        "CRLF was not preserved"
+    payload = os.path.join(ch, "wren-codex.py")
+    assert "args =" not in merged
+    assert ('command = "%s"' % payload) in merged
+    assert open(cfg + ".wren-bak", "rb").read() == orig
+    assert open(cfg, "rb").read().count(b"\r\n") >= 60
+    before = open(cfg, "rb").read()
+    sc_before = open(os.path.join(ch, ".wren-codex-state.json"), "rb").read()
+    rc, out, err = call(ch, ["install", "codex"], "off")
+    assert rc == 0
+    assert open(cfg, "rb").read() == before, "second install changed bytes"
+    assert open(os.path.join(ch, ".wren-codex-state.json"), "rb").read() == sc_before
+    rc, out, err = call(ch, ["uninstall", "codex"])
+    assert rc == 0, (rc, out, err)
+    assert open(cfg, "rb").read() == orig, "uninstall did not restore original bytes"
+    assert not os.path.exists(payload) and not os.path.exists(cfg + ".wren-bak")
+
+    # 3) duplicate keys -> check fails, zero side effects
+    ch = os.path.join(tmp, "ch-dup")
+    os.makedirs(ch)
+    cfg = os.path.join(ch, "config.toml")
+    dup = "[features]\ntui_extensions_statusline = false\ntui_extensions_statusline = true\n"
+    open(cfg, "w", encoding="utf-8").write(dup)
+    rc, out, err = call(ch, ["install", "codex"], "auto")
+    assert rc == 1, (rc, out, err)
+    assert open(cfg, encoding="utf-8").read() == dup
+    assert os.listdir(ch) == ["config.toml"], "duplicate config left side effects: %r" % os.listdir(ch)
+
+    # 4) corrupt TOML -> error, zero side effects (no payload/sidecar/backup/probe)
+    ch = os.path.join(tmp, "ch-bad")
+    os.makedirs(ch)
+    cfg = os.path.join(ch, "config.toml")
+    bad = '[features\ntui_extensions_statusline = true\ncommand = "unterminated\n'
+    open(cfg, "w", encoding="utf-8").write(bad)
+    rc, out, err = call(ch, ["install", "codex"], "auto")
+    assert rc == 1, (rc, out, err)
+    assert open(cfg, encoding="utf-8").read() == bad
+    assert os.listdir(ch) == ["config.toml"], "corrupt config left side effects: %r" % os.listdir(ch)
+
+    # 5) fake shim + auto -> command+args ([-u, payload])
+    ch = os.path.join(tmp, "ch-shim")
+    os.makedirs(ch)
+    fakebin = os.path.join(tmp, "fakebin")
+    os.makedirs(fakebin)
+    shim = os.path.join(fakebin, "python3")
+    _write_exec(shim, "#!/bin/sh\nexec %s \"$@\"\n" % shlex.quote(sys.executable))
+    rc, out, err = call(ch, ["install", "codex"], "auto", extra_path=fakebin)
+    assert rc == 0, (rc, out, err)
+    cfg = os.path.join(ch, "config.toml")
+    payload = os.path.join(ch, "wren-codex.py")
+    text = open(cfg, encoding="utf-8").read()
+    assert ('command = "%s"' % payload) not in text, "auto with shim wrote bare payload"
+    assert ('"-u", "%s"' % payload) in text, text
+    st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                        encoding="utf-8"))
+    assert isinstance(st["args"], list) and st["args"][0] == "-u" and st["args"][1] == payload
+    assert st["command"] != payload
+    rc, out, err = call(ch, ["install", "codex"], "auto", extra_path=fakebin)
+    assert rc == 0
+    rc, out, err = call(ch, ["uninstall", "codex"])
+    assert rc == 0
+
+    # 6) explicit absolute path: valid -> command+args; invalid sanity -> warn and
+    #    fall back to auto (with a shim present -> command+args, not bare)
+    ch = os.path.join(tmp, "ch-abs")
+    os.makedirs(ch)
+    rc, out, err = call(ch, ["install", "codex"], sys.executable)
+    assert rc == 0, (rc, out, err)
+    text = open(os.path.join(ch, "config.toml"), encoding="utf-8").read()
+    assert ('command = "%s"' % sys.executable) in text, text
+    assert '"%s"' % os.path.join(ch, "wren-codex.py") in text
+    rc, out, err = call(ch, ["uninstall", "codex"])
+    assert rc == 0
+    ch = os.path.join(tmp, "ch-badpy")
+    os.makedirs(ch)
+    badpy = os.path.join(tmp, "badpython")
+    _write_exec(badpy, "#!/bin/sh\nexit 1\n")
+    rc, out, err = call(ch, ["install", "codex"], badpy, extra_path=fakebin)
+    assert rc == 0, (rc, out, err)
+    assert "不可用" in err and "WREN_PYTHON" in err, "missing fallback warning: %r" % err
+    st = json.load(open(os.path.join(ch, ".wren-codex-state.json"),
+                        encoding="utf-8"))
+    assert isinstance(st["args"], list) and st["args"][0] == "-u", \
+        "invalid absolute path did not fall back to auto/shim: %r" % st
+    rc, out, err = call(ch, ["uninstall", "codex"])
+    assert rc == 0
+
+    # 7) user-modified provider/MCP kept; feature restored only if still ours
+    ch = os.path.join(tmp, "ch-user")
+    os.makedirs(ch)
+    cfg = os.path.join(ch, "config.toml")
+    open(cfg, "w", encoding="utf-8").write(
+        "[features]\ntui_extensions_statusline = false\n"
+        '[tui]\nstatus_line_provider = {server="old", tool="old"}\n')
+    rc, out, err = call(ch, ["install", "codex"], "off")
+    assert rc == 0, (rc, out, err)
+    text = open(cfg, encoding="utf-8").read()
+    text = text.replace('{server="wren-statusline",tool="statusline"}',
+                        '{server="user", tool="x"}')
+    text = text.replace('command = "%s"' % os.path.join(ch, "wren-codex.py"),
+                        'command = "/user/custom"')
+    open(cfg, "w", encoding="utf-8").write(text)
+    rc, out, err = call(ch, ["uninstall", "codex"])
+    assert rc == 0, (rc, out, err)
+    after = open(cfg, encoding="utf-8").read()
+    assert '{server="user", tool="x"}' in after, after
+    assert 'command = "/user/custom"' in after, after
+    assert "tui_extensions_statusline = false" in after, after
+
+    # feature changed by user from installed true -> not restored
+    ch = os.path.join(tmp, "ch-user-feat")
+    os.makedirs(ch)
+    cfg = os.path.join(ch, "config.toml")
+    open(cfg, "w", encoding="utf-8").write(
+        "[features]\ntui_extensions_statusline = true\n")
+    rc, out, err = call(ch, ["install", "codex"], "off")
+    assert rc == 0
+    text = open(cfg, encoding="utf-8").read().replace(
+        "tui_extensions_statusline = true", "tui_extensions_statusline = false")
+    open(cfg, "w", encoding="utf-8").write(text)
+    rc, out, err = call(ch, ["uninstall", "codex"])
+    assert rc == 0
+    assert "tui_extensions_statusline = false" in open(cfg, encoding="utf-8").read()
+
+    # 8) corrupt / missing / unknown sidecar -> conservative, keeps config+payload
+    for variant in ("corrupt", "missing", "unknown"):
+        ch = os.path.join(tmp, "ch-cons-" + variant)
+        os.makedirs(ch)
+        open(os.path.join(ch, "config.toml"), "w", encoding="utf-8").write(
+            "# user config\n")
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        cfg = os.path.join(ch, "config.toml")
+        payload = os.path.join(ch, "wren-codex.py")
+        if variant == "corrupt":
+            open(sc, "w", encoding="utf-8").write("{not json")
+        elif variant == "missing":
+            os.unlink(sc)
+        else:
+            open(sc, "w", encoding="utf-8").write(json.dumps({"schema": 999}))
+        before_cfg = open(cfg, encoding="utf-8").read()
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert os.path.isfile(payload), "%s: payload removed conservatively?" % variant
+        assert open(cfg, encoding="utf-8").read() == before_cfg, \
+            "%s: config changed conservatively?" % variant
+        assert "[mcp_servers.wren-statusline]" in before_cfg
+        assert "tui_extensions_statusline = true" in before_cfg
+
+    # 9) symlinked config: link preserved, target edited and restored
+    ch = os.path.join(tmp, "ch-sym")
+    os.makedirs(ch)
+    realdir = os.path.join(ch, "real")
+    os.makedirs(realdir)
+    real_cfg = os.path.join(realdir, "config.toml")
+    orig_sym = "[features]\ntui_extensions_statusline = false\n"
+    open(real_cfg, "w", encoding="utf-8").write(orig_sym)
+    cfg = os.path.join(ch, "config.toml")
+    os.symlink(real_cfg, cfg)
+    rc, out, err = call(ch, ["install", "codex"], "off")
+    assert rc == 0, (rc, out, err)
+    assert os.path.islink(cfg), "config symlink was replaced by a regular file"
+    assert "tui_extensions_statusline = true" in open(real_cfg, encoding="utf-8").read()
+    rc, out, err = call(ch, ["uninstall", "codex"])
+    assert rc == 0, (rc, out, err)
+    assert os.path.islink(cfg)
+    assert open(real_cfg, encoding="utf-8").read() == orig_sym, \
+        "symlink target not restored"
+
+    ev_ok = ig.evidence()
+    assert ev_ok, "installer left residual children or new zombies"
+
+
 def _write_exec(path, text):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -1372,8 +1676,10 @@ def run_mode(mode):
                 test_ui(spawn(env), home)
             elif mode == "render":
                 test_render(spawn, env, home, tmp, script)
-            else:
+            elif mode == "metrics":
                 test_metrics(spawn, env, home, tmp, script)
+            else:
+                test_install(spawn, env, home, tmp, script)
         except AssertionError as exc:
             failures.append(str(exc))
         finally:
@@ -1408,6 +1714,7 @@ def main():
     ap.add_argument("--ui", action="store_true")
     ap.add_argument("--render", action="store_true")
     ap.add_argument("--metrics", action="store_true")
+    ap.add_argument("--install", action="store_true")
     args = ap.parse_args()
     modes = []
     if args.protocol:
@@ -1418,8 +1725,10 @@ def main():
         modes.append("render")
     if args.metrics:
         modes.append("metrics")
+    if args.install:
+        modes.append("install")
     if not modes:
-        ap.error("choose --protocol, --ui, --render and/or --metrics")
+        ap.error("choose --protocol, --ui, --render, --metrics and/or --install")
     try:
         for mode in modes:
             run_mode(mode)

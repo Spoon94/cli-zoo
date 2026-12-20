@@ -5,14 +5,14 @@
 | 工具 | 用例数 | 运行 |
 |------|--------|------|
 | `otter` | 25 | `bash .test_scripts/otter-test.sh` |
-| `wren` | 207+（基线 207 + codex 新增，以 `.test_task/wren-test.md` 为准） | `bash .test_scripts/wren-test.sh` |
+| `wren` | 208（含 codex T208） | `bash .test_scripts/wren-test.sh` |
 
 输出格式：
 
 ```
 PASS T01 ...
 ...
-Total: 207  Pass: 206  Fail: 0  Skip: 1（基线示例，T101 需 opencode/tmux 真机；最终总数以 .test_task/wren-test.md 为准）
+Total: 208  Pass: 207  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 ```
 
 任一 FAIL → 退出码 1，结果文件 `.test_res/<tool>-test-res.md` 会被覆盖写。

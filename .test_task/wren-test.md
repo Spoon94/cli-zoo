@@ -239,6 +239,7 @@
 | T205 | cc/pi/agy/qc | 窄档阈值 ≤65：60/65/66 列各跑 cc、pi、agy 与开 `WREN_QC_NARROW=1` 的 qc | 60/65 窄档且 CH 可见（`◈47.37%`，qc `◈90.00%`）；66 宽档 CH 原样、无 ◈（**opt-narrow-65**） |
 | T206 | 安装 | 假 shim 下 `install cc/qc`；`WREN_PYTHON=off`；`WREN_AGY_PYTHON=auto` 覆盖 `WREN_PYTHON=off`；坏路径；片段卸载与第三方命令 | cc/qc 写指向好解释器的片段且命令跑通两行、shim 未进；off 退裸路径；agy 专用变量优先；坏路径告警回落 exit 0；卸载摘净、第三方 `/third/party` 保留（**opt-shim-bypass**） |
 | T207 | cc/qc 扫描 | 低预算 `0.01`/`WREN_QC_SCAN_BUDGET` 多帧收敛；cc 同一 `message.id` 跨帧去重；9 MiB 巨行夹在正常行之间；非法预算（abc/nan/-5/1e999） | 多帧 line2 与单帧全扫逐字一致、offset 逐帧严格递增到 EOF；跨帧去重 line2 与全扫一致；巨行整行跳过、后续正常行聚合、offset 到文件尾、line2 等于对照；非法值回落默认且 line2 不变（**opt-resumable-scan**） |
+| T208 | codex 安装 | 已有 `[features]`/`[tui]`/`[mcp_servers.other]` 的 config.toml；`WREN_PYTHON=off` 安装、二次安装、卸载；损坏 TOML 安装 | 合并表不重复表头、feature/provider/MCP 写入、备份与 sidecar、二次安装字节幂等、卸载还原原字节并清 payload/sidecar/backup；损坏 TOML exit 1 零副作用（**codex-install**） |
 
 ## 条件用例（不满足条件时 SKIP，不算 FAIL）
 

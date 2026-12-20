@@ -48,7 +48,7 @@ agy 侧：payload 拷到 `$AGY_CONFIG_DIR/wren-agy.py`（默认 `~/.gemini/antig
 `auto`（默认）绕开 python3 pyenv shim、挑真解释器（codex 侧无 shim 时写裸 payload 路径，检测到 shim 时写 `command` + `args = ["-u", "<payload>"]`）；
 其它非空值当作解释器绝对路径（不可用时告警并按 `auto` 继续；codex 侧同样写 `command` + `args`，不写 shell 片段）。
 `WREN_AGY_PYTHON` 非空时只覆盖 agy。
-卸载对片段 / `command+args` 与裸路径都认。测试总数：207 条基线 + codex 新增用例（最终总数以 `.test_task/wren-test.md` 为准）。
+卸载对片段 / `command+args` 与裸路径都认。测试总数：208 条（本机 `Total: 208  Pass: 207  Fail: 0  Skip: 1`；T101 需 opencode/tmux，T183 需系统 python < 3.10）。
 
 oc 侧形态不同（opencode 没有 statusline 命令协议）：两个 payload（`wren-oc.tsx` + `wren-oc.ts`）拷到 **`<tui 配置同目录>/plugins/`**，
 并在 `tui.json` / `tui.jsonc` 的 `plugin` 数组里加一条 `./plugins/wren-oc.tsx`。默认落在 `~/.config/opencode`，
@@ -68,7 +68,7 @@ codex 侧通过 Codex CLI 的实验特性 MCP statusline provider 接入（`wren
 otter -h                                                    # otter 装好
 wren -h                                                     # wren 本体装好
 bash .test_scripts/otter-test.sh                            # expect: Total: 25  Pass: 25
-bash .test_scripts/wren-test.sh                             # 207 条基线 + codex 新增用例（总数以 .test_task/wren-test.md 为准；缺 node 时 23 条 SKIP，缺 opencode/tmux 时 T101 SKIP，无 <3.10 系统 python 时 T183 SKIP）
+bash .test_scripts/wren-test.sh                             # expect: Total: 208  Pass: 207  Fail: 0  Skip: 1（缺 node 时 23 条 SKIP，缺 opencode/tmux 时 T101 SKIP，无 <3.10 系统 python 时 T183 SKIP）
 python3 .test_scripts/wren-codex-test.py --protocol --ui --render --metrics
 python3 .test_scripts/wren-ch-verify.py --fixtures --host codex
 ```

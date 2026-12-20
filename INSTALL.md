@@ -48,7 +48,7 @@ see "Startup cost and shims" in `zoo-scripts/wren/README.md` for details). agy h
 `auto` (default) bypasses a python3 pyenv shim by picking a real interpreter (on codex, bare payload path when there is no shim, or `command` + `args = ["-u", "<payload>"]` when a shim is detected);
 and any other non-empty value is used as an absolute interpreter path (falling back to `auto` with a warning if unusable; on codex this also writes `command` + `args`, never a shell fragment).
 `WREN_AGY_PYTHON`, when non-empty, overrides it for agy only.
-Uninstall recognizes both the fragment / `command+args` form and the bare payload path. Test total: 207 baseline cases + codex cases (see `.test_task/wren-test.md` for the authoritative count).
+Uninstall recognizes both the fragment / `command+args` form and the bare payload path. Test total: 208 cases (`Total: 208  Pass: 207  Fail: 0  Skip: 1`; T101 needs opencode/tmux, T183 needs a system python < 3.10).
 
 The oc side has a different shape (opencode has no statusline command protocol): the two payloads (`wren-oc.tsx` + `wren-oc.ts`) are copied into **`<same directory as the tui config>/plugins/`**,
 and one entry `./plugins/wren-oc.tsx` is added to the `plugin` array of `tui.json` / `tui.jsonc`. By default they land in `~/.config/opencode`;
@@ -68,7 +68,7 @@ Uninstall removes only keys still pointing at wren, restores `tui_extensions_sta
 otter -h                                                    # otter installed
 wren -h                                                     # wren binary installed
 bash .test_scripts/otter-test.sh                            # expect: Total: 25  Pass: 25
-bash .test_scripts/wren-test.sh                             # 207 baseline cases + codex cases (authoritative count in .test_task/wren-test.md; 23 SKIP without node, T101 SKIP without opencode/tmux, T183 SKIP without a system python < 3.10)
+bash .test_scripts/wren-test.sh                             # expect: Total: 208  Pass: 207  Fail: 0  Skip: 1 (23 SKIP without node, T101 SKIP without opencode/tmux, T183 SKIP without a system python < 3.10)
 python3 .test_scripts/wren-codex-test.py --protocol --ui --render --metrics
 python3 .test_scripts/wren-ch-verify.py --fixtures --host codex
 ```

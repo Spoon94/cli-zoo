@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wren-test.sh - 自动运行 wren 的 207 个用例（用例书见 .test_task/wren-test.md）。
+# wren-test.sh - 自动运行 wren 的 208 个用例（用例书见 .test_task/wren-test.md）。
 #
 # 用法: bash .test_scripts/wren-test.sh
 # 写出: .test_res/wren-test-res.md（可用 WREN_TEST_RES_FILE 改道）
@@ -76,10 +76,11 @@ new_box() {
     AGY_SETTINGS="$AGY/settings.json"
     OC="$BOX/opencode"
     OCCONF="$OC/tui.json"
-    mkdir -p "$BIN" "$PIEXT" "$CLAUDE" "$QODER" "$AGY" "$OC"
+    CODEX="$BOX/codex"
+    mkdir -p "$BIN" "$PIEXT" "$CLAUDE" "$QODER" "$AGY" "$OC" "$CODEX"
 }
 BOX_N=0
-BOX="" BIN="" PIEXT="" CLAUDE="" SETTINGS="" QODER="" QODER_SETTINGS="" AGY="" AGY_SETTINGS="" OC="" OCCONF=""
+BOX="" BIN="" PIEXT="" CLAUDE="" SETTINGS="" QODER="" QODER_SETTINGS="" AGY="" AGY_SETTINGS="" OC="" OCCONF="" CODEX=""
 
 # ---------- 超时保护（2026-10-12 事故）----------
 # 背景：wren install oc 的 heredoc 曾在「多元素 plugin 数组」上进死循环，
@@ -180,6 +181,7 @@ run_wren() {
         QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$QODER_SETTINGS" \
         AGY_CONFIG_DIR="$AGY" AGY_SETTINGS="$AGY_SETTINGS" \
         OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="$OCCONF" \
+        CODEX_HOME="$CODEX" \
         "$WREN" "$@" >"$BOX/out.txt" 2>"$BOX/err.txt"
     WREN_EXIT=$?
     if [[ "$WREN_EXIT" == "124" ]]; then
@@ -203,6 +205,7 @@ run_wrenx() {
         QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$QODER_SETTINGS" \
         AGY_CONFIG_DIR="$AGY" AGY_SETTINGS="$AGY_SETTINGS" \
         OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="$OCCONF" \
+        CODEX_HOME="$CODEX" \
         ${extra[@]+"${extra[@]}"} "$WREN" "$@" >"$BOX/out.txt" 2>"$BOX/err.txt"
     WREN_EXIT=$?
     if [[ "$WREN_EXIT" == "124" ]]; then
@@ -510,6 +513,7 @@ env PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_SETTINGS="$SETTINGS" \
     QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$QODER_SETTINGS" \
     AGY_CONFIG_DIR="$AGY" AGY_SETTINGS="$AGY_SETTINGS" \
     OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="$OCCONF" \
+    CODEX_HOME="$CODEX" \
     "$BIN/wren" install >/dev/null 2>&1
 rc=$?
 if [[ $rc -eq 0 ]] \
@@ -531,6 +535,7 @@ out=$(env PATH="$NOPY" PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_SETTINGS="$SETTI
     QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$QODER_SETTINGS" \
     AGY_CONFIG_DIR="$AGY" AGY_SETTINGS="$AGY_SETTINGS" \
     OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="$OCCONF" \
+    CODEX_HOME="$CODEX" \
     /bin/bash "$WREN" install 2>&1 >/dev/null; printf 'EXIT:%s' "$?")
 exit_code="${out##*EXIT:}"
 stderr_out="${out%EXIT:*}"
@@ -553,6 +558,7 @@ out=$(env PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_SETTINGS="$SETTINGS" \
     QODER_CONFIG_DIR="$QODER" QODER_SETTINGS="$QODER_SETTINGS" \
     AGY_CONFIG_DIR="$AGY" AGY_SETTINGS="$AGY_SETTINGS" \
     OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="$OCCONF" \
+    CODEX_HOME="$CODEX" \
     /bin/bash "$FAKE_DIR/wren" install 2>&1 >/dev/null; printf 'EXIT:%s' "$?")
 exit_code="${out##*EXIT:}"
 stderr_out="${out%EXIT:*}"
@@ -1690,6 +1696,7 @@ else
     env NO_COLOR=1 PREFIX="$BIN" PI_EXT_DIR="$PIEXT" CLAUDE_SETTINGS="$SETTINGS" \
         QODER_CONFIG_DIR="$RO/qoder/nested" AGY_CONFIG_DIR="$AGY" AGY_SETTINGS="$AGY_SETTINGS" \
         OPENCODE_CONFIG_DIR="$OC" OPENCODE_TUI_CONFIG="$OCCONF" \
+        CODEX_HOME="$CODEX" \
         "$WREN" install >"$BOX/out68.txt" 2>"$BOX/err68.txt"
     E68=$?
     if [[ "$E68" == "1" ]] \
@@ -6707,6 +6714,49 @@ if [[ "$t207_out" == OK* ]]; then
     pass T207 "[opt-resumable-scan] low-budget frames converge and dedupe across frames; giant line skipped; invalid budget falls back ($t207_out)"
 else
     fail T207 "$t207_out"
+fi
+
+
+# ============================================================
+# T208 [codex-install]: Codex CLI target 安装/卸载——合并已有 TOML 表、备份与
+#       sidecar、二次安装字节幂等、卸载字节还原、损坏 TOML 零副作用。
+# ============================================================
+new_box
+t208_ok=1; t208_note=""
+t208_cfg="$CODEX/config.toml"
+t208_payload="$CODEX/wren-codex.py"
+t208_sidecar="$CODEX/.wren-codex-state.json"
+t208_bak="$CODEX/config.toml.wren-bak"
+printf '[features]\ntui_extensions_statusline = false\n[tui]\nstatus_line_provider = {server="old", tool="old"}\n[mcp_servers.other]\ncommand = "other"\n' >"$t208_cfg"
+cp "$t208_cfg" "$BOX/t208-orig.toml"
+run_wrenx WREN_PYTHON=off -- install codex
+[[ "$WREN_EXIT" == "0" ]] || { t208_ok=0; t208_note="$t208_note [install rc=$WREN_EXIT err=$WREN_ERR]"; }
+grep -q '^tui_extensions_statusline = true$' "$t208_cfg" || { t208_ok=0; t208_note="$t208_note [feature]"; }
+grep -qF 'status_line_provider = {server="wren-statusline",tool="statusline"}' "$t208_cfg" || { t208_ok=0; t208_note="$t208_note [provider]"; }
+grep -q '^\[mcp_servers\.wren-statusline\]$' "$t208_cfg" || { t208_ok=0; t208_note="$t208_note [mcp-table]"; }
+grep -qF "command = \"$t208_payload\"" "$t208_cfg" || { t208_ok=0; t208_note="$t208_note [command]"; }
+grep -q '^args = ' "$t208_cfg" && { t208_ok=0; t208_note="$t208_note [off-wrote-args]"; }
+[[ -x "$t208_payload" ]] || { t208_ok=0; t208_note="$t208_note [payload]"; }
+[[ -f "$t208_bak" ]] && cmp -s "$t208_bak" "$BOX/t208-orig.toml" || { t208_ok=0; t208_note="$t208_note [backup]"; }
+[[ -f "$t208_sidecar" ]] || { t208_ok=0; t208_note="$t208_note [sidecar]"; }
+cp "$t208_cfg" "$BOX/t208-installed.toml"
+cp "$t208_sidecar" "$BOX/t208-sidecar.json"
+run_wrenx WREN_PYTHON=off -- install codex
+[[ "$WREN_EXIT" == "0" ]] && cmp -s "$t208_cfg" "$BOX/t208-installed.toml" && cmp -s "$t208_sidecar" "$BOX/t208-sidecar.json" || { t208_ok=0; t208_note="$t208_note [not-idempotent]"; }
+run_wren uninstall codex
+[[ "$WREN_EXIT" == "0" ]] || { t208_ok=0; t208_note="$t208_note [uninstall rc=$WREN_EXIT]"; }
+cmp -s "$t208_cfg" "$BOX/t208-orig.toml" || { t208_ok=0; t208_note="$t208_note [restore]"; }
+[[ ! -e "$t208_payload" && ! -e "$t208_sidecar" && ! -e "$t208_bak" ]] || { t208_ok=0; t208_note="$t208_note [leftover]"; }
+new_box
+printf '[features\ntui_extensions_statusline = true\n' >"$CODEX/config.toml"
+cp "$CODEX/config.toml" "$BOX/t208-bad.toml"
+run_wren install codex
+[[ "$WREN_EXIT" == "1" ]] || { t208_ok=0; t208_note="$t208_note [corrupt rc=$WREN_EXIT]"; }
+cmp -s "$CODEX/config.toml" "$BOX/t208-bad.toml" && [[ ! -e "$CODEX/wren-codex.py" && ! -e "$CODEX/.wren-codex-state.json" ]] || { t208_ok=0; t208_note="$t208_note [corrupt-side-effect]"; }
+if [[ $t208_ok -eq 1 ]]; then
+    pass T208 "[codex-install] install merges TOML tables, backup/sidecar, idempotent, uninstall restores bytes; corrupt TOML leaves no side effects"
+else
+    fail T208 "$t208_note"
 fi
 
 # ---------- 汇总 ----------
