@@ -156,9 +156,11 @@
 | C3 | rollout/SQLite 历史层与对拍器第六宿主接入 | wren-codex.py、wren-ch-verify.py、wren-codex-test.py | AC2 AC6 | 进行中 | feat/wren-codex-host | 0 |
 | C4 | 安装器 codex 目标（先补沙箱，再安装与卸载）；登记 T208 | wren-test.sh、zoo-scripts/wren/wren、wren-codex-test.py | AC4 AC6 | 待派 | feat/wren-codex-host | 0 |
 | C5 | 全量机检与资源基准（无孤儿、无泄露）；登记 T209 起 | wren-codex-test.py、wren-test.sh、用例书与计数 | AC5 AC6 | 待派 | feat/wren-codex-host | 0 |
-| C6 | 文档与四张 SVG 从 5 宿主更新到 6 宿主 | README/INSTALL/wren README/AGENTS.md/docs/testing.md、docs/*.svg | AC6 | 待派 | feat/wren-codex-host | 0 |
+| C6a | README 等文档内容由两位架构师更新（lumen 负责 wren README 与 AGENTS.md） | zoo-scripts/wren/README.md、AGENTS.md | AC6 | 待派 | feat/wren-codex-host | 0 |
+| C6b | README 等文档内容由两位架构师更新（north 负责顶层 README、INSTALL、docs/testing.md） | README.md、README.zh-CN.md、INSTALL.md、INSTALL.zh-CN.md、docs/testing.md | AC6 | 待派 | feat/wren-codex-host | 0 |
+| C6c | 四张 SVG 从 5 宿主更新到 6 宿主 | docs/*.svg | AC6 | 待派 | feat/wren-codex-host | 0 |
 
-依赖：严格串行 C1 → C2 → C3 → C4 → C5 → C6。所有卡改同一个 wren-codex.py 与 wren-codex-test.py，并行会互相踩。
+依赖：严格串行 C1 → C2 → C3 → C4 → C5 → C6。所有卡改同一个 wren-codex.py 与 wren-codex-test.py，并行会互相踩。C6 拆成三张：C6a 给 lumen、C6b 给 north、C6c 给 anvil，三张改的文件互不重叠，可以并行；都在 C5 之后。
 所有卡的工作目录与分支：`/Users/spoon/Code/.worktrees/wren-codex`，`feat/wren-codex-host`。
 用例编号：C4 登记 `T208`；C5 从 `T209` 起登记。交付单的「回执」要写出 AC 命令里可 grep 的标记名。
 测试约束（人追加的硬约束）：测试与基准不得留下任何子进程（含 git 与孙进程），不得有内存泄露。凡驱动长驻 `wren-codex.py` 的测试与对拍器，一律 `start_new_session=True`，`try/finally` 里关 stdin、带超时等待、超时则 `killpg`；每个模式收尾用 `ps` 断言零残留子进程、零新增僵尸。交付单要给出无残留的证据。
@@ -199,13 +201,27 @@
 - 完成条件：`python3 .test_scripts/wren-codex-test.py --signals` 与 `--bench` 退出码 0；`bash .test_scripts/wren-test.sh`、`python3 .test_scripts/wren-ch-verify.py --fixtures`、`--live`、`python3 .test_scripts/wren-perf-bench.py` 全部退出码 0；Python 3.8 语法与 `/bin/bash -n` 通过。交付单给出基准实测数字（每次 read 耗时、RSS、增幅）与无残留进程证据。
 - 超时：1800 秒。
 
-### C6 文档与四张 SVG
-- 目标：文档与四张 SVG 从五宿主更新为六宿主，与代码逐字一致。
-- 要做的：`README.md`、`README.zh-CN.md`（宿主数 5→6、codex 介绍与限制：实验特性、无窄档、宽度由宿主布局）；`INSTALL.md`、`INSTALL.zh-CN.md`（codex 安装、`WREN_PYTHON`、测试总数）；`zoo-scripts/wren/README.md`（宿主差异表加 codex 列或小节：数据源、CH/ctx 口径、CP、TTFT、时长、cost、限制与降级；环境变量表加 `CODEX_HOME`；测试入口）；`AGENTS.md`（五宿主→六宿主、目录、测试入口、性能约束；沙箱变量清单加 `CODEX_HOME`）；`docs/testing.md`（沙箱改道变量由九个改为十个、新测试脚本与用例数）；四张 SVG（`docs/wren-card.svg`、`wren-card.zh-CN.svg`、`wren-preview.svg`、`wren-preview.zh-CN.svg`）从 5 宿主更新为 6 宿主，并用 `qlmanage -t -s 1600` 渲染检查无溢出、无重叠。
-- 另补：中英 README 比照 agy 的写法加一句提示，`wren install all` 会写入 `~/.codex/config.toml`，未装 Codex 的机器可按 target 分开装。
-- 完成条件（人工判断）：由 flint 在交付门判。旧说法（五宿主、5 hosts、九个变量）grep 为空。
-- 禁止：不改代码与测试（计数同步除外）。
-- 超时：1800 秒。
+### C6a 文档（lumen）：wren README 与 AGENTS.md
+- 负责人：架构师 lumen（人于 2026-12-20 指定 README 内容由两位架构师更新）。
+- 目标：`zoo-scripts/wren/README.md` 与 `AGENTS.md` 从五宿主更新为六宿主，与代码逐字一致。
+- 要做的：`zoo-scripts/wren/README.md` 加 codex 小节与宿主差异表的 codex 列：接入形态（实验特性加 MCP statusline provider）、数据源（快照、rollout、state sqlite、全部锚定 CODEX_HOME）、CH 与 ctx% 口径与其它宿主的异同（input_tokens 是总输入、无窄档、宽度由宿主布局）、CP、TTFT、时长、cost、git 的 7 秒缓存与 0.8 秒超时、资源预算（1.5 秒、RSS 40 MiB）、限制与降级；环境变量表加 `CODEX_HOME`；测试入口加 wren-codex-test.py 的各模式与对拍器的 `--host codex`。`AGENTS.md` 更新：五宿主改六宿主、目录里的新文件、测试入口、沙箱变量清单加 `CODEX_HOME`、性能约束补长驻进程的预算与清理。
+- 完成条件（人工判断）：每一句都能在代码里找到对应实现，由 flint 判；`grep -n '五宿主\|5 hosts\|five hosts' zoo-scripts/wren/README.md AGENTS.md` 的残留都已改成六宿主或有说明。
+- 禁止：不改代码与测试。
+- 超时：1200 秒。
+
+### C6b 文档（north）：顶层 README、INSTALL、docs/testing.md
+- 负责人：架构师 north。
+- 目标：面向人的文档从五宿主更新为六宿主，中英互译一致。
+- 要做的：`README.md` 与 `README.zh-CN.md`：宿主数 5 改 6，加 codex 的介绍与限制（实验特性、需要重启 TUI 并在 /statusline 选择 provider、无窄档），并比照 agy 补一句提示：`wren install all` 会写入 `~/.codex/config.toml`，未装 Codex 的机器可按 target 分开装。`INSTALL.md` 与 `INSTALL.zh-CN.md`：codex 的安装、`WREN_PYTHON`、`CODEX_HOME`、测试总数。`docs/testing.md`：沙箱改道的变量由九个改为十个（加 CODEX_HOME）、新的测试脚本 wren-codex-test.py 与对拍器的 `--host codex`、用例数。
+- 完成条件（人工判断）：与代码逐字一致，中英互译；由 flint 判。
+- 禁止：不改代码与测试。
+- 超时：1200 秒。
+
+### C6c 四张 SVG（anvil）
+- 目标：`docs/wren-card.svg`、`wren-card.zh-CN.svg`、`wren-preview.svg`、`wren-preview.zh-CN.svg` 从 5 宿主更新为 6 宿主，新增 codex 的示例行；文案与 C6a、C6b 的说法一致，用例数与代码一致。
+- 完成条件（人工判断）：用 `qlmanage -t -s 1600` 渲染成 PNG 看过，无溢出与重叠；由 flint 判。
+- 禁止：不改代码与测试。
+- 超时：1200 秒。
 
 ## 执行记录
 <!-- 谁裁决谁追加一行 -->
@@ -229,3 +245,4 @@
 | 2026-12-20 | 派活 | 进行中 | C3 派给工作者 anvil |
 | 2026-12-20 | 需求变更 | 已记 | 人追加：终审需要 north 与 lumen 双通过。已写进需求说明的约束与协作规则 |
 | 2026-12-20 | 需求变更 | 已记 | 人追加：两架构师通过后提交 PR，等待人的审核。已写进需求说明 |
+| 2026-12-20 | 需求变更 | 已记 | 人追加：README 内容最终由两位架构师更新。C6 拆成三张：C6a 给 lumen（wren README 与 AGENTS.md），C6b 给 north（顶层 README、INSTALL、docs/testing.md），C6c 给 anvil（四张 SVG），三张文件互不重叠，可在 C5 之后并行 |
