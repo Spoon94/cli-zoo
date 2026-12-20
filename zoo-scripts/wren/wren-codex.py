@@ -535,7 +535,10 @@ def _rollout_in_codex_home(path):
 
 def _scan_sessions(thread_id, deadline):
     """Bounded scan of $CODEX_HOME/sessions for rollout-*-<thread id>.jsonl,
-    stopping at the read deadline and returning the best match found so far."""
+    stopping at the read deadline. Candidate paths are sorted newest-looking
+    first (reverse path order; rollout filenames embed ISO timestamps) before
+    stat-ing them, so a deadline hit returns the newest candidate inspected
+    rather than an arbitrary partial best."""
     if not isinstance(thread_id, str) or not thread_id:
         return None
     root = os.path.join(_CODEX_HOME, "sessions")
@@ -543,8 +546,7 @@ def _scan_sessions(thread_id, deadline):
         return None
     stop_at = deadline - 0.25      # leave headroom for render after the scan
     suffix = "-" + thread_id + ".jsonl"
-    best = None
-    best_m = 0.0
+    cands = []
     dirs = 0
     files_seen = 0
     try:
@@ -560,26 +562,28 @@ def _scan_sessions(thread_id, deadline):
                 dirnames[:] = []
                 continue
             for fn in filenames:
-                if time.monotonic() >= stop_at:
-                    break
                 files_seen += 1
                 if files_seen > 4096:
                     break
                 if fn.startswith("rollout-") and fn.endswith(suffix):
-                    path = os.path.join(dirpath, fn)
-                    try:
-                        mt = os.path.getmtime(path)
-                    except OSError:
-                        continue
-                    if best is None or mt > best_m:
-                        best = path
-                        best_m = mt
-            if files_seen > 4096 or time.monotonic() >= stop_at:
+                    cands.append(os.path.join(dirpath, fn))
+            if files_seen > 4096:
                 break
     except Exception:
         pass
+    best = None
+    best_m = 0.0
+    for path in sorted(cands, reverse=True):
+        if time.monotonic() >= stop_at:
+            break
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            continue
+        if best is None or mt > best_m:
+            best = path
+            best_m = mt
     return best
-
 
 def _sqlite_sig():
     out = []
@@ -648,7 +652,8 @@ def _new_rollout_state(thread_id):
             "cum": None, "session_cr": 0, "session_cw": 0,
             "compactions": 0, "post_tokens": None, "ttft_ms": None,
             "first_ts": None, "window_tc": None, "window_ts": None,
-            "st_dev": None, "st_ino": None, "st_mtime_ns": None}
+            "st_dev": None, "st_ino": None, "st_mtime_ns": None,
+            "head": None}
 
 
 def _usage_counts(u):
@@ -801,16 +806,27 @@ def _scan_rollout(path, thread_id, deadline):
     prev_dev = st.get("st_dev")
     prev_ino = st.get("st_ino")
     prev_mt = st.get("st_mtime_ns")
+    prev_head = st.get("head")
+    head = None
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        head = None
+    head_changed = (prev_head is not None and head is not None
+                    and prev_head != b"" and not head.startswith(prev_head))
     replaced = (prev_dev is not None and prev_ino is not None
                 and prev_mt is not None
                 and (fst.st_dev != prev_dev or fst.st_ino != prev_ino
-                     or fst.st_mtime_ns < prev_mt))
+                     or fst.st_mtime_ns < prev_mt or head_changed))
     if replaced or st.get("offset", 0) > size:   # replaced/truncated: reset
         st = _new_rollout_state(thread_id)
         _ROLLOUT_STATE.put(path, st)
     st["st_dev"] = fst.st_dev
     st["st_ino"] = fst.st_ino
     st["st_mtime_ns"] = fst.st_mtime_ns
+    if head is not None:
+        st["head"] = head
     offset = st.get("offset", 0)
     if offset >= size:
         return st

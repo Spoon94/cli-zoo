@@ -2426,6 +2426,21 @@ assert b"\r\n" in raw, raw
 d = json.loads(raw.decode("utf-8"))
 assert d["plugin"] == ["other"], d
 PY90
+    # CRLF + multiline + trailing comma + line comment: keep CRLF and restore bytes
+    printf '{\r\n  "plugin": [\r\n    "./plugins/other.ts", // keep\r\n  ]\r\n}\r\n' >"$OCCONF"
+    cp "$OCCONF" "$BOX/before90crlf"
+    run_wren install oc
+    python3 - "$OCCONF" <<'PY90' || t90_ok=0
+import re, sys
+raw = open(sys.argv[1], "rb").read()
+assert b"\r\n" in raw, raw
+assert b"\n" not in raw.replace(b"\r\n", b""), raw
+assert b'"./plugins/other.ts", // keep' in raw, raw
+s = re.sub(r"//[^\n]*", "", raw.decode("utf-8"))
+assert "wren-oc.tsx" in s and "// keep" in raw.decode("utf-8"), s
+PY90
+    run_wren uninstall oc
+    cmp -s "$BOX/before90crlf" "$OCCONF" || t90_ok=0
 fi
 if [[ $t90_ok -eq 1 ]]; then
     pass T90 "uninstall oc removes only our spec/payloads; idempotent; A2/A3 token removal"

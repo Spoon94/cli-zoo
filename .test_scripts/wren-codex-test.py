@@ -1270,8 +1270,9 @@ def test_metrics(spawn, base_env, home, tmp, script):
         for i in range(200):
             d = os.path.join(sess, "2026", "01", "01", "d%03d" % i)
             os.makedirs(d, exist_ok=True)
-            open(os.path.join(d, "rollout-2026-01-01T00-00-00-%s.jsonl" % tid),
-                 "w").write("{}\n")
+            rp = os.path.join(d, "rollout-2026-01-01T00-00-00-%s.jsonl" % tid)
+            write_ev(rp, [ev_tc(U(1000, 800 + i, 0, 10),
+                                U(1000, 800 + i, 0, 10), ordinal=1)])
         site = os.path.join(tmp, "c10-site")
         os.makedirs(site, exist_ok=True)
         with open(os.path.join(site, "sitecustomize.py"), "w") as fh:
@@ -1297,6 +1298,8 @@ def test_metrics(spawn, base_env, home, tmp, script):
         _t, lines, _x = tree_from_reply(reply, "A2 sessions slow")
         assert len(lines) == 2, "A2 tree lines=%r" % (lines,)
         assert dt <= 1.5, "A2 sessions fallback took %.3fs > 1.5s" % dt
+        assert "CH99.90%" in lines[1], \
+            "A2 sessions deadline returned stale candidate: %r" % (lines[1],)
     except AssertionError as exc:
         c10_fail.append(str(exc))
 
@@ -1503,6 +1506,39 @@ def test_metrics(spawn, base_env, home, tmp, script):
     except AssertionError as exc:
         c12b_fail.append(str(exc))
     assert not c12b_fail, "C12b metric failures: " + " | ".join(c12b_fail)
+
+    # C13: same-inode in-place rollout rewrite (mtime increases, size grows)
+    try:
+        ch = os.path.join(tmp, "c13-inplace")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c13-inplace"
+        rp = rollout_file(ch, tid)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10),
+                            ordinal=1)])
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2, "C13 initial CH90: %r" % l2
+        ino = os.stat(rp).st_ino
+        mt0 = os.stat(rp).st_mtime_ns
+        time.sleep(0.02)
+        with open(rp, "wb") as fh:
+            fh.write((json.dumps(ev_tc(U(1000, 100, 0, 10),
+                                       U(2000, 300, 0, 20), ordinal=1))
+                      + "\n").encode("utf-8"))
+            fh.write(b'{"timestamp":"2026-01-01T00:00:00Z","ordinal":9,'
+                     b'"type":"response_item","payload":{"type":"message",'
+                     b'"content":"' + b"z" * 400 + b'"}}\n')
+        st2 = os.stat(rp)
+        assert st2.st_ino == ino and st2.st_mtime_ns > mt0, \
+            "C13 fixture did not rewrite same inode with newer mtime"
+        _l1, l2 = rd(c, tid)
+        assert "CH10.00%" in l2 and "CH90.00%" not in l2, \
+            "C13 same-inode rewrite kept stale state: %r" % l2
+    except AssertionError as exc:
+        c12b_fail.append(str(exc))
+    assert not c12b_fail, "C13 metric failures: " + " | ".join(c12b_fail)
 
 
 def _hang_git_files(tmp):

@@ -513,7 +513,10 @@ def strip_array_trailing_comma(s, pos, close):
         elif depth == 0:
             last = (kind, st, en)
     if last is not None and last[0] == ",":
-        return s[:last[1]] + s[last[2]:], True
+        # Preserve a user trailing comma when a comment follows it before
+        # the closing bracket; only normalize a bare trailing comma.
+        if s[last[2]:close].strip(" \t\r\n") == "":
+            return s[:last[1]] + s[last[2]:], True
     return s, False
 
 
@@ -745,9 +748,10 @@ try:
                     body = body[:after] + quoted + body[after:]
                 elif "\n" in lead:
                     # 多行数组：插到首元素前的那一行，缩进对齐首元素，
-                    # 卸载时整行连同行尾逗号一起删，能逐字还原
+                    # 沿用原文件行尾（CRLF/LF），卸载时整行删除能逐字还原
+                    nl = "\r\n" if "\r\n" in lead else "\n"
                     indent = lead[lead.rfind("\n") + 1:]
-                    body = body[:after] + quoted + ",\n" + indent + body[after:]
+                    body = body[:after] + quoted + "," + nl + indent + body[after:]
                 else:
                     body = body[:pos + 1] + quoted + ", " + body[pos + 1:]
                 p2 = value_pos(body, "plugin")
