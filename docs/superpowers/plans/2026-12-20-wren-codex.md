@@ -219,7 +219,7 @@
 
 ### C6c 四张 SVG（anvil）
 - 目标：`docs/wren-card.svg`、`wren-card.zh-CN.svg`、`wren-preview.svg`、`wren-preview.zh-CN.svg` 从 5 宿主更新为 6 宿主，新增 codex 的示例行；文案与 C6a、C6b 的说法一致，用例数与代码一致。
-- 完成条件（人工判断）：用 `qlmanage -t -s 1600` 渲染成 PNG 看过，无溢出与重叠；由 flint 判。
+- 完成条件（人工判断）：用 `qlmanage -t -s 1600` 渲染成 PNG 看过，无溢出与重叠；由 flint 判。注意 `qlmanage -t` 对非正方形画布按短边放大后裁剪，核验时先把根元素 width/height/viewBox 补成正方形的临时副本再渲染。
 - 禁止：不改代码与测试。
 - 超时：1200 秒。
 
@@ -253,3 +253,5 @@
 | 2026-12-20 | 需求变更 | 已记 | 人追加：终审需要 north 与 lumen 双通过。已写进需求说明的约束与协作规则 |
 | 2026-12-20 | 需求变更 | 已记 | 人追加：两架构师通过后提交 PR，等待人的审核。已写进需求说明 |
 | 2026-12-20 | 需求变更 | 已记 | 人追加：README 内容最终由两位架构师更新。C6 拆成三张：C6a 给 lumen（wren README 与 AGENTS.md），C6b 给 north（顶层 README、INSTALL、docs/testing.md），C6c 给 anvil（四张 SVG），三张文件互不重叠，可在 C5 之后并行 |
+| 2026-12-20 | 派活 | 完成 | C6a 交付提交 4013007（lumen）；C6b 交付提交 f44747b（north 在 worktree 里提交被沙箱拒绝，由 flint 核对 diff 后代为提交）；C6c 交付提交 bff1a6f（anvil） |
+| 2026-12-20 | C6 交付门 | 通过 | C6a：zoo-scripts/wren/README.md 与 AGENTS.md 写入 codex 的安装、口径与无窄档说明。C6b：顶层 README、INSTALL、docs/testing.md 中英文同步到 6 宿主，wren install all 会写入 ~/.codex/config.toml 的提示已加。C6c：提交只含四张 SVG；两张 preview（920×784）与两张 card（920×956）都是 6 宿主，codex 示例行与 wren-codex.py 的字段顺序一致，窄档说明写明 oc 与 codex 无窄档；card 页脚 Tests: 213 cases 与 .test_task/wren-test.md 一致；`grep -n -i -E 'five|5 hosts|五宿主' docs/*.svg` 为空。flint 第一次核验误判 card 页脚被截断：`qlmanage -t` 对非正方形画布按短边放大后裁剪，920×956 的画布直接渲染会丢 y>920 的页脚；把根元素补成正方形的临时副本再渲染，页脚完整可见，四张图均无溢出与重叠。属核验方法的错，anvil 的交付没有问题，不退回 |
