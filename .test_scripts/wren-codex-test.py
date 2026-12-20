@@ -1201,6 +1201,94 @@ def test_metrics(spawn, base_env, home, tmp, script):
     assert not c8_fail, "C8 failures: " + " | ".join(c8_fail)
 
 
+    # ---- C10 A1-A5 regression assertions ----
+    c10_fail = []
+
+    # A1: same-path rollout replaced by a larger file resets state
+    try:
+        ch = os.path.join(tmp, "c10-replace")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c10-replace"
+        rp = rollout_file(ch, tid)
+        write_ev(rp, [ev_tc(U(1000, 900, 0, 10), U(1000, 900, 0, 10), ordinal=1)])
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert "CH90.00%" in l2 and "R900" in l2, "A1 setup: %r" % l2
+        newp = rp + ".new"
+        with open(newp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(ev_tc(U(1000, 100, 0, 10),
+                                      U(2000, 300, 0, 20), ordinal=1)) + "\n")
+            for i in range(8):
+                fh.write('{"timestamp":"2026-01-01T00:00:00Z","ordinal":%d,'
+                         '"type":"response_item","payload":{"type":"message",'
+                         '"content":"%s"}}\n' % (i + 2, "z" * 160))
+        os.replace(newp, rp)
+        _l1, l2 = rd(c, tid)
+        assert "CH10.00%" in l2 and "R300" in l2 and "CH90.00%" not in l2, \
+            "A1 replaced rollout kept old state: %r" % l2
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    # A2: sessions fallback respects the read deadline (fault-injected getmtime)
+    try:
+        ch = os.path.join(tmp, "c10-sessions-slow")
+        tid = "t-c10-slow"
+        sess = os.path.join(ch, "sessions")
+        for i in range(200):
+            d = os.path.join(sess, "2026", "01", "01", "d%03d" % i)
+            os.makedirs(d, exist_ok=True)
+            open(os.path.join(d, "rollout-2026-01-01T00-00-00-%s.jsonl" % tid),
+                 "w").write("{}\n")
+        site = os.path.join(tmp, "c10-site")
+        os.makedirs(site, exist_ok=True)
+        with open(os.path.join(site, "sitecustomize.py"), "w") as fh:
+            fh.write("import os, time\n"
+                     "_orig = os.path.getmtime\n"
+                     "def _slow(p):\n"
+                     "    d = os.environ.get('C10_SLOW_DIR', '')\n"
+                     "    if d and str(p).startswith(d):\n"
+                     "        time.sleep(0.01)\n"
+                     "    return _orig(p)\n"
+                     "os.path.getmtime = _slow\n")
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        env["C10_SLOW_DIR"] = sess
+        env["PYTHONPATH"] = site + (os.pathsep + env["PYTHONPATH"]
+                                    if env.get("PYTHONPATH") else "")
+        c = spawn(env)
+        t0 = time.monotonic()
+        reply = c.request(read_result(
+            _nid(), {"uri": URI, "_meta": {STATE_META_KEY: snapshot(
+                nogit, "Model", thread_id=tid)}}), timeout=5.0)
+        dt = time.monotonic() - t0
+        _t, lines, _x = tree_from_reply(reply, "A2 sessions slow")
+        assert len(lines) == 2, "A2 tree lines=%r" % (lines,)
+        assert dt <= 1.5, "A2 sessions fallback took %.3fs > 1.5s" % dt
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    # A3: postTokens == 0 renders 0.00%/window
+    try:
+        ch = os.path.join(tmp, "c10-post0")
+        os.makedirs(ch, exist_ok=True)
+        tid = "t-c10-post0"
+        write_ev(rollout_file(ch, tid), [
+            ev_task_started(1000000, ordinal=1),
+            ev_compacted({"compactMetadata": {"postTokens": 0}}, ordinal=2)])
+        env = dict(base_env)
+        env["CODEX_HOME"] = ch
+        c = spawn(env)
+        _l1, l2 = rd(c, tid)
+        assert line2_ctx_token(l2) == "0.00%/1M", \
+            "A3 postTokens=0 hidden/wrong: %r" % l2
+    except AssertionError as exc:
+        c10_fail.append(str(exc))
+
+    assert not c10_fail, "C10 metric failures: " + " | ".join(c10_fail)
+
+
 def _hang_git_files(tmp):
     hangbin = os.path.join(tmp, "hangbin")
     os.makedirs(hangbin, exist_ok=True)

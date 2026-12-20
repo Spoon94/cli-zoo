@@ -43,7 +43,7 @@ LINE_MAX_CELLS = 120             # display cells per rendered row (no width chan
 # Runtime resource limits.
 READ_BUDGET_S = 1.5              # whole resources/read handling
 GIT_TIMEOUT_S = 0.8              # single git status child
-GIT_TTL_S = 7.0                  # per-cwd git result cache
+GIT_TTL_S = 7.0                  # per-cwd git result cache (active)
 REAP_TIMEOUT_S = 0.5             # wait after killpg
 LRU_CAPACITY = 64                # thread and cwd state
 MAX_STDIN_LINE = 8 * 1024 * 1024  # single JSON-RPC input line
@@ -462,13 +462,15 @@ def _rollout_in_codex_home(path):
         return False
 
 
-def _scan_sessions(thread_id):
-    """Bounded scan of $CODEX_HOME/sessions for rollout-*-<thread id>.jsonl."""
+def _scan_sessions(thread_id, deadline):
+    """Bounded scan of $CODEX_HOME/sessions for rollout-*-<thread id>.jsonl,
+    stopping at the read deadline and returning the best match found so far."""
     if not isinstance(thread_id, str) or not thread_id:
         return None
     root = os.path.join(_CODEX_HOME, "sessions")
     if not os.path.isdir(root):
         return None
+    stop_at = deadline - 0.1       # leave headroom for render after the scan
     suffix = "-" + thread_id + ".jsonl"
     best = None
     best_m = 0.0
@@ -476,6 +478,8 @@ def _scan_sessions(thread_id):
     files_seen = 0
     try:
         for dirpath, dirnames, filenames in os.walk(root):
+            if time.monotonic() >= stop_at:
+                break
             dirs += 1
             if dirs > 512:
                 break
@@ -485,6 +489,8 @@ def _scan_sessions(thread_id):
                 dirnames[:] = []
                 continue
             for fn in filenames:
+                if time.monotonic() >= stop_at:
+                    break
                 files_seen += 1
                 if files_seen > 4096:
                     break
@@ -497,7 +503,7 @@ def _scan_sessions(thread_id):
                     if best is None or mt > best_m:
                         best = path
                         best_m = mt
-            if files_seen > 4096:
+            if files_seen > 4096 or time.monotonic() >= stop_at:
                 break
     except Exception:
         pass
@@ -514,7 +520,7 @@ def _resolve_thread(thread_id, deadline):
     if not _rollout_in_codex_home(path):
         path = None
     if path is None:
-        found = _scan_sessions(thread_id)
+        found = _scan_sessions(thread_id, deadline)
         info["rollout_path"] = found if _rollout_in_codex_home(found) else None
     else:
         info["rollout_path"] = path
@@ -525,7 +531,8 @@ def _new_rollout_state(thread_id):
     return {"thread_id": thread_id, "offset": 0, "last": None,
             "cum": None, "session_cr": 0, "session_cw": 0,
             "compactions": 0, "post_tokens": None, "ttft_ms": None,
-            "first_ts": None, "window_tc": None, "window_ts": None}
+            "first_ts": None, "window_tc": None, "window_ts": None,
+            "st_dev": None, "st_ino": None, "st_mtime_ns": None}
 
 
 def _usage_counts(u):
@@ -671,12 +678,23 @@ def _scan_rollout(path, thread_id, deadline):
     try:
         if not os.path.isfile(path):
             return st
-        size = os.path.getsize(path)
+        fst = os.stat(path)
     except OSError:
         return st
-    if st.get("offset", 0) > size:          # file truncated: reset state
+    size = fst.st_size
+    prev_dev = st.get("st_dev")
+    prev_ino = st.get("st_ino")
+    prev_mt = st.get("st_mtime_ns")
+    replaced = (prev_dev is not None and prev_ino is not None
+                and prev_mt is not None
+                and (fst.st_dev != prev_dev or fst.st_ino != prev_ino
+                     or fst.st_mtime_ns < prev_mt))
+    if replaced or st.get("offset", 0) > size:   # replaced/truncated: reset
         st = _new_rollout_state(thread_id)
         _ROLLOUT_STATE.put(path, st)
+    st["st_dev"] = fst.st_dev
+    st["st_ino"] = fst.st_ino
+    st["st_mtime_ns"] = fst.st_mtime_ns
     offset = st.get("offset", 0)
     if offset >= size:
         return st
@@ -780,7 +798,7 @@ def _ctx_fields(st, usage):
             val = min(100.0, max(0.0, last["input"] / float(window) * 100.0))
             return "%.2f%%/%s" % (val, fmt(window))
         pt = st.get("post_tokens")
-        if isinstance(pt, int) and not isinstance(pt, bool) and pt > 0:
+        if isinstance(pt, int) and not isinstance(pt, bool) and pt >= 0:
             val = min(100.0, max(0.0, pt / float(window) * 100.0))
             return "%.2f%%/%s" % (val, fmt(window))
     if isinstance(snap_ctx, dict):
