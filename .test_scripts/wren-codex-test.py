@@ -3569,7 +3569,9 @@ def test_render(spawn, base_env, home, tmp, script):
     def _c11_s_defaultxdg():
         fake, sock, counter, bindir = _c11_herdr(
             "defaultxdg",
-            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5",
+                         session={"value": "c11-defaultxdg"})]),
              "pane_layout": _c11_layout("p5", 140)},
             sock_rel="xdg/herdr/herdr.sock")
         xdg = os.path.join(tmp, "c11-defaultxdg", "xdg")
@@ -3582,7 +3584,9 @@ def test_render(spawn, base_env, home, tmp, script):
     def _c11_s_defaulthome():
         fake, sock, counter, bindir = _c11_herdr(
             "defaulthome",
-            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5",
+                         session={"value": "c11-defaulthome"})]),
              "pane_layout": _c11_layout("p5", 140)},
             sock_rel=".config/herdr/herdr.sock")
         base = os.path.join(tmp, "c11-defaulthome")
@@ -3634,6 +3638,67 @@ def test_render(spawn, base_env, home, tmp, script):
         assert "wX:t1:p5" not in lines[0], lines[0]
         assert _c11_calls(counter) == 0, _c11_calls(counter)
 
+    def _c11_s_defaulttitle():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulttitle",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5", title="Alpha | Proj")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaulttitle", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-dtitle",
+                                              name="Alpha"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_defaulttitleconflict():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulttitleconflict",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5", title="Beta | Proj")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaulttitleconflict", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-dtconf",
+                                              name="Alpha"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_defaulttitleunnamed():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulttitleunnamed",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5", title="Proj")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaulttitleunnamed", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-dtun",
+                                              name="Alpha"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_explicittitlemismatch():
+        fake, sock, counter, bindir = _c11_herdr(
+            "explicittitlemismatch",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5", title="Beta | Proj")]),
+             "pane_layout": _c11_layout("p5", 140)})
+        cl = spawn(_c11_env(bindir, sock, binpath=fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-etmm",
+                                              name="Alpha"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    _c11_case("defaulttitle", _c11_s_defaulttitle)
+    _c11_case("defaulttitleconflict", _c11_s_defaulttitleconflict)
+    _c11_case("defaulttitleunnamed", _c11_s_defaulttitleunnamed)
+    _c11_case("explicittitlemismatch", _c11_s_explicittitlemismatch)
     _c11_case("defaultxdg", _c11_s_defaultxdg)
     _c11_case("defaulthome", _c11_s_defaulthome)
     _c11_case("staleenv", _c11_s_staleenv)

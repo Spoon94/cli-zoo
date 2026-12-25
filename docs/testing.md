@@ -41,7 +41,7 @@ Total: 214  Pass: 213  Fail: 0  Skip: 1（T101 需 opencode/tmux 真机）
 
 - `--protocol`：MCP stdio 握手（`initialize`/`tools/list`/`resources/list`/`resources/read`）、单 statusline entrypoint、缺 `_meta`/坏快照两行降级、非法 RPC 错误码边界与 stdin EOF 退出 rc=0；
 - `--ui`：两行 UI tree 结构、家目录折叠、`maxLines=1`、四项协议上限（JSON ≤64 KiB、叶文本 ≤16 KiB、非空节点 ≤256、深度 ≤16）、无 ANSI/控制字符、允许色值与超长快照截断；
-- `--render`：快照渲染、字段净化（含 bidi/ESC）、git 7 秒 TTL 缓存、≤0.8 秒子超时与 `killpg` 清树、herdr 坐标查找（唯一/多候选标题整段匹配/未命名/零候选/快照 cwd 不符/超时与 5 秒负缓存/无 socket 零调用/无效 bin 回退 PATH/真实 ID 归一化）、65/66 宽窄档与宽度-2 裁剪、layout 失败走宽档；
+- `--render`：快照渲染、字段净化（含 bidi/ESC）、git 7 秒 TTL 缓存、≤0.8 秒子超时与 `killpg` 清树、herdr 坐标查找（唯一/多候选标题整段匹配/未命名/零候选/快照 cwd 不符/超时与 5 秒负缓存/无 socket 零调用/无效 bin 回退 PATH/真实 ID 归一化/默认 socket 回退与默认发现 Tier 2 标题确认/显式 socket 旧兼容）、65/66 宽窄档与宽度-2 裁剪、layout 失败走宽档；
 - `--metrics`：rollout/SQLite 历史层（`$CODEX_HOME` 锚定、CH/D2/CH0、CPn、ctx% 优先级与钳 `[0,100]`、TTFT 存量与切 thread 清空、会话年龄与负值隐藏）；
 - `--install`：临时 `CODEX_HOME` 下的 `wren install/uninstall codex`、TOML 表合并/保留注释/超 40 行/损坏配置、`WREN_PYTHON`（`off`/`auto` 假 shim/绝对路径）、幂等与 `tui_extensions_statusline` 原态还原、外来同名 server 逐键还原、`env_vars` 合并/单双引号与尾逗号多行解析/非法数组拒绝/旧 schema-1 sidecar 升级卸载逐字节还原；
 - `--signals`：git 超时、SQLite lock、坏 JSON、截断文件、stdin EOF 与 `SIGTERM`/`SIGHUP`/`SIGINT` 后的两行/rc=0 与零孤儿；

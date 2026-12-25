@@ -1164,7 +1164,9 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
     child. Candidates are codex agents whose cwd/foreground_cwd realpath
     equals wren's os.getcwd() realpath. Tier 1 matches the unique agent_session
     value equal to thread_id (Herdr Codex integration); Tier 2 is the existing
-    cwd/title heuristic, rejecting candidates bound to another thread id.
+    cwd/title heuristic, rejecting candidates bound to another thread id;
+    when the socket was discovered by default (no explicit HERDR_SOCKET_PATH),
+    Tier 2 requires title confirmation even for a single candidate.
     Returns
     {"coords": "workspace_id:tab_id:pane_id" or "", "width": int or None}."""
     global _HERDR_CACHE
@@ -1195,6 +1197,7 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
             return _fail()
     env_sock = os.environ.get("HERDR_SOCKET_PATH") or ""
     sock = ""
+    socket_default = False
     if env_sock:
         if os.path.exists(env_sock) and not os.path.isdir(env_sock):
             sock = env_sock
@@ -1209,12 +1212,14 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
                 cand = os.path.join(xdg, "herdr", "herdr.sock")
                 if os.path.exists(cand) and not os.path.isdir(cand):
                     sock = cand
+                    socket_default = True
         else:
             home = os.environ.get("HOME") or ""
             if home and os.path.isabs(home):
                 cand = os.path.join(home, ".config", "herdr", "herdr.sock")
                 if os.path.exists(cand) and not os.path.isdir(cand):
                     sock = cand
+                    socket_default = True
         if not sock:
             return _fail()
     exe = None
@@ -1303,7 +1308,7 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
             candidates.append(ent)
         if not candidates:
             return _fail()
-        if len(candidates) == 1:
+        if len(candidates) == 1 and not socket_default:
             chosen = candidates[0]
         else:
             prefixes = []

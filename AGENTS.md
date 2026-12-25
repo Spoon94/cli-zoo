@@ -65,7 +65,10 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
   `XDG_CONFIG_HOME/herdr/herdr.sock` or (when XDG is empty) absolute `HOME/.config/herdr/herdr.sock`;
   a non-empty missing/directory `HERDR_SOCKET_PATH` fails without fallback, `HERDR_SESSION` suppresses
   probing, and bin fallback is PATH then `/opt/homebrew/bin/herdr` then `/usr/local/bin/herdr`;
-  `env_vars` still forwards custom paths.
+  `env_vars` still forwards custom paths. When the socket was discovered by default, Tier 2 must
+  confirm the title even for a single candidate (`terminal_title_stripped` must contain `" | "`
+  and its prefix must equal `thread_name.strip()` with len >= 3); an explicit `HERDR_SOCKET_PATH`
+  keeps the old Tier 1/Tier 2 behavior (single candidate accepted without title).
 
 ## Tests and acceptance
 
