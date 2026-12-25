@@ -1364,7 +1364,8 @@ class CodexGuard(object):
         marker = os.path.join(wd, "run-%d-wren-codex.py" % self.children)
         shutil.copy2(os.path.join(WREN, "wren-codex.py"), marker)
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith("WREN_") and not k.startswith("HERDR_")}
+               if not k.startswith("WREN_") and not k.startswith("HERDR_")
+               and k != "XDG_CONFIG_HOME"}
         env.update({"CODEX_HOME": codex_home, "HOME": os.path.join(wd, "home"),
                     "PYTHONDONTWRITEBYTECODE": "1"})
         os.makedirs(env["HOME"], exist_ok=True)

@@ -3225,7 +3225,7 @@ def test_render(spawn, base_env, home, tmp, script):
         return {"id": "cli:pane:layout",
                 "result": {"type": "pane_layout", "layout": {"panes": panes}}}
 
-    def _c11_herdr(name, cfg):
+    def _c11_herdr(name, cfg, sock_rel=None):
         base = os.path.join(tmp, "c11-" + name)
         bindir = os.path.join(base, "bin")
         os.makedirs(bindir, exist_ok=True)
@@ -3259,7 +3259,11 @@ def test_render(spawn, base_env, home, tmp, script):
         with open(fake, "w") as fh:
             fh.write(body)
         os.chmod(fake, 0o755)
-        sock = os.path.join(base, "sock")
+        sock = (os.path.join(base, sock_rel) if sock_rel
+                else os.path.join(base, "sock"))
+        sock_dir = os.path.dirname(sock)
+        if sock_dir and not os.path.isdir(sock_dir):
+            os.makedirs(sock_dir, exist_ok=True)
         with open(sock + ".json", "w") as fh:
             json.dump(cfg, fh)
         if cfg.get("socket_exists", True):
@@ -3278,10 +3282,19 @@ def test_render(spawn, base_env, home, tmp, script):
         open(counter, "w").close()
         return fake, sock, counter, bindir
 
-    def _c11_env(bindir, sock, binpath=None, with_sock=True):
+    def _c11_env(bindir, sock, binpath=None, with_sock=True, xdg=None,
+                 home=None, session=None):
         env = dict(base_env)
         env.pop("HERDR_SOCKET_PATH", None)
         env.pop("HERDR_BIN_PATH", None)
+        env.pop("HERDR_SESSION", None)
+        env.pop("XDG_CONFIG_HOME", None)
+        if xdg is not None:
+            env["XDG_CONFIG_HOME"] = xdg
+        if home is not None:
+            env["HOME"] = home
+        if session is not None:
+            env["HERDR_SESSION"] = session
         env["PATH"] = bindir + os.pathsep + base_env.get("PATH", "")
         if with_sock:
             env["HERDR_SOCKET_PATH"] = sock
@@ -3553,6 +3566,79 @@ def test_render(spawn, base_env, home, tmp, script):
     _c11_case("stale", _c11_s_stale)
     _c11_case("nullsess", _c11_s_null_session)
     _c11_case("dupesess", _c11_s_dupe_session)
+    def _c11_s_defaultxdg():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaultxdg",
+            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaultxdg", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-defaultxdg"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_defaulthome():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulthome",
+            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel=".config/herdr/herdr.sock")
+        base = os.path.join(tmp, "c11-defaulthome")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=None, home=base))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-defaulthome"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_staleenv():
+        fake, sock, counter, bindir = _c11_herdr(
+            "staleenv",
+            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-staleenv", "xdg")
+        stale = os.path.join(tmp, "c11-staleenv", "missing.sock")
+        cl = spawn(_c11_env(bindir, stale, binpath=fake, with_sock=True,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-stale"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_sessionnoprobe():
+        fake, sock, counter, bindir = _c11_herdr(
+            "sessionnoprobe",
+            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-sessionnoprobe", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg, session="foo"))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-sessionnp"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_xdgprecedence():
+        fake, sock, counter, bindir = _c11_herdr(
+            "xdgprecedence",
+            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel=".config/herdr/herdr.sock")
+        base = os.path.join(tmp, "c11-xdgprecedence")
+        xdg = os.path.join(base, "xdg-empty")
+        os.makedirs(xdg, exist_ok=True)
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg, home=base))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-xdgprec"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    _c11_case("defaultxdg", _c11_s_defaultxdg)
+    _c11_case("defaulthome", _c11_s_defaulthome)
+    _c11_case("staleenv", _c11_s_staleenv)
+    _c11_case("sessionnoprobe", _c11_s_sessionnoprobe)
+    _c11_case("xdgprecedence", _c11_s_xdgprecedence)
     _c11_case("unique", _c11_s_unique)
     _c11_case("realids", _c11_s_realids)
     _c11_case("multi", _c11_s_multi)
@@ -3584,7 +3670,8 @@ def run_mode(mode):
         shutil.copy2(PAYLOAD, script)
         env = dict(os.environ)
         for key in list(env):
-            if key.startswith("HERDR_") or key.startswith("WREN_"):
+            if (key.startswith("HERDR_") or key.startswith("WREN_")
+                    or key == "XDG_CONFIG_HOME"):
                 env.pop(key, None)
         env["HOME"] = home
         env["CODEX_HOME"] = codex_home

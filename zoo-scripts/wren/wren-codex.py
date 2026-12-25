@@ -1151,9 +1151,16 @@ def _herdr_json_result(out):
 def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
     """Resolve the Codex pane through herdr under a shared 0.25s stage budget.
 
-    Requires an existing HERDR_SOCKET_PATH and a valid HERDR_BIN_PATH
-    (absolute regular executable) or herdr on PATH. Never spawns when the
-    socket is missing; passes only HERDR_SOCKET_PATH, PATH and HOME to the
+    Socket precedence: non-empty HERDR_SOCKET_PATH is authoritative (must
+    exist and not be a directory; otherwise fail, no fallback); if it is
+    empty but HERDR_SESSION is non-empty, fail without probing; otherwise use
+    the default socket only from an absolute XDG_CONFIG_HOME
+    ($XDG_CONFIG_HOME/herdr/herdr.sock) or, when XDG_CONFIG_HOME is empty,
+    an absolute HOME ($HOME/.config/herdr/herdr.sock); relative/empty bases
+    do not probe and a missing XDG socket never falls back to HOME. Requires
+    a valid HERDR_BIN_PATH (absolute regular executable), herdr on PATH, or
+    /opt/homebrew/bin/herdr then /usr/local/bin/herdr. Never spawns when no
+    socket exists; passes only HERDR_SOCKET_PATH, PATH and HOME to the
     child. Candidates are codex agents whose cwd/foreground_cwd realpath
     equals wren's os.getcwd() realpath. Tier 1 matches the unique agent_session
     value equal to thread_id (Herdr Codex integration); Tier 2 is the existing
@@ -1186,9 +1193,30 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
                 return _fail()
         except Exception:
             return _fail()
-    sock = os.environ.get("HERDR_SOCKET_PATH") or ""
-    if not sock or not os.path.exists(sock):
+    env_sock = os.environ.get("HERDR_SOCKET_PATH") or ""
+    sock = ""
+    if env_sock:
+        if os.path.exists(env_sock) and not os.path.isdir(env_sock):
+            sock = env_sock
+        else:
+            return _fail()
+    elif (os.environ.get("HERDR_SESSION") or ""):
         return _fail()
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME") or ""
+        if xdg:
+            if os.path.isabs(xdg):
+                cand = os.path.join(xdg, "herdr", "herdr.sock")
+                if os.path.exists(cand) and not os.path.isdir(cand):
+                    sock = cand
+        else:
+            home = os.environ.get("HOME") or ""
+            if home and os.path.isabs(home):
+                cand = os.path.join(home, ".config", "herdr", "herdr.sock")
+                if os.path.exists(cand) and not os.path.isdir(cand):
+                    sock = cand
+        if not sock:
+            return _fail()
     exe = None
     binp = os.environ.get("HERDR_BIN_PATH") or ""
     if (isinstance(binp, str) and os.path.isabs(binp)
@@ -1196,7 +1224,13 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
         exe = binp
     else:
         found = shutil.which("herdr", path=os.environ.get("PATH", ""))
-        if found and os.path.isfile(found) and os.access(found, os.X_OK):
+        if not (found and os.path.isfile(found) and os.access(found, os.X_OK)):
+            found = None
+            for cand in ("/opt/homebrew/bin/herdr", "/usr/local/bin/herdr"):
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    found = cand
+                    break
+        if found:
             exe = found
     if not exe:
         return _fail()

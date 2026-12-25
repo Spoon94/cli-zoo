@@ -60,7 +60,12 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
   `mcp_block_original` is ignored) and only the two wren-written forms count as ours. `WREN_PYTHON`
   (`off`/`auto`/absolute path) picks the cc/qc/agy/codex interpreter and bypasses pyenv shims; Codex
   uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`) into
-  its server table, and `WREN_AGY_PYTHON` overrides agy only.
+  its server table, and `WREN_AGY_PYTHON` overrides agy only. When the daemon environment lacks
+  `HERDR_SOCKET_PATH`/`HERDR_SESSION`, the provider falls back only to an absolute
+  `XDG_CONFIG_HOME/herdr/herdr.sock` or (when XDG is empty) absolute `HOME/.config/herdr/herdr.sock`;
+  a non-empty missing/directory `HERDR_SOCKET_PATH` fails without fallback, `HERDR_SESSION` suppresses
+  probing, and bin fallback is PATH then `/opt/homebrew/bin/herdr` then `/usr/local/bin/herdr`;
+  `env_vars` still forwards custom paths.
 
 ## Tests and acceptance
 
