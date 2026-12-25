@@ -1316,7 +1316,10 @@ def _herdr_lookup(thread_id, thread_name, snap_cwd, deadline):
                 title = ent.get("terminal_title_stripped")
                 if not isinstance(title, str) or " | " not in title:
                     return _fail()
-                prefixes.append(title.split(" | ", 1)[0].strip())
+                p = title.split(" | ", 1)[0].strip()
+                if socket_default and not p:
+                    return _fail()
+                prefixes.append(p)
             if len(tname) < 3:
                 return _fail()
             hits = [i for i, p in enumerate(prefixes) if p == tname]

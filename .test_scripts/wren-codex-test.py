@@ -3695,6 +3695,38 @@ def test_render(spawn, base_env, home, tmp, script):
         assert "wX:t1:p5" in lines[0], lines[0]
         assert _c11_calls(counter) == 2, _c11_calls(counter)
 
+    def _c11_s_defaulttitleemptyprefix():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulttitleemptyprefix",
+            {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
+                _c11_ent("w2", "t2", "p2", title="   | Proj")]),
+             "pane_layout": _c11_layout("p1", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaulttitleemptyprefix", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-dte",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" not in lines[0] and "w2:t2:p2" not in lines[0], \
+            lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_explicittitleemptyprefix():
+        fake, sock, counter, bindir = _c11_herdr(
+            "explicittitleemptyprefix",
+            {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
+                _c11_ent("w2", "t2", "p2", title="   | Proj")]),
+             "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, binpath=fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-ete",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    _c11_case("defaulttitleemptyprefix", _c11_s_defaulttitleemptyprefix)
+    _c11_case("explicittitleemptyprefix", _c11_s_explicittitleemptyprefix)
     _c11_case("defaulttitle", _c11_s_defaulttitle)
     _c11_case("defaulttitleconflict", _c11_s_defaulttitleconflict)
     _c11_case("defaulttitleunnamed", _c11_s_defaulttitleunnamed)

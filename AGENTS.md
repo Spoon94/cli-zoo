@@ -68,7 +68,9 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
   `env_vars` still forwards custom paths. When the socket was discovered by default, Tier 2 must
   confirm the title even for a single candidate (`terminal_title_stripped` must contain `" | "`
   and its prefix must equal `thread_name.strip()` with len >= 3); an explicit `HERDR_SOCKET_PATH`
-  keeps the old Tier 1/Tier 2 behavior (single candidate accepted without title).
+  keeps the old Tier 1/Tier 2 behavior (single candidate accepted without title). Heuristic boundary:
+  with a default-discovered socket and no agent_session, same-cwd same-name threads can still be
+  mistaken; fail-closed covers missing, conflicting or ambiguous titles only.
 
 ## Tests and acceptance
 
