@@ -2868,16 +2868,19 @@ def test_install(spawn, base_env, home, tmp, script):
                 pass
         assert not timed_out, "PR18 payload timed out"
         lines = ["", ""]
+        got_reply = False
         for line in out.decode("utf-8", "replace").splitlines():
             try:
                 obj = json.loads(line)
             except Exception:
                 continue
             if obj.get("id") == 1:
+                got_reply = True
                 tree = json.loads(obj["result"]["contents"][0]["text"])
                 for i, row in enumerate(tree["children"]):
                     lines[i] = "".join(row["children"][0]["children"])
         assert p.returncode == 0 and not err, (p.returncode, err)
+        assert got_reply, "PR18 no resources/read reply"
         return lines
 
     def _pr18_env_case(name, setup_extra, expect_calls, expect_coord):
@@ -3149,8 +3152,88 @@ def test_install(spawn, base_env, home, tmp, script):
     _pr18_case("old-upgrade", _pr18_old_reinstall_upgrade)
     _pr18_case("new-user-removed", _pr18_new_user_removed)
     _pr18_case("orig-overlap", _pr18_orig_overlap)
+    def _pr18_upgrade_user_edits():
+        def raw(names):
+            return ('env_vars = ' + json.dumps(names)
+                    + ' # preserve this comment\n')
+
+        def legacy_names(names):
+            out = list(names)
+            for n in ("HERDR_SOCKET_PATH", "HERDR_BIN_PATH"):
+                if n not in out:
+                    out.append(n)
+            return out
+
+        cases = [
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], ["HERDR_SESSION"]),
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], ["XDG_CONFIG_HOME"]),
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"],
+             ["HERDR_SESSION", "XDG_CONFIG_HOME"]),
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"],
+             ["XDG_CONFIG_HOME", "HERDR_SESSION"]),
+            ([], ["HERDR_SESSION"]),
+            ([], ["HERDR_SESSION", "XDG_CONFIG_HOME"]),
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], []),
+            (["USER_A"], []),
+            (["USER_A"], ["USER_B"]),
+            (["USER_A"], ["HERDR_SESSION", "XDG_CONFIG_HOME"]),
+        ]
+        for i, (initial, edits) in enumerate(cases):
+            ch = os.path.join(tmp, "pr18-upg-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            sc = os.path.join(ch, ".wren-codex-state.json")
+            initial_text = ("[mcp_servers.wren-statusline]\n"
+                            + (raw(initial) if initial else ""))
+            open(cfg, "w", encoding="utf-8").write(initial_text)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            old_names = legacy_names(initial)
+            cur = open(cfg, encoding="utf-8").read()
+            legacy_cfg = re.sub(r'^env_vars[^\n]*$',
+                                lambda _m: raw(old_names).rstrip("\n"),
+                                cur, count=1, flags=re.M)
+            assert legacy_cfg != cur, cur
+            st = json.load(open(sc, encoding="utf-8"))
+            st.pop("env_vars_version", None)
+            open(sc, "w", encoding="utf-8").write(json.dumps(st))
+            if edits:
+                edited = re.sub(r'^env_vars[^\n]*$',
+                                lambda _m: raw(old_names + edits).rstrip("\n"),
+                                legacy_cfg, count=1, flags=re.M)
+                assert edited != legacy_cfg, legacy_cfg
+                open(cfg, "w", encoding="utf-8").write(edited)
+            else:
+                open(cfg, "w", encoding="utf-8").write(legacy_cfg)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            st2 = json.load(open(sc, encoding="utf-8"))
+            assert type(st2.get("env_vars_version")) is int and \
+                st2.get("env_vars_version") == 2, st2
+            cfg_b = open(cfg, "rb").read()
+            sc_b = open(sc, "rb").read()
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            assert open(cfg, "rb").read() == cfg_b and \
+                open(sc, "rb").read() == sc_b, \
+                "PR18 upgrade reinstall not byte-identical %r %r" % (
+                    initial, edits)
+            rc, out, err = call(ch, ["uninstall", "codex"])
+            assert rc == 0, (rc, out, err)
+            result = open(cfg, encoding="utf-8").read() \
+                if os.path.exists(cfg) else ""
+            expected = (old_names + edits) if edits else initial
+            got = _c11_env_val(result) if "env_vars" in result else []
+            assert got == expected, \
+                "PR18 upgrade %r + %r -> %r" % (initial, edits, got)
+            if expected:
+                assert raw(expected).strip() in result, \
+                    "PR18 upgrade raw not restored %r + %r: %r" % (
+                        initial, edits, result)
+
     _pr18_case("version-strict", _pr18_version_strict)
     _pr18_case("version-reinstall-float", _pr18_version_reinstall_float)
+    _pr18_case("upgrade-user-edits", _pr18_upgrade_user_edits)
     assert not pr18_fail, "PR18 install failures: " + " | ".join(pr18_fail)
 
     ev_ok = ig.evidence()

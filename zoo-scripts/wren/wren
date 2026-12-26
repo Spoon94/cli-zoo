@@ -1746,6 +1746,16 @@ def env_vars_raw(doc, st):
     return stmt_raw(doc, st) if st is not None else None
 
 
+def env_vars_names_from_raw(raw):
+    if raw is None:
+        return []
+    odoc = parse_doc(raw)
+    ost = find_stmt(odoc, (), "env_vars")
+    if ost is None:
+        raise ValueError("original env_vars raw missing")
+    return env_vars_value(odoc, ost)
+
+
 def merge_env_vars(names):
     merged = list(names)
     for n in OUR_ENV_VARS:
@@ -1905,6 +1915,21 @@ if mode == "write":
         # missing field as null (which would delete a user array on uninstall).
         if "env_vars_original" in old_state:
             env_vars_original = old_state.get("env_vars_original")
+            old_ver = (old_state.get("env_vars_version")
+                       if "env_vars_version" in old_state else 1)
+            if type(old_ver) is int and old_ver == 1:
+                try:
+                    old_orig_names = env_vars_names_from_raw(env_vars_original)
+                    old_expected = merge_env_vars_for_version(
+                        old_orig_names, 1)
+                    if (old_expected is None
+                            or existing_env_names != old_expected):
+                        # Legacy v1 config was edited after install: keep the
+                        # pre-upgrade statement as the new recovery baseline
+                        # so uninstall never claims user-appended names.
+                        env_vars_original = env_vars_raw(doc, env_st)
+                except ValueError:
+                    env_vars_original = env_vars_raw(doc, env_st)
     elif not sidecar_exists and srv_tbl is not None:
         cmd_st = find_stmt(doc, SERVER_TABLE, "command")
         args_st = find_stmt(doc, SERVER_TABLE, "args")
@@ -2088,14 +2113,7 @@ if mode == "uninstall":
         if cur_env_st is not None:
             try:
                 cur_names = env_vars_value(cur_doc, cur_env_st)
-                if orig_raw is None:
-                    orig_names = []
-                else:
-                    odoc = parse_doc(orig_raw)
-                    ost = find_stmt(odoc, (), "env_vars")
-                    if ost is None:
-                        raise ValueError("original env_vars raw missing")
-                    orig_names = env_vars_value(odoc, ost)
+                orig_names = env_vars_names_from_raw(orig_raw)
                 ver = (state.get("env_vars_version")
                        if "env_vars_version" in state else 1)
                 expected = merge_env_vars_for_version(orig_names, ver)
