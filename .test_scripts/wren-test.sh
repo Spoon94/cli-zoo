@@ -6525,7 +6525,8 @@ script, mode, bindir, tag, cwd, home, cache, ch = (os.environ[k] for k in
     ("T203E_SCRIPT", "T203E_MODE", "T203E_BIN", "T203E_TAG", "T203E_CWD",
      "T203E_HOME", "T203E_CACHE", "T203E_CH"))
 env = {k: v for k, v in os.environ.items()
-       if not k.startswith("WREN_") and not k.startswith("HERDR_")}
+       if not k.startswith("WREN_") and not k.startswith("HERDR_")
+       and k != "XDG_CONFIG_HOME"}
 env.update({"PATH": bindir + ":" + os.environ["PATH"], "HOME": home,
             "CODEX_HOME": ch, "WREN_CACHE_DIR": cache,
             "NO_COLOR": "1", "COLUMNS": "120",

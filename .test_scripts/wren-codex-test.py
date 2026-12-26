@@ -2387,7 +2387,7 @@ def test_install(spawn, base_env, home, tmp, script):
         cfg = os.path.join(ch, "config.toml")
         sc = os.path.join(ch, ".wren-codex-state.json")
         text = open(cfg, encoding="utf-8").read()
-        assert _c11_env_val(text) == ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+        assert _c11_env_val(text) == ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "HERDR_SESSION", "XDG_CONFIG_HOME"], text
         st = json.load(open(sc, encoding="utf-8"))
         assert "env_vars_original" in st and st["env_vars_original"] is None, st
         rc, out, err = call(ch, ["uninstall", "codex"])
@@ -2413,7 +2413,8 @@ def test_install(spawn, base_env, home, tmp, script):
         assert rc == 0, (rc, out, err)
         text = open(cfg, encoding="utf-8").read()
         assert _c11_env_val(text) == [
-            "KEEP", "OTHER", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+            "KEEP", "OTHER", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+            "HERDR_SESSION", "XDG_CONFIG_HOME"], text
         sc = os.path.join(ch, ".wren-codex-state.json")
         st = json.load(open(sc, encoding="utf-8"))
         assert st.get("env_vars_original") == 'env_vars = ["KEEP", "OTHER",]\n', st
@@ -2442,7 +2443,8 @@ def test_install(spawn, base_env, home, tmp, script):
         assert rc == 0, (rc, out, err)
         text = open(cfg, encoding="utf-8").read()
         assert _c11_env_val(text) == [
-            "SINGLE_A", "SINGLE_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], text
+            "SINGLE_A", "SINGLE_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+            "HERDR_SESSION", "XDG_CONFIG_HOME"], text
         rc, out, err = call(ch, ["uninstall", "codex"])
         assert rc == 0, (rc, out, err)
         assert open(cfg, "rb").read() == orig.encode("utf-8"), \
@@ -2498,7 +2500,8 @@ def test_install(spawn, base_env, home, tmp, script):
             'env_vars = ["USER_A", "USER_B",]\n', st2
         merged = open(cfg, encoding="utf-8").read()
         assert _c11_env_val(merged) == [
-            "USER_A", "USER_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], merged
+            "USER_A", "USER_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+            "HERDR_SESSION", "XDG_CONFIG_HOME"], merged
         rc, out, err = call(ch, ["uninstall", "codex"])
         assert rc == 0, (rc, out, err)
         assert open(cfg, "rb").read() == orig.encode("utf-8"), \
@@ -2515,8 +2518,10 @@ def test_install(spawn, base_env, home, tmp, script):
         assert rc == 0, (rc, out, err)
         text = open(cfg, encoding="utf-8").read()
         text2 = text.replace(
-            '["USER_A", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]',
-            '["USER_A", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "USER_NEW"]')
+            '["USER_A", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", '
+            '"HERDR_SESSION", "XDG_CONFIG_HOME"]',
+            '["USER_A", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", '
+            '"HERDR_SESSION", "XDG_CONFIG_HOME", "USER_NEW"]')
         assert text2 != text, text
         open(cfg, "w", encoding="utf-8").write(text2)
         rc, out, err = call(ch, ["uninstall", "codex"])
@@ -2772,6 +2777,464 @@ def test_install(spawn, base_env, home, tmp, script):
     _c12a_case("b4", _c12a_b4)
     _c12a_case("b5", _c12a_b5)
     assert not c12a_fail, "C12a install failures: " + " | ".join(c12a_fail)
+
+    # ---- PR18: env_vars forwards HERDR_SESSION / XDG_CONFIG_HOME ----
+    pr18_fail = []
+
+    def _pr18_case(name, fn):
+        try:
+            fn()
+        except AssertionError as exc:
+            pr18_fail.append("%s: %s" % (name, exc))
+
+    def _pr18_fake_herdr(name):
+        base = os.path.join(tmp, "pr18-" + name)
+        bindir = os.path.join(base, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        counter = os.path.join(bindir, "calls.log")
+        open(counter, "w").close()
+        fake = os.path.join(bindir, "herdr")
+        body = ("#!" + sys.executable + "\n"
+                "import json, os, sys\n"
+                "try:\n"
+                "    open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "except Exception:\n"
+                "    pass\n"
+                "sock = os.environ.get('HERDR_SOCKET_PATH', '')\n"
+                "try:\n"
+                "    cfg = json.load(open(sock + '.json'))\n"
+                "except Exception:\n"
+                "    sys.exit(2)\n"
+                "a = sys.argv[1:]\n"
+                "if a[:2] == ['agent', 'list']:\n"
+                "    sys.stdout.write(json.dumps(cfg.get('agent_list', {})))\n"
+                "elif a[:2] == ['pane', 'layout']:\n"
+                "    sys.stdout.write(json.dumps(cfg.get('pane_layout', {})))\n"
+                "else:\n"
+                "    sys.exit(2)\n") % counter
+        open(fake, "w", encoding="utf-8").write(body)
+        os.chmod(fake, 0o755)
+        subprocess.run([fake, "warmup"],
+                       env={"HERDR_SOCKET_PATH": "",
+                            "PATH": os.environ.get("PATH", ""),
+                            "HOME": base},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=5)
+        open(counter, "w").close()
+        return fake, counter, bindir
+
+    def _pr18_socket_cfg(sock, repo, ws, tab, pane):
+        os.makedirs(os.path.dirname(sock), exist_ok=True)
+        open(sock, "w").close()
+        cfg = {
+            "agent_list": {"id": "cli:agent:list", "result": {
+                "type": "agent_list", "agents": [{
+                    "agent": "codex", "cwd": repo, "foreground_cwd": repo,
+                    "workspace_id": ws, "tab_id": tab, "pane_id": pane,
+                    "terminal_title_stripped": "Alpha | Proj"}]}},
+            "pane_layout": {"id": "cli:pane:layout", "result": {
+                "type": "pane_layout", "layout": {"panes": [{
+                    "pane_id": pane, "focused": True,
+                    "rect": {"x": 0, "y": 0, "width": 140, "height": 24}}]}}}}
+        with open(sock + ".json", "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+
+    def _pr18_run_payload(ch, child_env, repo):
+        init = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                           "params": {"protocolVersion": "2025-06-18",
+                                      "capabilities": {},
+                                      "clientInfo": {"name": "pr18", "version": "1"}}})
+        snap = {"thread": {"id": "tid-pr18", "name": "Alpha",
+                           "workspace": {"cwd": repo},
+                           "model": {"display_name": "Model"}}}
+        req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "resources/read",
+                          "params": {"uri": URI,
+                                     "_meta": {STATE_META_KEY: snap}}})
+        data = (init + "\n" + req + "\n").encode("utf-8")
+        payload = os.path.join(ch, "wren-codex.py")
+        p = ig.spawn([sys.executable, payload], child_env, cwd=repo)
+        timed_out = False
+        try:
+            out, err = p.communicate(input=data, timeout=10)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            ig.cleanup_proc(p)
+            out, err = b"", b""
+        finally:
+            try:
+                if p.stdin is not None:
+                    p.stdin.close()
+            except Exception:
+                pass
+        assert not timed_out, "PR18 payload timed out"
+        lines = ["", ""]
+        got_reply = False
+        for line in out.decode("utf-8", "replace").splitlines():
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("id") == 1:
+                got_reply = True
+                tree = json.loads(obj["result"]["contents"][0]["text"])
+                for i, row in enumerate(tree["children"]):
+                    lines[i] = "".join(row["children"][0]["children"])
+        assert p.returncode == 0 and not err, (p.returncode, err)
+        assert got_reply, "PR18 no resources/read reply"
+        return lines
+
+    def _pr18_env_case(name, setup_extra, expect_calls, expect_coord):
+        ch = os.path.join(tmp, "pr18-env-" + name)
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        names = _c11_env_val(open(os.path.join(ch, "config.toml"),
+                                  encoding="utf-8").read())
+        assert names == ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+                         "HERDR_SESSION", "XDG_CONFIG_HOME"], names
+        repo = os.path.join(tmp, "pr18-repo-" + name)
+        os.makedirs(repo, exist_ok=True)
+        home = os.path.join(tmp, "pr18-home-" + name)
+        _pr18_socket_cfg(os.path.join(home, ".config", "herdr",
+                                      "herdr.sock"),
+                         repo, "wH", "wH:tH", "wH:pH")
+        fake, counter, bindir = _pr18_fake_herdr(name)
+        daemon = {
+            "PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
+            "HOME": home,
+            "CODEX_HOME": ch,
+            "HERDR_SOCKET_PATH": "",
+            "HERDR_BIN_PATH": fake,
+            "HERDR_SESSION": "",
+            "XDG_CONFIG_HOME": "",
+        }
+        setup_extra(daemon, tmp, repo, home)
+        # Codex 0.180: clear inherited env, keep defaults + env_vars names.
+        child = {k: daemon[k] for k in ("HOME", "PATH") if k in daemon}
+        for n in names:
+            if n in daemon:
+                child[n] = daemon[n]
+        lines = _pr18_run_payload(ch, child, repo)
+        calls = _log_lines(counter)
+        assert calls == expect_calls, \
+            "PR18 %s calls=%d expected=%d env=%r" % (
+                name, calls, expect_calls, sorted(child))
+        if expect_coord:
+            assert expect_coord in lines[0], (name, lines[0])
+        else:
+            assert "wH:tH:pH" not in lines[0] and "wX:tX:pX" not in lines[0], \
+                (name, lines[0])
+
+    def _pr18_session():
+        def extra(daemon, _tmp, _repo, _home):
+            daemon["HERDR_SESSION"] = "named"
+        _pr18_env_case("session", extra, 0, None)
+
+    def _pr18_xdg_empty():
+        def extra(daemon, _tmp, _repo, _home):
+            xdg = os.path.join(_tmp, "pr18-xdg-empty")
+            os.makedirs(xdg, exist_ok=True)
+            daemon["XDG_CONFIG_HOME"] = xdg
+        _pr18_env_case("xdgempty", extra, 0, None)
+
+    def _pr18_positive():
+        _pr18_env_case("positive", lambda d, t, r, h: None, 2, "wH:tH:pH")
+
+    def _pr18_xdg_priority():
+        def extra(daemon, _tmp, repo, home):
+            xdg = os.path.join(_tmp, "pr18-xdg-live")
+            _pr18_socket_cfg(os.path.join(xdg, "herdr", "herdr.sock"),
+                             repo, "wX", "wX:tX", "wX:pX")
+            daemon["XDG_CONFIG_HOME"] = xdg
+        _pr18_env_case("xdgprio", extra, 2, "wX:tX:pX")
+
+    def _simulate_old_sidecar(ch):
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        st = json.load(open(sc, encoding="utf-8"))
+        st.pop("env_vars_version", None)
+        open(sc, "w", encoding="utf-8").write(json.dumps(st))
+
+    def _pr18_old_uninstall_empty():
+        ch = os.path.join(tmp, "pr18-old-empty")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        cfg = os.path.join(ch, "config.toml")
+        cur = open(cfg, encoding="utf-8").read()
+        old = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                     'env_vars = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]',
+                     cur, count=1)
+        assert old != cur, cur
+        open(cfg, "w", encoding="utf-8").write(old)
+        _simulate_old_sidecar(ch)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+        assert "env_vars" not in after and "wren-statusline" not in after, \
+            "old sidecar uninstall left env_vars: %r" % after
+
+    def _pr18_old_uninstall_orig():
+        ch = os.path.join(tmp, "pr18-old-orig")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                'env_vars = ["USER_A", "USER_B"]\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        cur = open(cfg, encoding="utf-8").read()
+        old = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                     'env_vars = ["USER_A", "USER_B", '
+                     '"HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]', cur, count=1)
+        assert old != cur, cur
+        open(cfg, "w", encoding="utf-8").write(old)
+        _simulate_old_sidecar(ch)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "old sidecar orig restore failed: %r" % open(cfg).read()
+
+    def _pr18_old_reinstall_upgrade():
+        ch = os.path.join(tmp, "pr18-old-upgrade")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[features]\n"
+                "tui_extensions_statusline = false\n"
+                "\n"
+                "[mcp_servers.wren-statusline]\n"
+                'env_vars = ["USER_A", "USER_B"]\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        cur = open(cfg, encoding="utf-8").read()
+        old = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                     'env_vars = ["USER_A", "USER_B", '
+                     '"HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]', cur, count=1)
+        assert old != cur, cur
+        open(cfg, "w", encoding="utf-8").write(old)
+        _simulate_old_sidecar(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        st = json.load(open(sc, encoding="utf-8"))
+        assert st.get("env_vars_version") == 2, st
+        assert _c11_env_val(open(cfg, encoding="utf-8").read()) == [
+            "USER_A", "USER_B", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+            "HERDR_SESSION", "XDG_CONFIG_HOME"]
+        cfg_b = open(cfg, "rb").read()
+        sc_b = open(sc, "rb").read()
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == cfg_b, "upgrade reinstall config changed"
+        assert open(sc, "rb").read() == sc_b, "upgrade reinstall sidecar changed"
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "upgrade uninstall not byte-exact: %r" % open(cfg).read()
+
+    def _pr18_new_user_removed():
+        ch = os.path.join(tmp, "pr18-new-removed")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        cfg = os.path.join(ch, "config.toml")
+        cur = open(cfg, encoding="utf-8").read()
+        shrunk = cur.replace(
+            '["HERDR_SOCKET_PATH", "HERDR_BIN_PATH", '
+            '"HERDR_SESSION", "XDG_CONFIG_HOME"]',
+            '["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]')
+        assert shrunk != cur, cur
+        open(cfg, "w", encoding="utf-8").write(shrunk)
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        after = open(cfg, encoding="utf-8").read()
+        assert '["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]' in after, \
+            "new-version user edit was deleted: %r" % after
+
+    def _pr18_orig_overlap():
+        ch = os.path.join(tmp, "pr18-overlap")
+        os.makedirs(ch)
+        cfg = os.path.join(ch, "config.toml")
+        orig = ("[mcp_servers.wren-statusline]\n"
+                'env_vars = ["XDG_CONFIG_HOME", "USER_A", "HERDR_BIN_PATH"]\n')
+        open(cfg, "w", encoding="utf-8").write(orig)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        assert _c11_env_val(open(cfg, encoding="utf-8").read()) == [
+            "XDG_CONFIG_HOME", "USER_A", "HERDR_BIN_PATH",
+            "HERDR_SOCKET_PATH", "HERDR_SESSION"], open(cfg).read()
+        rc, out, err = call(ch, ["uninstall", "codex"])
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == orig.encode("utf-8"), \
+            "overlap restore failed: %r" % open(cfg).read()
+
+    def _pr18_version_strict():
+        illegal = [(True, 2), (1.0, 2), (None, 2), (2.0, 4),
+                   (False, 4), (3, 4), ("2", 4)]
+        for i, (ver, count) in enumerate(illegal):
+            ch = os.path.join(tmp, "pr18-ver-bad-%d" % i)
+            os.makedirs(ch)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            cfg = os.path.join(ch, "config.toml")
+            sc = os.path.join(ch, ".wren-codex-state.json")
+            st = json.load(open(sc, encoding="utf-8"))
+            st["env_vars_version"] = ver
+            open(sc, "w", encoding="utf-8").write(json.dumps(st))
+            full = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+                    "HERDR_SESSION", "XDG_CONFIG_HOME"]
+            names = full[:count]
+            cur = open(cfg, encoding="utf-8").read()
+            changed = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                             "env_vars = " + json.dumps(names), cur, count=1)
+            open(cfg, "w", encoding="utf-8").write(changed)
+            rc, out, err = call(ch, ["uninstall", "codex"])
+            assert rc == 0, (rc, out, err)
+            after = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+            assert _c11_env_val(after) == names if "env_vars" in after else False, \
+                "PR18 illegal version %r deleted/changed env_vars: %r" % (ver, after)
+            assert "command =" not in after and "tui_extensions_statusline" not in after, \
+                "PR18 illegal version blocked other uninstall: %r" % after
+        for i, ver in enumerate((1, 2)):
+            ch = os.path.join(tmp, "pr18-ver-ok-%d" % i)
+            os.makedirs(ch)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            cfg = os.path.join(ch, "config.toml")
+            sc = os.path.join(ch, ".wren-codex-state.json")
+            st = json.load(open(sc, encoding="utf-8"))
+            st["env_vars_version"] = ver
+            open(sc, "w", encoding="utf-8").write(json.dumps(st))
+            names = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]
+            if ver == 2:
+                names += ["HERDR_SESSION", "XDG_CONFIG_HOME"]
+            cur = open(cfg, encoding="utf-8").read()
+            changed = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                             "env_vars = " + json.dumps(names), cur, count=1)
+            open(cfg, "w", encoding="utf-8").write(changed)
+            rc, out, err = call(ch, ["uninstall", "codex"])
+            assert rc == 0, (rc, out, err)
+            after = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+            assert "env_vars" not in after and "wren-statusline" not in after, \
+                "PR18 valid version %r did not clean env_vars: %r" % (ver, after)
+
+    def _pr18_version_reinstall_float():
+        ch = os.path.join(tmp, "pr18-ver-reinstall")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        cfg = os.path.join(ch, "config.toml")
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        st = json.load(open(sc, encoding="utf-8"))
+        st["env_vars_version"] = 2.0
+        open(sc, "w", encoding="utf-8").write(json.dumps(st))
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st2 = json.load(open(sc, encoding="utf-8"))
+        assert type(st2.get("env_vars_version")) is int and \
+            st2.get("env_vars_version") == 2, st2
+        assert _c11_env_val(open(cfg, encoding="utf-8").read()) == [
+            "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "HERDR_SESSION",
+            "XDG_CONFIG_HOME"]
+        cfg_b = open(cfg, "rb").read()
+        sc_b = open(sc, "rb").read()
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == cfg_b and open(sc, "rb").read() == sc_b, \
+            "PR18 version reinstall not byte-identical"
+
+    _pr18_case("session", _pr18_session)
+    _pr18_case("xdgempty", _pr18_xdg_empty)
+    _pr18_case("positive", _pr18_positive)
+    _pr18_case("xdgprio", _pr18_xdg_priority)
+    _pr18_case("olduninst-empty", _pr18_old_uninstall_empty)
+    _pr18_case("olduninst-orig", _pr18_old_uninstall_orig)
+    _pr18_case("old-upgrade", _pr18_old_reinstall_upgrade)
+    _pr18_case("new-user-removed", _pr18_new_user_removed)
+    _pr18_case("orig-overlap", _pr18_orig_overlap)
+    def _pr18_upgrade_user_edits():
+        def raw(names):
+            return ('env_vars = ' + json.dumps(names)
+                    + ' # preserve this comment\n')
+
+        def legacy_names(names):
+            out = list(names)
+            for n in ("HERDR_SOCKET_PATH", "HERDR_BIN_PATH"):
+                if n not in out:
+                    out.append(n)
+            return out
+
+        cases = [
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], ["HERDR_SESSION"]),
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], ["XDG_CONFIG_HOME"]),
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"],
+             ["HERDR_SESSION", "XDG_CONFIG_HOME"]),
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"],
+             ["XDG_CONFIG_HOME", "HERDR_SESSION"]),
+            ([], ["HERDR_SESSION"]),
+            ([], ["HERDR_SESSION", "XDG_CONFIG_HOME"]),
+            (["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"], []),
+            (["USER_A"], []),
+            (["USER_A"], ["USER_B"]),
+            (["USER_A"], ["HERDR_SESSION", "XDG_CONFIG_HOME"]),
+        ]
+        for i, (initial, edits) in enumerate(cases):
+            ch = os.path.join(tmp, "pr18-upg-%d" % i)
+            os.makedirs(ch)
+            cfg = os.path.join(ch, "config.toml")
+            sc = os.path.join(ch, ".wren-codex-state.json")
+            initial_text = ("[mcp_servers.wren-statusline]\n"
+                            + (raw(initial) if initial else ""))
+            open(cfg, "w", encoding="utf-8").write(initial_text)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            old_names = legacy_names(initial)
+            cur = open(cfg, encoding="utf-8").read()
+            legacy_cfg = re.sub(r'^env_vars[^\n]*$',
+                                lambda _m: raw(old_names).rstrip("\n"),
+                                cur, count=1, flags=re.M)
+            assert legacy_cfg != cur, cur
+            st = json.load(open(sc, encoding="utf-8"))
+            st.pop("env_vars_version", None)
+            open(sc, "w", encoding="utf-8").write(json.dumps(st))
+            if edits:
+                edited = re.sub(r'^env_vars[^\n]*$',
+                                lambda _m: raw(old_names + edits).rstrip("\n"),
+                                legacy_cfg, count=1, flags=re.M)
+                assert edited != legacy_cfg, legacy_cfg
+                open(cfg, "w", encoding="utf-8").write(edited)
+            else:
+                open(cfg, "w", encoding="utf-8").write(legacy_cfg)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            st2 = json.load(open(sc, encoding="utf-8"))
+            assert type(st2.get("env_vars_version")) is int and \
+                st2.get("env_vars_version") == 2, st2
+            cfg_b = open(cfg, "rb").read()
+            sc_b = open(sc, "rb").read()
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            assert open(cfg, "rb").read() == cfg_b and \
+                open(sc, "rb").read() == sc_b, \
+                "PR18 upgrade reinstall not byte-identical %r %r" % (
+                    initial, edits)
+            rc, out, err = call(ch, ["uninstall", "codex"])
+            assert rc == 0, (rc, out, err)
+            result = open(cfg, encoding="utf-8").read() \
+                if os.path.exists(cfg) else ""
+            expected = (old_names + edits) if edits else initial
+            got = _c11_env_val(result) if "env_vars" in result else []
+            assert got == expected, \
+                "PR18 upgrade %r + %r -> %r" % (initial, edits, got)
+            if expected:
+                assert raw(expected).strip() in result, \
+                    "PR18 upgrade raw not restored %r + %r: %r" % (
+                        initial, edits, result)
+
+    _pr18_case("version-strict", _pr18_version_strict)
+    _pr18_case("version-reinstall-float", _pr18_version_reinstall_float)
+    _pr18_case("upgrade-user-edits", _pr18_upgrade_user_edits)
+    assert not pr18_fail, "PR18 install failures: " + " | ".join(pr18_fail)
 
     ev_ok = ig.evidence()
     assert ev_ok, "installer left residual children or new zombies"
@@ -3225,7 +3688,7 @@ def test_render(spawn, base_env, home, tmp, script):
         return {"id": "cli:pane:layout",
                 "result": {"type": "pane_layout", "layout": {"panes": panes}}}
 
-    def _c11_herdr(name, cfg):
+    def _c11_herdr(name, cfg, sock_rel=None):
         base = os.path.join(tmp, "c11-" + name)
         bindir = os.path.join(base, "bin")
         os.makedirs(bindir, exist_ok=True)
@@ -3259,7 +3722,11 @@ def test_render(spawn, base_env, home, tmp, script):
         with open(fake, "w") as fh:
             fh.write(body)
         os.chmod(fake, 0o755)
-        sock = os.path.join(base, "sock")
+        sock = (os.path.join(base, sock_rel) if sock_rel
+                else os.path.join(base, "sock"))
+        sock_dir = os.path.dirname(sock)
+        if sock_dir and not os.path.isdir(sock_dir):
+            os.makedirs(sock_dir, exist_ok=True)
         with open(sock + ".json", "w") as fh:
             json.dump(cfg, fh)
         if cfg.get("socket_exists", True):
@@ -3278,10 +3745,19 @@ def test_render(spawn, base_env, home, tmp, script):
         open(counter, "w").close()
         return fake, sock, counter, bindir
 
-    def _c11_env(bindir, sock, binpath=None, with_sock=True):
+    def _c11_env(bindir, sock, binpath=None, with_sock=True, xdg=None,
+                 home=None, session=None):
         env = dict(base_env)
         env.pop("HERDR_SOCKET_PATH", None)
         env.pop("HERDR_BIN_PATH", None)
+        env.pop("HERDR_SESSION", None)
+        env.pop("XDG_CONFIG_HOME", None)
+        if xdg is not None:
+            env["XDG_CONFIG_HOME"] = xdg
+        if home is not None:
+            env["HOME"] = home
+        if session is not None:
+            env["HERDR_SESSION"] = session
         env["PATH"] = bindir + os.pathsep + base_env.get("PATH", "")
         if with_sock:
             env["HERDR_SOCKET_PATH"] = sock
@@ -3553,6 +4029,176 @@ def test_render(spawn, base_env, home, tmp, script):
     _c11_case("stale", _c11_s_stale)
     _c11_case("nullsess", _c11_s_null_session)
     _c11_case("dupesess", _c11_s_dupe_session)
+    def _c11_s_defaultxdg():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaultxdg",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5",
+                         session={"value": "c11-defaultxdg"})]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaultxdg", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-defaultxdg"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_defaulthome():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulthome",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5",
+                         session={"value": "c11-defaulthome"})]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel=".config/herdr/herdr.sock")
+        base = os.path.join(tmp, "c11-defaulthome")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=None, home=base))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-defaulthome"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_staleenv():
+        fake, sock, counter, bindir = _c11_herdr(
+            "staleenv",
+            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-staleenv", "xdg")
+        stale = os.path.join(tmp, "c11-staleenv", "missing.sock")
+        cl = spawn(_c11_env(bindir, stale, binpath=fake, with_sock=True,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-stale"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_sessionnoprobe():
+        fake, sock, counter, bindir = _c11_herdr(
+            "sessionnoprobe",
+            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-sessionnoprobe", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg, session="foo"))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-sessionnp"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_xdgprecedence():
+        fake, sock, counter, bindir = _c11_herdr(
+            "xdgprecedence",
+            {"agent_list": _c11_list([_c11_ent("wX", "t1", "p5")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel=".config/herdr/herdr.sock")
+        base = os.path.join(tmp, "c11-xdgprecedence")
+        xdg = os.path.join(base, "xdg-empty")
+        os.makedirs(xdg, exist_ok=True)
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg, home=base))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-xdgprec"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 0, _c11_calls(counter)
+
+    def _c11_s_defaulttitle():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulttitle",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5", title="Alpha | Proj")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaulttitle", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-dtitle",
+                                              name="Alpha"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_defaulttitleconflict():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulttitleconflict",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5", title="Beta | Proj")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaulttitleconflict", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-dtconf",
+                                              name="Alpha"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_defaulttitleunnamed():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulttitleunnamed",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5", title="Proj")]),
+             "pane_layout": _c11_layout("p5", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaulttitleunnamed", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-dtun",
+                                              name="Alpha"), 1)
+        assert "wX:t1:p5" not in lines[0], lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_explicittitlemismatch():
+        fake, sock, counter, bindir = _c11_herdr(
+            "explicittitlemismatch",
+            {"agent_list": _c11_list([
+                _c11_ent("wX", "t1", "p5", title="Beta | Proj")]),
+             "pane_layout": _c11_layout("p5", 140)})
+        cl = spawn(_c11_env(bindir, sock, binpath=fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-etmm",
+                                              name="Alpha"), 1)
+        assert "wX:t1:p5" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    def _c11_s_defaulttitleemptyprefix():
+        fake, sock, counter, bindir = _c11_herdr(
+            "defaulttitleemptyprefix",
+            {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
+                _c11_ent("w2", "t2", "p2", title="   | Proj")]),
+             "pane_layout": _c11_layout("p1", 140)},
+            sock_rel="xdg/herdr/herdr.sock")
+        xdg = os.path.join(tmp, "c11-defaulttitleemptyprefix", "xdg")
+        cl = spawn(_c11_env(bindir, "", binpath=fake, with_sock=False,
+                            xdg=xdg))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-dte",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" not in lines[0] and "w2:t2:p2" not in lines[0], \
+            lines[0]
+        assert _c11_calls(counter) == 1, _c11_calls(counter)
+
+    def _c11_s_explicittitleemptyprefix():
+        fake, sock, counter, bindir = _c11_herdr(
+            "explicittitleemptyprefix",
+            {"agent_list": _c11_list([
+                _c11_ent("w1", "t1", "p1", title="Alpha | Proj"),
+                _c11_ent("w2", "t2", "p2", title="   | Proj")]),
+             "pane_layout": _c11_layout("p1", 140)})
+        cl = spawn(_c11_env(bindir, sock, binpath=fake))
+        _t, lines, _x = _c11_read(cl, _c11_mk(wren_cwd, tid="c11-ete",
+                                              name="Alpha"), 1)
+        assert "w1:t1:p1" in lines[0], lines[0]
+        assert _c11_calls(counter) == 2, _c11_calls(counter)
+
+    _c11_case("defaulttitleemptyprefix", _c11_s_defaulttitleemptyprefix)
+    _c11_case("explicittitleemptyprefix", _c11_s_explicittitleemptyprefix)
+    _c11_case("defaulttitle", _c11_s_defaulttitle)
+    _c11_case("defaulttitleconflict", _c11_s_defaulttitleconflict)
+    _c11_case("defaulttitleunnamed", _c11_s_defaulttitleunnamed)
+    _c11_case("explicittitlemismatch", _c11_s_explicittitlemismatch)
+    _c11_case("defaultxdg", _c11_s_defaultxdg)
+    _c11_case("defaulthome", _c11_s_defaulthome)
+    _c11_case("staleenv", _c11_s_staleenv)
+    _c11_case("sessionnoprobe", _c11_s_sessionnoprobe)
+    _c11_case("xdgprecedence", _c11_s_xdgprecedence)
     _c11_case("unique", _c11_s_unique)
     _c11_case("realids", _c11_s_realids)
     _c11_case("multi", _c11_s_multi)
@@ -3584,7 +4230,8 @@ def run_mode(mode):
         shutil.copy2(PAYLOAD, script)
         env = dict(os.environ)
         for key in list(env):
-            if key.startswith("HERDR_") or key.startswith("WREN_"):
+            if (key.startswith("HERDR_") or key.startswith("WREN_")
+                    or key == "XDG_CONFIG_HOME"):
                 env.pop(key, None)
         env["HOME"] = home
         env["CODEX_HOME"] = codex_home

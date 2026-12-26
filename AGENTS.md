@@ -59,8 +59,18 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
   same-name MCP servers are restored per key (`command`/`args` raw statements; old
   `mcp_block_original` is ignored) and only the two wren-written forms count as ours. `WREN_PYTHON`
   (`off`/`auto`/absolute path) picks the cc/qc/agy/codex interpreter and bypasses pyenv shims; Codex
-  uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`) into
-  its server table, and `WREN_AGY_PYTHON` overrides agy only.
+  uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`,
+  `HERDR_SESSION`, `XDG_CONFIG_HOME`) into its server table, and `WREN_AGY_PYTHON` overrides agy only. When the daemon environment lacks
+  `HERDR_SOCKET_PATH`/`HERDR_SESSION`, the provider falls back only to an absolute
+  `XDG_CONFIG_HOME/herdr/herdr.sock` or (when XDG is empty) absolute `HOME/.config/herdr/herdr.sock`;
+  a non-empty missing/directory `HERDR_SOCKET_PATH` fails without fallback, `HERDR_SESSION` suppresses
+  probing, and bin fallback is PATH then `/opt/homebrew/bin/herdr` then `/usr/local/bin/herdr`;
+  `env_vars` still forwards custom paths. When the socket was discovered by default, Tier 2 must
+  confirm the title even for a single candidate (`terminal_title_stripped` must contain `" | "`
+  and its prefix must equal `thread_name.strip()` with len >= 3); an explicit `HERDR_SOCKET_PATH`
+  keeps the old Tier 1/Tier 2 behavior (single candidate accepted without title). Heuristic boundary:
+  with a default-discovered socket and no agent_session, same-cwd same-name threads can still be
+  mistaken; fail-closed covers missing, conflicting or ambiguous titles only.
 
 ## Tests and acceptance
 

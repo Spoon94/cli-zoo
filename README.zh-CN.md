@@ -72,7 +72,7 @@ wren 复制文件副本到宿主。安装完成后，宿主不再依赖本仓库
 窄档覆盖 4 个宿主。qc 拿不到终端宽，需设 `WREN_QC_NARROW=1`；oc 暂不实现。codex 从 herdr 取得窗格宽度（即宿主 footer 宽度），没有 herdr 时走宽档。
 
 codex 侧走 Codex CLI 的实验特性 `tui_extensions_statusline` 加长驻 MCP statusline provider（`wren-codex.py`）。
-安装器通过 `[mcp_servers.wren-statusline] env_vars` 把 `HERDR_SOCKET_PATH` 与 `HERDR_BIN_PATH` 转发给 provider；herdr 运行时，provider 从 herdr 解析 `workspace:tab:pane` 坐标与窗格宽度。
+安装器通过 `[mcp_servers.wren-statusline] env_vars` 把 `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`、`HERDR_SESSION` 与 `XDG_CONFIG_HOME` 转发给 provider（转发后两者可避免命名会话或自定义 XDG 目录被误探测成默认 herdr 实例）；herdr 运行时，provider 从 herdr 解析 `workspace:tab:pane` 坐标与窗格宽度。daemon 环境没有 `HERDR_SOCKET_PATH` 且没有 `HERDR_SESSION` 时回退 herdr 默认 socket：仅当 `XDG_CONFIG_HOME` 非空且为绝对路径才查 `$XDG_CONFIG_HOME/herdr/herdr.sock`；仅当 `XDG_CONFIG_HOME` 为空且 `HOME` 为绝对路径才查 `$HOME/.config/herdr/herdr.sock`（XDG 非空但相对/无 socket 时不回落 HOME）；非空的 `HERDR_SOCKET_PATH` 缺失/为目录时直接失败不回退，`env_vars` 仍转发自定义路径。
 不接管 Codex 启动入口的精确 pane 身份：推荐先执行 `herdr integration install codex`（用 `herdr integration status` 诊断）。其 SessionStart hook 上报 `agent_session.value = thread_id`，provider 优先按它精确匹配（Tier 1）；没有 plugin、旧版 Herdr 或会话值为空时回退 cwd/标题启发式，且绑定到其它 thread id 的候选会被拒绝。
 执行 `wren install codex` 后需要重启 Codex TUI，在 `/experimental` 开启 Custom status line，再在 `/statusline` 选择 `wren-statusline` provider。
 

@@ -58,9 +58,9 @@ oc 侧形态不同（opencode 没有 statusline 命令协议）：两个 payload
 
 codex 侧通过 Codex CLI 的实验特性 MCP statusline provider 接入（`wren install codex` / `wren uninstall codex`）：payload 拷到 `$CODEX_HOME/wren-codex.py`（默认 `~/.codex`，可用 `CODEX_HOME` 改道）。
 安装器内嵌 Python 3.8 文本级 TOML 定向编辑器，向 `$CODEX_HOME/config.toml` 合并写入（保留注释、排版与已有表、解引用软链，首次备份到 `$CODEX_HOME/config.toml.wren-bak`，并在 `$CODEX_HOME/.wren-codex-state.json` 记录初始状态）：
-`[features] tui_extensions_statusline = true`、`[mcp_servers.wren-statusline]`（`command` / 可选 `args`，并把 `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH` 合并进 `env_vars`，保留已有元素与顺序）与 `[tui] status_line_provider = { server = "wren-statusline", tool = "statusline" }`。
+`[features] tui_extensions_statusline = true`、`[mcp_servers.wren-statusline]`（`command` / 可选 `args`，并把 `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`、`HERDR_SESSION`、`XDG_CONFIG_HOME` 合并进 `env_vars`，保留已有元素与顺序（后两项避免命名会话或自定义 XDG 目录被误探测成默认实例））与 `[tui] status_line_provider = { server = "wren-statusline", tool = "statusline" }`。
 安装后重启 Codex TUI，在 `/experimental` 开启 Custom status line，再在 `/statusline` 选择 `wren-statusline`。
-卸载只删仍精确指向 wren 的键，在未被动过时按记录还原 `tui_extensions_statusline` 与 `env_vars` 原态（旧 schema-1 sidecar 会从当前 config.toml 重新采样 `env_vars` 原文升级；sidecar 缺失或损坏时保守不动），完成后清掉 sidecar。转发 `HERDR_SOCKET_PATH` 后 provider 可从 herdr 解析窗格坐标与宽度。不接管 Codex 入口的精确 pane 身份推荐前置 `herdr integration install codex`（诊断 `herdr integration status`）：provider 优先匹配 hook 上报的 `agent_session.value == thread_id`，没有 plugin 或会话值时回退 cwd/标题启发式。
+卸载只删仍精确指向 wren 的键，在未被动过时按记录还原 `tui_extensions_statusline` 与 `env_vars` 原态（旧 schema-1 sidecar 会从当前 config.toml 重新采样 `env_vars` 原文升级；sidecar 缺失或损坏时保守不动），完成后清掉 sidecar。转发 `HERDR_SOCKET_PATH` 后 provider 可从 herdr 解析窗格坐标与宽度；daemon 环境没有 `HERDR_SOCKET_PATH` 且没有 `HERDR_SESSION` 时回退默认 socket：仅当 `XDG_CONFIG_HOME` 非空且绝对才查 `$XDG_CONFIG_HOME/herdr/herdr.sock`；仅当 `XDG_CONFIG_HOME` 为空且 `HOME` 绝对才查 `$HOME/.config/herdr/herdr.sock`（XDG 非空但相对/无 socket 不回落 HOME）；非空的 `HERDR_SOCKET_PATH` 缺失/为目录直接失败不回退，自定义路径仍经 `env_vars` 转发。不接管 Codex 入口的精确 pane 身份推荐前置 `herdr integration install codex`（诊断 `herdr integration status`）：provider 优先匹配 hook 上报的 `agent_session.value == thread_id`，没有 plugin 或会话值时回退 cwd/标题启发式。
 
 ## 验证
 
