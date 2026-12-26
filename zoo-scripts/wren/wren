@@ -990,7 +990,9 @@ SCHEMA = 1
 PROVIDER_VAL = '{server="wren-statusline",tool="statusline"}'
 SERVER_TABLE = ("mcp_servers", "wren-statusline")
 SERVER_TABLE_KEY = "mcp_servers.wren-statusline"
-OUR_ENV_VARS = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]
+OUR_ENV_VARS = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "HERDR_SESSION",
+                "XDG_CONFIG_HOME"]
+ENV_VARS_VERSION = 2
 
 
 def fail(msg):
@@ -1752,6 +1754,20 @@ def merge_env_vars(names):
     return merged
 
 
+def merge_env_vars_for_version(names, version):
+    if version == 1:
+        ours = OUR_ENV_VARS[:2]
+    elif version == 2:
+        ours = OUR_ENV_VARS
+    else:
+        return None
+    merged = list(names)
+    for n in ours:
+        if n not in merged:
+            merged.append(n)
+    return merged
+
+
 def env_vars_array_toml(names):
     return "[" + ", ".join(json.dumps(n, ensure_ascii=False) for n in names) + "]"
 
@@ -1759,7 +1775,8 @@ def env_vars_array_toml(names):
 def sidecar_state_changed(old, new):
     keys = ("command", "args", "payload_sha256", "feature_original",
             "provider_original", "mcp_command_original", "mcp_args_original",
-            "orig_no_trailing_newline", "tables_existed")
+            "orig_no_trailing_newline", "tables_existed",
+            "env_vars_version")
     for k in keys:
         if old.get(k) != new.get(k):
             return True
@@ -1976,6 +1993,7 @@ if mode == "write":
                 "mcp_command_original": mcp_command_original,
                 "mcp_args_original": mcp_args_original,
                 "env_vars_original": env_vars_original,
+                "env_vars_version": ENV_VARS_VERSION,
                 "orig_no_trailing_newline": orig_no_trailing_newline,
                 "tables_existed": flags,
             })
@@ -1990,6 +2008,7 @@ if mode == "write":
                 "mcp_command_original": old_state.get("mcp_command_original"),
                 "mcp_args_original": old_state.get("mcp_args_original"),
                 "env_vars_original": env_vars_original,
+                "env_vars_version": ENV_VARS_VERSION,
                 "orig_no_trailing_newline": bool(
                     old_state.get("orig_no_trailing_newline", False)),
                 "tables_existed": old_state.get("tables_existed"),
@@ -2071,7 +2090,11 @@ if mode == "uninstall":
                     if ost is None:
                         raise ValueError("original env_vars raw missing")
                     orig_names = env_vars_value(odoc, ost)
-                if cur_names == merge_env_vars(orig_names):
+                ver = state.get("env_vars_version")
+                if ver is None:
+                    ver = 1
+                expected = merge_env_vars_for_version(orig_names, ver)
+                if expected is not None and cur_names == expected:
                     if orig_raw is None:
                         new_text = remove_key(new_text, SERVER_TABLE, "env_vars")
                     else:

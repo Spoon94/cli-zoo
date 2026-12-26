@@ -59,8 +59,8 @@ The two current tools are **otter** (tmux layout) and **wren** (two-line statusl
   same-name MCP servers are restored per key (`command`/`args` raw statements; old
   `mcp_block_original` is ignored) and only the two wren-written forms count as ours. `WREN_PYTHON`
   (`off`/`auto`/absolute path) picks the cc/qc/agy/codex interpreter and bypasses pyenv shims; Codex
-  uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`) into
-  its server table, and `WREN_AGY_PYTHON` overrides agy only. When the daemon environment lacks
+  uses `command` plus optional `args`, merges `env_vars` (`HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`,
+  `HERDR_SESSION`, `XDG_CONFIG_HOME`) into its server table, and `WREN_AGY_PYTHON` overrides agy only. When the daemon environment lacks
   `HERDR_SOCKET_PATH`/`HERDR_SESSION`, the provider falls back only to an absolute
   `XDG_CONFIG_HOME/herdr/herdr.sock` or (when XDG is empty) absolute `HOME/.config/herdr/herdr.sock`;
   a non-empty missing/directory `HERDR_SOCKET_PATH` fails without fallback, `HERDR_SESSION` suppresses
