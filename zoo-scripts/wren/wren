@@ -1755,6 +1755,8 @@ def merge_env_vars(names):
 
 
 def merge_env_vars_for_version(names, version):
+    if type(version) is not int:
+        return None
     if version == 1:
         ours = OUR_ENV_VARS[:2]
     elif version == 2:
@@ -1775,14 +1777,18 @@ def env_vars_array_toml(names):
 def sidecar_state_changed(old, new):
     keys = ("command", "args", "payload_sha256", "feature_original",
             "provider_original", "mcp_command_original", "mcp_args_original",
-            "orig_no_trailing_newline", "tables_existed",
-            "env_vars_version")
+            "orig_no_trailing_newline", "tables_existed")
     for k in keys:
         if old.get(k) != new.get(k):
             return True
     if "env_vars_original" not in old:
         return True
     if old.get("env_vars_original") != new.get("env_vars_original"):
+        return True
+    if "env_vars_version" not in old:
+        return True
+    ov, nv = old.get("env_vars_version"), new.get("env_vars_version")
+    if type(ov) is not type(nv) or ov != nv:
         return True
     return False
 
@@ -2090,9 +2096,8 @@ if mode == "uninstall":
                     if ost is None:
                         raise ValueError("original env_vars raw missing")
                     orig_names = env_vars_value(odoc, ost)
-                ver = state.get("env_vars_version")
-                if ver is None:
-                    ver = 1
+                ver = (state.get("env_vars_version")
+                       if "env_vars_version" in state else 1)
                 expected = merge_env_vars_for_version(orig_names, ver)
                 if expected is not None and cur_names == expected:
                     if orig_raw is None:

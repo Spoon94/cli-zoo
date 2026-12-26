@@ -3065,6 +3065,81 @@ def test_install(spawn, base_env, home, tmp, script):
         assert open(cfg, "rb").read() == orig.encode("utf-8"), \
             "overlap restore failed: %r" % open(cfg).read()
 
+    def _pr18_version_strict():
+        illegal = [(True, 2), (1.0, 2), (None, 2), (2.0, 4),
+                   (False, 4), (3, 4), ("2", 4)]
+        for i, (ver, count) in enumerate(illegal):
+            ch = os.path.join(tmp, "pr18-ver-bad-%d" % i)
+            os.makedirs(ch)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            cfg = os.path.join(ch, "config.toml")
+            sc = os.path.join(ch, ".wren-codex-state.json")
+            st = json.load(open(sc, encoding="utf-8"))
+            st["env_vars_version"] = ver
+            open(sc, "w", encoding="utf-8").write(json.dumps(st))
+            full = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+                    "HERDR_SESSION", "XDG_CONFIG_HOME"]
+            names = full[:count]
+            cur = open(cfg, encoding="utf-8").read()
+            changed = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                             "env_vars = " + json.dumps(names), cur, count=1)
+            open(cfg, "w", encoding="utf-8").write(changed)
+            rc, out, err = call(ch, ["uninstall", "codex"])
+            assert rc == 0, (rc, out, err)
+            after = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+            assert _c11_env_val(after) == names if "env_vars" in after else False, \
+                "PR18 illegal version %r deleted/changed env_vars: %r" % (ver, after)
+            assert "command =" not in after and "tui_extensions_statusline" not in after, \
+                "PR18 illegal version blocked other uninstall: %r" % after
+        for i, ver in enumerate((1, 2)):
+            ch = os.path.join(tmp, "pr18-ver-ok-%d" % i)
+            os.makedirs(ch)
+            rc, out, err = call(ch, ["install", "codex"], "off")
+            assert rc == 0, (rc, out, err)
+            cfg = os.path.join(ch, "config.toml")
+            sc = os.path.join(ch, ".wren-codex-state.json")
+            st = json.load(open(sc, encoding="utf-8"))
+            st["env_vars_version"] = ver
+            open(sc, "w", encoding="utf-8").write(json.dumps(st))
+            names = ["HERDR_SOCKET_PATH", "HERDR_BIN_PATH"]
+            if ver == 2:
+                names += ["HERDR_SESSION", "XDG_CONFIG_HOME"]
+            cur = open(cfg, encoding="utf-8").read()
+            changed = re.sub(r'env_vars\s*=\s*\[[^\]]*\]',
+                             "env_vars = " + json.dumps(names), cur, count=1)
+            open(cfg, "w", encoding="utf-8").write(changed)
+            rc, out, err = call(ch, ["uninstall", "codex"])
+            assert rc == 0, (rc, out, err)
+            after = open(cfg, encoding="utf-8").read() if os.path.exists(cfg) else ""
+            assert "env_vars" not in after and "wren-statusline" not in after, \
+                "PR18 valid version %r did not clean env_vars: %r" % (ver, after)
+
+    def _pr18_version_reinstall_float():
+        ch = os.path.join(tmp, "pr18-ver-reinstall")
+        os.makedirs(ch)
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        cfg = os.path.join(ch, "config.toml")
+        sc = os.path.join(ch, ".wren-codex-state.json")
+        st = json.load(open(sc, encoding="utf-8"))
+        st["env_vars_version"] = 2.0
+        open(sc, "w", encoding="utf-8").write(json.dumps(st))
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        st2 = json.load(open(sc, encoding="utf-8"))
+        assert type(st2.get("env_vars_version")) is int and \
+            st2.get("env_vars_version") == 2, st2
+        assert _c11_env_val(open(cfg, encoding="utf-8").read()) == [
+            "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "HERDR_SESSION",
+            "XDG_CONFIG_HOME"]
+        cfg_b = open(cfg, "rb").read()
+        sc_b = open(sc, "rb").read()
+        rc, out, err = call(ch, ["install", "codex"], "off")
+        assert rc == 0, (rc, out, err)
+        assert open(cfg, "rb").read() == cfg_b and open(sc, "rb").read() == sc_b, \
+            "PR18 version reinstall not byte-identical"
+
     _pr18_case("session", _pr18_session)
     _pr18_case("xdgempty", _pr18_xdg_empty)
     _pr18_case("positive", _pr18_positive)
@@ -3074,6 +3149,8 @@ def test_install(spawn, base_env, home, tmp, script):
     _pr18_case("old-upgrade", _pr18_old_reinstall_upgrade)
     _pr18_case("new-user-removed", _pr18_new_user_removed)
     _pr18_case("orig-overlap", _pr18_orig_overlap)
+    _pr18_case("version-strict", _pr18_version_strict)
+    _pr18_case("version-reinstall-float", _pr18_version_reinstall_float)
     assert not pr18_fail, "PR18 install failures: " + " | ".join(pr18_fail)
 
     ev_ok = ig.evidence()
